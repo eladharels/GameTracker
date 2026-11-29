@@ -1124,6 +1124,26 @@ By severity: **Critical 2 · High 7 · Medium 18 · Low 8**.
   turned on from Profile (with a password confirmation). `test/runtime.test.js` pins that only
   the password sign-in may adopt a token (MOB-9 review condition).
 
+### [x] MOB-42 Medium — Unreleased games offered status changes; backlog reordering was undiscoverable
+- **Asked for:** "games that are yet to be released shouldn't have the ability to change status",
+  and "change backlog game order ... drag it to be the first or second".
+- **Status:** an unreleased game's status is the server's conclusion from its release date
+  (MOB-13), kept until release day, when the 08:00 sweep moves it to Wishlist. Game Details still
+  offered the four choices beside the locked chip, and the long-press sheet offered them for
+  every game, so each tap came back "kept as Unreleased". Now `GameStatus.canChange` (tested)
+  decides: Game Details shows only the Unreleased chip with a line saying when it can change, and
+  the sheet says "Not released yet" with no choices, keeping the release-reminder button.
+- **Reorder:** dragging existed, but only from a small handle, only under the Backlog filter, with
+  nothing saying so, and long press opened the status sheet. Now, in the Backlog view:
+  - a long press on the card picks it up and drags it; a long press released without moving
+    still opens the sheet, so nothing is lost;
+  - a hint line says "Hold a game and drag it to change the order";
+  - the "#" positions update the moment the card is dropped, not after the server answers.
+  - The status sheet of any backlog game not already first, in any filter, has
+    **Move to top of backlog**: the whole order is rebuilt from the library
+    (`BacklogOrder.moveTo`, tested) and sent in one call (MOB-14). The handle and the
+    TalkBack Move up / Move down actions (MOB-30) are unchanged.
+
 ## Operational notes
 
 - **Android CI runs on the production host.** `.github/workflows/android.yml` (PR #6) runs on
@@ -1186,3 +1206,4 @@ By severity: **Critical 2 · High 7 · Medium 18 · Low 8**.
 | MOB-11 | #8 | 2026-09-27 | Invented hours, progress, genre and default ratings removed. Home shows the wishlist count, Insights games tracked and release years, details the year only. Rating and notes are labelled "this device". Pinned: nothing may be derived from a hash of the id |
 | MOB-12 | #8 | 2026-09-27 | `PendingRemovals`: the undo window and the DELETE run in a process-lifetime scope, never from `Snackbar.onDismissed`; Undo only cancels; a reload keeps pending removals hidden. `PendingRemovalsTest` (JVM, no Robolectric: no new dependency) |
 | MOB-41 | — | 2026-11-29 | Stale pooled connections evicted on foreground and a failed GET retried once (`IdempotentRetryInterceptor`, tested); fingerprint prompt started from `onResume`, re-offered after a system cancel, kept across rotation; the login screen says why no prompt came; progress while signing in; one load per tab show |
+| MOB-42 | — | 2026-11-29 | Unreleased games offer no status change (Details and the sheet say why; `GameStatus.canChange`). Backlog: long-press drag on the card, a hint, positions update on drop, "Move to top of backlog" from any filter (`BacklogOrder.moveTo`) |

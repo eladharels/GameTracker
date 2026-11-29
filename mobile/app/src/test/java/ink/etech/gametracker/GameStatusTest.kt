@@ -21,6 +21,15 @@ class GameStatusTest {
     @Test(expected = IllegalArgumentException::class)
     fun aNonStatusIsRefused() { GameStatus.request(future, "finished") }
 
+    @Test fun anUnreleasedGamesStatusCannotBeChanged() {
+        // MOB-42: the server keeps it Unreleased until the date passes; offering choices misled.
+        assertFalse(GameStatus.canChange("unreleased"))
+        assertFalse(GameStatus.canChange(" Unreleased "))
+        for (s in listOf("wishlist", "backlog", "playing", "done", null)) {
+            org.junit.Assert.assertTrue("$s should be changeable", GameStatus.canChange(s))
+        }
+    }
+
     @Test fun unreleasedIsNeverOffered() {
         assertFalse(GameStatus.UNRELEASED in GameStatus.PICKABLE)
         assertEquals(listOf("wishlist", "backlog", "playing", "done"), GameStatus.PICKABLE)

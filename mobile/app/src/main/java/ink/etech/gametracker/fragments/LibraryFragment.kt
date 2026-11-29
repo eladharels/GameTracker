@@ -19,6 +19,7 @@ import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import ink.etech.gametracker.ApiClient
 import ink.etech.gametracker.PendingRemovals
 import ink.etech.gametracker.BacklogOrder
+import ink.etech.gametracker.BacklogReorderRequest
 import ink.etech.gametracker.CalendarHelper
 import ink.etech.gametracker.GameAdapter
 import ink.etech.gametracker.GameStatus
@@ -211,6 +212,7 @@ class LibraryFragment : Fragment() {
     private fun setupDragToReorder() {
         var draggedGameId: String? = null
         var dragFromPos = -1
+        var fromHandle = false
 
         val callback = object : ItemTouchHelper.SimpleCallback(
             ItemTouchHelper.UP or ItemTouchHelper.DOWN, 0
@@ -225,6 +227,8 @@ class LibraryFragment : Fragment() {
                 super.onSelectedChanged(vh, actionState)
                 if (actionState == ItemTouchHelper.ACTION_STATE_DRAG && vh != null) {
                     vh.itemView.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                    fromHandle = gameAdapter.dragFromHandle
+                    gameAdapter.dragFromHandle = false
                     dragFromPos = vh.adapterPosition
                     val g = gameAdapter.getGames().getOrNull(dragFromPos)
                     draggedGameId = g?.game_id ?: g?.id
@@ -245,9 +249,14 @@ class LibraryFragment : Fragment() {
                     // The list on screen IS the whole backlog: drag is off while a search
                     // narrows it (BacklogOrder.canDrag).
                     persistBacklogOrder(gameAdapter.getGames())
+                } else if (dragFromPos >= 0 && !fromHandle && vh.bindingAdapterPosition == dragFromPos) {
+                    // Still the row that was pressed: a reload mid-press must not open a sheet.
+                    // A long press that did not move: what a long press always did (MOB-42).
+                    gameAdapter.getGames().getOrNull(dragFromPos)?.let { g -> recyclerView.post { showStatusBottomSheet(g) } }
                 }
                 dragFromPos = -1
                 draggedGameId = null
+                fromHandle = false
             }
 
             override fun onMove(rv: RecyclerView, vh: RecyclerView.ViewHolder, target: RecyclerView.ViewHolder): Boolean {
@@ -256,7 +265,9 @@ class LibraryFragment : Fragment() {
             }
 
             override fun onSwiped(vh: RecyclerView.ViewHolder, direction: Int) {}
-            override fun isLongPressDragEnabled() = false
+            // MOB-42: in the Backlog view a long press on the card drags it (getMovementFlags
+            // is 0 everywhere else, so nothing else can be dragged).
+            override fun isLongPressDragEnabled() = BacklogOrder.canDrag(currentFilter, searchQuery)
         }
 
         val helper = ItemTouchHelper(callback)
@@ -276,6 +287,37 @@ class LibraryFragment : Fragment() {
         // Built HERE, on the main thread: the adapter's list is live, and a second drag during
         // the call would change what is sent (Architect review, PR #15).
         val body = BacklogOrder.request(ordered.toList())
+        // The "#" badges and the held copy follow the move at once, not after the round trip:
+        // a reload in between used to snap the card back (MOB-42). Posted: a drop can end
+        // inside a layout pass. Covers the drag and the TalkBack Move up/down path alike.
+        recyclerView.post { applyLocalBacklogOrder(body.order) }
+        persistBacklogOrder(body)
+    }
+
+    /**
+     * MOB-42: the new order shown at once. The backlog games in [allGames] get their new
+     * positions, and the list redraws from it, so a filter change or a tab switch before the
+     * server answers cannot put the old order back. The server's answer then replaces it.
+     */
+    private fun applyLocalBacklogOrder(order: List<String>) {
+        if (view == null) return
+        val rank = order.withIndex().associate { (i, id) -> id to i + 1 }
+        for (i in allGames.indices) {
+            val g = allGames[i]
+            rank[g.game_id ?: g.id]?.let { allGames[i] = g.copy(backlog_order = it) }
+        }
+        filterGames()
+    }
+
+    /** Moves [game] to the top of the backlog, from any view of the library (MOB-42). */
+    private fun moveToTopOfBacklog(game: Game) {
+        val id = game.game_id ?: game.id ?: return
+        val body = BacklogOrder.moveTo(allGames, id, 0) ?: return
+        applyLocalBacklogOrder(body.order)
+        persistBacklogOrder(body, saved = "${game.displayName} is now first in your backlog")
+    }
+
+    private fun persistBacklogOrder(body: BacklogReorderRequest, saved: String? = null) {
         // Quick TalkBack moves: only the LATEST order is sent, after a short pause, so two
         // whole-order PUTs cannot land out of order (Architect review, PR #15).
         persistJob?.cancel()
@@ -294,6 +336,7 @@ class LibraryFragment : Fragment() {
                 false
             }
             if (!ok) showSnackbar("Couldn't save the new backlog order. It has been put back.", SnackbarHelper.Type.ERROR)
+            else saved?.let { showSnackbar(it, SnackbarHelper.Type.SUCCESS) }
             loadLibrary()
         }
     }
@@ -306,6 +349,33 @@ class LibraryFragment : Fragment() {
         dialog.setContentView(sheetView)
 
         sheetView.findViewById<TextView>(R.id.tvSheetGameName).text = game.displayName
+        // The XML heading attribute works only from API 28; minSdk is 24 (UI/UX review).
+        androidx.core.view.ViewCompat.setAccessibilityHeading(sheetView.findViewById(R.id.tvSheetTitle), true)
+
+        // MOB-42: an unreleased game's status is the server's until release day. No choices
+        // that would only come back "kept as Unreleased"; say why, keep the reminder.
+        val locked = !GameStatus.canChange(game.status)
+        if (locked) {
+            sheetView.findViewById<TextView>(R.id.tvSheetTitle).text = "Not released yet"
+            sheetView.findViewById<View>(R.id.statusChoices).visibility = View.GONE
+            sheetView.findViewById<TextView>(R.id.tvStatusLocked).apply {
+                visibility = View.VISIBLE
+                text = if (game.release.isBlank()) "You can change the status once this game has a release date and is out."
+                    else "You can change the status once this game comes out. It moves to your wishlist on release day."
+            }
+        }
+
+        // MOB-42: Move to top, for a backlog game that is not first already. Works from any
+        // filter: the whole order is rebuilt from the library, not from the list on screen.
+        val gid = game.game_id ?: game.id
+        val pos = gid?.let { BacklogOrder.positions(allGames)[it] }
+        if (pos != null && pos > 1) {
+            sheetView.findViewById<View>(R.id.ctaMoveTop).visibility = View.VISIBLE
+            sheetView.findViewById<View>(R.id.btnCtaMoveTop).setOnClickListener {
+                dialog.dismiss()
+                moveToTopOfBacklog(game)
+            }
+        }
 
         // Adaptive CTA
         when (game.status?.lowercase()) {
@@ -540,6 +610,10 @@ class LibraryFragment : Fragment() {
         // Real positions in the WHOLE backlog, even when a search narrows the list (MOB-14).
         gameAdapter.backlogPositions = BacklogOrder.positions(allGames)
         gameAdapter.dragEnabled = BacklogOrder.canDrag(currentFilter, searchQuery)
+        gameAdapter.longPressDrag = gameAdapter.dragEnabled
+        // MOB-42: say that the backlog can be reordered, and how; the drag was undiscoverable.
+        view?.findViewById<View>(R.id.tvBacklogHint)?.visibility =
+            if (gameAdapter.dragEnabled && sorted.size > 1) View.VISIBLE else View.GONE
         gameAdapter.submitList(sorted)
         if (sorted.isEmpty()) bindEmptyState()
         emptyStateLayout.visibility = if (sorted.isEmpty()) View.VISIBLE else View.GONE
