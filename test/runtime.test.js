@@ -1246,6 +1246,29 @@ check('android.yml publishes exactly one signed APK, from main only, served at /
     assert.ok(!/@(GET|HEAD)\(/.test(code('MobileTokenApi.kt')), 'MobileTokenApi declares a GET');
   });
 
+  // MOB-45: `(?U)` in LibraryMatch compiled on the desktop JVM, where the unit tests run, and
+  // was rejected by Android's regex engine (ICU: U_REGEX_RULE_SYNTAX). The object's initialiser
+  // threw, and every search that found anything crashed the app for two months with CI green.
+  // No JVM test can see this, so the source is checked: no regex feature ICU lacks.
+  check('Android: no Java-only regex flags, which Android\'s ICU engine rejects (MOB-45)', () => {
+    const dir = path.join(APP, 'java/ink/etech/gametracker');
+    const files = [];
+    (function walk(d) {
+      for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+        if (e.isDirectory()) walk(path.join(d, e.name));
+        else if (e.name.endsWith('.kt')) files.push(path.join(d, e.name));
+      }
+    })(dir);
+    assert.ok(files.length > 20, `found ${files.length} Kotlin files -- the scan is broken`);
+    for (const f of files) {
+      // Comments stripped: the fix's own comment names the flag it removed.
+      const src = fs.readFileSync(f, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+      const rel = path.relative(dir, f);
+      assert.ok(!/\(\?[a-zA-Z-]*U[a-zA-Z-]*[:)]/.test(src), `${rel}: an inline (?U) flag -- ICU has none; spell the characters out`);
+      assert.ok(!/UNICODE_CHARACTER_CLASS|CANON_EQ/.test(src), `${rel}: a Pattern flag Android does not support`);
+    }
+  });
+
   // MOB-13: statuses were sent capitalised, "Unreleased" was offered as a choice the server
   // overrides, "" was sent for an unknown date, and the server's answer was thrown away.
   check('Android: status writes go through GameStatus, never offer Unreleased, and read the answer (MOB-13)', () => {
