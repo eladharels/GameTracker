@@ -86,17 +86,22 @@ class ProfileFragment : Fragment() {
             displayName.trim().firstOrNull()?.uppercase() ?: "?"
     }
 
-    /** MOB-44: the last crash, if one is waiting: sent from here at any time, then removed. */
+    /**
+     * MOB-44: the last crash, if one is waiting. Sending never deletes it (backing out of the
+     * share sheet must not lose it); Discard does, and so does a newer crash replacing it.
+     */
     private fun bindCrashReport(view: View) {
-        val button = view.findViewById<View>(R.id.btnSendCrashReport) ?: return
-        val report = CrashReport.pending(requireContext())
-        button.visibility = if (report != null) View.VISIBLE else View.GONE
-        button.setOnClickListener {
+        val group = view.findViewById<View>(R.id.crashReportGroup) ?: return
+        group.visibility = if (CrashReport.pending(requireContext()) != null) View.VISIBLE else View.GONE
+        view.findViewById<View>(R.id.btnSendCrashReport)?.setOnClickListener {
             val ctx = context ?: return@setOnClickListener
-            val text = CrashReport.pending(ctx) ?: return@setOnClickListener
-            startActivity(CrashReport.shareIntent(text))
+            CrashReport.pending(ctx)?.let { startActivity(CrashReport.shareIntent(it)) }
+        }
+        view.findViewById<View>(R.id.btnDiscardCrashReport)?.setOnClickListener {
+            val ctx = context ?: return@setOnClickListener
             CrashReport.clear(ctx)
-            button.visibility = View.GONE
+            group.visibility = View.GONE
+            showSnackbar("Crash report discarded")
         }
     }
 
@@ -417,7 +422,10 @@ class ProfileFragment : Fragment() {
                 // outlives the view: the removal must finish even if the user leaves (MOB-17);
                 // the UI updates below are guarded.
                 lifecycleScope.launch {
-                    val left = withContext(Dispatchers.IO) { UserData.removeFromPhone(appCtx) }
+                    val left = withContext(Dispatchers.IO) {
+                        CrashReport.clear(appCtx)   // nothing of this phone's use stays behind (CISO review)
+                        UserData.removeFromPhone(appCtx)
+                    }
                     if (!isAdded || view == null) return@launch
                     view?.let { setupCalendarOption(it) }
                     if (left == 0) {

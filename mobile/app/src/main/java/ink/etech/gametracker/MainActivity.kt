@@ -126,7 +126,7 @@ class MainActivity : AppCompatActivity() {
         val nav = findViewById<View>(R.id.bottom_navigation)
         val report = CrashReport.pending(this)
         if (report != null && !CrashReport.wasOffered(this)) {
-            com.google.android.material.snackbar.Snackbar.make(nav, "GameTracker closed unexpectedly last time.",
+            com.google.android.material.snackbar.Snackbar.make(nav, "GameTracker closed unexpectedly. Send a report now, or later from Profile.",
                 com.google.android.material.snackbar.Snackbar.LENGTH_INDEFINITE)
                 // Timed, not indefinite: TalkBack users cannot swipe it away. Material lengthens
                 // it for accessibility timeouts (UI/UX review).
@@ -134,12 +134,13 @@ class MainActivity : AppCompatActivity() {
                 .setAnchorView(nav)
                 .setAction("Send report") { startActivity(CrashReport.shareIntent(report)) }
                 .also { SnackbarHelper.applyStyle(it) }
-                // MOB-44: removed only once SENT. Timed out or swiped away, the notice goes but
-                // the report stays, in Profile -> "Send crash report". Shown once per report.
+                // MOB-44: the notice is shown once per report; the report itself stays, in
+                // Profile -> "Send crash report", until discarded or replaced by a newer crash.
                 .addCallback(object : com.google.android.material.snackbar.BaseTransientBottomBar.BaseCallback<com.google.android.material.snackbar.Snackbar>() {
                     override fun onDismissed(bar: com.google.android.material.snackbar.Snackbar?, event: Int) {
-                        if (event == DISMISS_EVENT_ACTION) CrashReport.clear(this@MainActivity)
-                        else if (event != DISMISS_EVENT_CONSECUTIVE) CrashReport.markOffered(this@MainActivity)
+                        // Never deleted here, even when sent: backing out of the share sheet would
+                        // lose it. It waits in Profile until discarded (UI/UX review, MOB-44).
+                        if (event != DISMISS_EVENT_CONSECUTIVE) CrashReport.markOffered(this@MainActivity)
                     }
                 })
                 .show()

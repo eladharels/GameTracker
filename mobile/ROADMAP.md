@@ -1177,8 +1177,10 @@ By severity: **Critical 2 · High 7 · Medium 18 · Low 8**.
   the running version ("GameTracker 1.0.N").
 - **The search crash was not found by reading** the whole path (request, Gson, LibraryMatch,
   rows, Details for a catalog game). 1.0.87's report would have named it, but its start-up
-  notice DELETED the report when its 10 s ran out. Now the report is removed only once sent;
-  the notice shows once per report, and Profile keeps a "Send crash report" button until then.
+  notice DELETED the report when its 10 s ran out. Now the notice shows once per report and the
+  report waits in Profile ("Send crash report", "Discard crash report") until discarded or
+  replaced by a newer crash. Sending never deletes it: backing out of the share sheet would lose
+  it (UI/UX review). "Remove my data from this phone" removes it too (CISO review).
 
 ## Operational notes
 
@@ -1244,4 +1246,4 @@ By severity: **Critical 2 · High 7 · Medium 18 · Low 8**.
 | MOB-41 | — | 2026-11-29 | Stale pooled connections evicted on foreground and a failed GET retried once (`IdempotentRetryInterceptor`, tested); fingerprint prompt started from `onResume`, re-offered after a system cancel, kept across rotation; the login screen says why no prompt came; progress while signing in; one load per tab show |
 | MOB-42 | — | 2026-11-29 | Unreleased games offer no status change (Details and the sheet say why; `GameStatus.canChange`). Backlog: long-press drag on the card, a hint, positions update on drop, "Move to top of backlog" from any filter (`BacklogOrder.moveTo`) |
 | MOB-43 | — | 2026-11-29 | Status locked by the release DATE like the server (`GameStatus.canChange(game)`); the old pre-MOB-20 app detected and offered for removal; crash reports kept on the phone and shared only by the user (`CrashReport`/`CrashFormat`, messages excluded); a Search lateinit crash fixed |
-| MOB-44 | — | 2026-11-29 | Crash report kept until sent: notice once per report, then Profile -> "Send crash report" |
+| MOB-44 | — | 2026-11-29 | Crash report kept until discarded: notice once per report, then Profile -> Send / Discard; never deleted by sharing |
