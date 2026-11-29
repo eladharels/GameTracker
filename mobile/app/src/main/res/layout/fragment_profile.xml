@@ -386,6 +386,20 @@
             android:textColor="@color/gt_text_secondary"
             android:layout_marginBottom="14dp" />
 
+        <!-- MOB-44: a crash report stays here until it is sent, whatever happened to the
+             start-up notice (it timed out after 10 s and took the report with it). -->
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnSendCrashReport"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:layout_marginBottom="14dp"
+            android:text="Send crash report"
+            android:textAllCaps="false"
+            android:textSize="14sp"
+            android:visibility="gone"
+            tools:ignore="HardcodedText" />
+
         <!-- Sign out -->
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnLogout"

@@ -125,7 +125,7 @@ class MainActivity : AppCompatActivity() {
     private fun showStartupNotice() {
         val nav = findViewById<View>(R.id.bottom_navigation)
         val report = CrashReport.pending(this)
-        if (report != null) {
+        if (report != null && !CrashReport.wasOffered(this)) {
             com.google.android.material.snackbar.Snackbar.make(nav, "GameTracker closed unexpectedly last time.",
                 com.google.android.material.snackbar.Snackbar.LENGTH_INDEFINITE)
                 // Timed, not indefinite: TalkBack users cannot swipe it away. Material lengthens
@@ -134,11 +134,12 @@ class MainActivity : AppCompatActivity() {
                 .setAnchorView(nav)
                 .setAction("Send report") { startActivity(CrashReport.shareIntent(report)) }
                 .also { SnackbarHelper.applyStyle(it) }
-                // Offered once: gone however it ends, unless another message pushed it aside
-                // before it could be read, when it is offered again at the next start.
+                // MOB-44: removed only once SENT. Timed out or swiped away, the notice goes but
+                // the report stays, in Profile -> "Send crash report". Shown once per report.
                 .addCallback(object : com.google.android.material.snackbar.BaseTransientBottomBar.BaseCallback<com.google.android.material.snackbar.Snackbar>() {
                     override fun onDismissed(bar: com.google.android.material.snackbar.Snackbar?, event: Int) {
-                        if (event != DISMISS_EVENT_CONSECUTIVE) CrashReport.clear(this@MainActivity)
+                        if (event == DISMISS_EVENT_ACTION) CrashReport.clear(this@MainActivity)
+                        else if (event != DISMISS_EVENT_CONSECUTIVE) CrashReport.markOffered(this@MainActivity)
                     }
                 })
                 .show()

@@ -19,6 +19,7 @@ import androidx.core.view.ViewCompat
 import androidx.fragment.app.Fragment
 import ink.etech.gametracker.ApiClient
 import ink.etech.gametracker.CalendarHelper
+import ink.etech.gametracker.CrashReport
 import ink.etech.gametracker.LoginActivity
 import ink.etech.gametracker.MainActivity
 import ink.etech.gametracker.R
@@ -61,12 +62,16 @@ class ProfileFragment : Fragment() {
         view?.let { setupColorPickerDots(it) }
         // A sign-out elsewhere, or a new fingerprint invalidating the key, can have turned it off.
         context?.let { showBiometric(FingerprintUnlock.isOn(it)) }
+        view?.let { bindCrashReport(it) }
     }
 
     /** Shown again by a tab tap (MOB-19): the counts may have changed on another tab. */
     override fun onHiddenChanged(hidden: Boolean) {
         super.onHiddenChanged(hidden)
-        if (!hidden && view != null) loadLibraryStats()
+        if (!hidden && view != null) {
+            loadLibraryStats()
+            view?.let { bindCrashReport(it) }
+        }
     }
 
     // ── Profile info ──────────────────────────────────────────────────────────
@@ -79,6 +84,20 @@ class ProfileFragment : Fragment() {
         view.findViewById<TextView>(R.id.tvDisplayName).text = displayName
         view.findViewById<TextView>(R.id.tvAvatarInitial).text =
             displayName.trim().firstOrNull()?.uppercase() ?: "?"
+    }
+
+    /** MOB-44: the last crash, if one is waiting: sent from here at any time, then removed. */
+    private fun bindCrashReport(view: View) {
+        val button = view.findViewById<View>(R.id.btnSendCrashReport) ?: return
+        val report = CrashReport.pending(requireContext())
+        button.visibility = if (report != null) View.VISIBLE else View.GONE
+        button.setOnClickListener {
+            val ctx = context ?: return@setOnClickListener
+            val text = CrashReport.pending(ctx) ?: return@setOnClickListener
+            startActivity(CrashReport.shareIntent(text))
+            CrashReport.clear(ctx)
+            button.visibility = View.GONE
+        }
     }
 
     private fun setupSettingsRow(view: View) {
