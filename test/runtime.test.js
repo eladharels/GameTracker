@@ -1269,6 +1269,25 @@ check('android.yml publishes exactly one signed APK, from main only, served at /
     }
   });
 
+  // MOB-47: Semgrep honours `nosemgrep` only on the line DIRECTLY above the finding. PR #24 put
+  // a comment paragraph between the suppression and the launcher's <activity>, and every push to
+  // main then failed SAST and skipped its deploy (#24-#28), while the Android pipeline, which
+  // Semgrep does not gate, stayed green. Pinned here, where a PR sees it before main does.
+  check('Android: the exported launcher keeps its nosemgrep on the line directly above it (MOB-47)', () => {
+    const lines = fs.readFileSync(path.join(APP, 'AndroidManifest.xml'), 'utf8').split('\n');
+    let exported = 0;
+    lines.forEach((line, i) => {
+      if (!/^\s*<activity\b/.test(line)) return;
+      const end = lines.slice(i).findIndex((l) => />\s*$/.test(l));
+      const tag = lines.slice(i, i + end + 1).join('\n');
+      if (!/android:exported="true"/.test(tag)) return;
+      exported++;
+      assert.ok(/nosemgrep:\s*java\.android\.security\.exported_activity\.exported_activity/.test(lines[i - 1] || ''),
+        `AndroidManifest.xml:${i + 1}: the line above an exported <activity> is not its nosemgrep; Semgrep will fail every main pipeline`);
+    });
+    assert.strictEqual(exported, 1, `found ${exported} exported activities -- the scan is broken (MOB-2 allows exactly the launcher)`);
+  });
+
   // MOB-13: statuses were sent capitalised, "Unreleased" was offered as a choice the server
   // overrides, "" was sent for an unknown date, and the server's answer was thrown away.
   check('Android: status writes go through GameStatus, never offer Unreleased, and read the answer (MOB-13)', () => {

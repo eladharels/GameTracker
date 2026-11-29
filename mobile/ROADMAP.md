@@ -1208,6 +1208,19 @@ By severity: **Critical 2 · High 7 · Medium 18 · Low 8**.
 - **Operator, recommended:** Cloudflare → Caching → Configuration → Browser Cache TTL →
   "Respect Existing Headers", so the bare URL (README, a shared link) is fresh too.
 
+### [x] MOB-47 Critical — Every website deploy since PR #24 was skipped (Semgrep)
+- **Cause:** PR #24 (MOB-41) added a `configChanges` paragraph to the comment above
+  `LoginActivity` in `AndroidManifest.xml`, BELOW its `nosemgrep:` line. Semgrep honours the
+  suppression only on the line directly above a finding, so the long-accepted
+  `exported_activity` finding came back as blocking: SAST failed on every push to `main`
+  (#24-#28) and the smoke test and deploy were skipped. Production kept running #22's images.
+  The Android pipeline, which Semgrep does not gate, stayed green, so nothing looked wrong.
+- **Fix:** the paragraph moved to its own comment above; `nosemgrep` is the last line before
+  `<activity>` again. Checked with Semgrep 1.178.0 (CI's pin) and a local rule with the same
+  id: the old layout gives the one blocking finding, the new one none.
+- **Guard:** `test/runtime.test.js` fails when the line above any exported `<activity>` is not
+  its `nosemgrep` (mutation-checked against the broken layout), so a PR sees it, not `main`.
+
 ## Operational notes
 
 - **Android CI runs on the production host.** `.github/workflows/android.yml` (PR #6) runs on
@@ -1275,3 +1288,4 @@ By severity: **Critical 2 · High 7 · Medium 18 · Low 8**.
 | MOB-44 | — | 2026-11-29 | Crash report kept until discarded: notice once per report, then Profile -> Send / Discard; never deleted by sharing |
 | MOB-45 | — | 2026-11-29 | Search crash: `(?U)` regex rejected by Android's ICU; spelled-out whitespace class (ICU-checked) and a source pin against Java-only regex flags |
 | MOB-46 | — | 2026-11-29 | Download link keyed by the APK's ETag (`?v=`), so Cloudflare's 4-hour browser cache can never hand a phone an old build |
+\n| MOB-47 | — | 2026-11-29 | `nosemgrep` back directly above the exported launcher (Semgrep-checked); pinned in runtime.test.js. Unblocks the website deploy |\n
