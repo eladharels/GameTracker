@@ -354,14 +354,13 @@ class LibraryFragment : Fragment() {
 
         // MOB-42: an unreleased game's status is the server's until release day. No choices
         // that would only come back "kept as Unreleased"; say why, keep the reminder.
-        val locked = !GameStatus.canChange(game.status)
+        val locked = !GameStatus.canChange(game)   // by the date too (MOB-43)
         if (locked) {
             sheetView.findViewById<TextView>(R.id.tvSheetTitle).text = "Not released yet"
             sheetView.findViewById<View>(R.id.statusChoices).visibility = View.GONE
             sheetView.findViewById<TextView>(R.id.tvStatusLocked).apply {
                 visibility = View.VISIBLE
-                text = if (game.release.isBlank()) "You can change the status once this game has a release date and is out."
-                    else "You can change the status once this game comes out. It moves to your wishlist on release day."
+                text = GameStatus.lockedReason(game)
             }
         }
 
@@ -377,8 +376,9 @@ class LibraryFragment : Fragment() {
             }
         }
 
-        // Adaptive CTA
-        when (game.status?.lowercase()) {
+        // Adaptive CTA. A locked game (MOB-43) gets the reminder, never "Mark as Done": the
+        // server would store Unreleased for that too.
+        when (if (locked) "unreleased" else game.status?.lowercase()) {
             "playing" -> {
                 sheetView.findViewById<View>(R.id.ctaMarkDone)?.visibility = View.VISIBLE
                 sheetView.findViewById<View>(R.id.btnCtaMarkDone)?.setOnClickListener {
@@ -443,6 +443,7 @@ class LibraryFragment : Fragment() {
     // ── Status update ─────────────────────────────────────────────────────────
 
     private fun updateGameStatus(game: Game, newStatus: String, celebrate: Boolean = false) {
+        if (!GameStatus.canChange(game)) return   // no path may write a locked status (MOB-43)
         val gameId = game.game_id ?: game.id
         val index = if (gameId != null) allGames.indexOfFirst { it.game_id == gameId || it.id == gameId } else -1
         val previousGame = if (index >= 0) allGames[index] else null
