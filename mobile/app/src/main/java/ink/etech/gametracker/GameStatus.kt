@@ -24,6 +24,14 @@ object GameStatus {
 
     fun canonical(status: String?): String? = status?.trim()?.lowercase()?.takeIf { it in ALL }
 
+    /**
+     * MOB-42: whether a user may change this game's status at all. Not while it is Unreleased:
+     * the server derives that from the release date and keeps it until the date passes (the
+     * 08:00 sweep then moves it to Wishlist), so every choice offered here was refused
+     * and came back as "kept as Unreleased".
+     */
+    fun canChange(status: String?): Boolean = canonical(status) != UNRELEASED
+
     fun label(status: String?): String = canonical(status)?.replaceFirstChar { it.uppercase() } ?: "Unknown"
 
     /** The add/update body for [game] at [status]. An unknown date is `null`, never `""`. */

@@ -208,8 +208,15 @@ class GameDetailsFragment : Fragment() {
         chipGroupStatus.removeAllViews()
 
         // Unreleased is the server's conclusion, never a choice (MOB-13), but the card must still
-        // SAY it: a checked chip that cannot be tapped, ahead of the four choices.
-        val shown = if (currentStatus == GameStatus.UNRELEASED) listOf(GameStatus.UNRELEASED) + STATUS_OPTIONS else STATUS_OPTIONS
+        // SAY it: a checked chip that cannot be tapped. MOB-42: and ONLY that chip. The four
+        // choices beside it were refused by the server ("kept as Unreleased") until release day.
+        val locked = !GameStatus.canChange(currentStatus)
+        val shown = if (locked) listOf(GameStatus.UNRELEASED) else STATUS_OPTIONS
+        view?.findViewById<TextView>(R.id.tvStatusLocked)?.apply {
+            visibility = if (locked) View.VISIBLE else View.GONE
+            text = if (game.release.isBlank()) "You can change the status once this game has a release date and comes out."
+                else "You can change the status once this game comes out."
+        }
         shown.forEach { status ->
             val color = ContextCompat.getColor(requireContext(), STATUS_COLORS[status] ?: R.color.gt_text_secondary)
             val chip = Chip(requireContext()).apply {

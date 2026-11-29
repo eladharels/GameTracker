@@ -29,6 +29,20 @@ object BacklogOrder {
         BacklogReorderRequest(ordered.mapNotNull { idOf(it) })
 
     /**
+     * MOB-42: the whole order with game [id] moved to [index] (0 = the top), from ANY view of
+     * the library, so "Move to top" works without the Backlog filter. Null when [id] is not in
+     * the backlog, or is already there: nothing to send.
+     */
+    fun moveTo(library: List<Game>, id: String, index: Int): BacklogReorderRequest? {
+        val order = backlog(library).toMutableList()
+        val from = order.indexOfFirst { idOf(it) == id }
+        val to = index.coerceIn(0, maxOf(order.size - 1, 0))
+        if (from < 0 || from == to) return null
+        order.add(to, order.removeAt(from))
+        return request(order)
+    }
+
+    /**
      * Whether a drag may start. Not while a search narrows the list: "two down" among the
      * games that match is a different move in the real backlog (MOB-14).
      */

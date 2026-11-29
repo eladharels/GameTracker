@@ -142,6 +142,23 @@
             app:chipSpacingHorizontal="8dp" />
     </HorizontalScrollView>
 
+    <!-- MOB-42: the Backlog view says it can be reordered, and how. -->
+    <TextView
+        android:id="@+id/tvBacklogHint"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:paddingHorizontal="22dp"
+        android:paddingBottom="6dp"
+        android:drawablePadding="6dp"
+        android:gravity="center_vertical"
+        android:text="Hold a game and drag it to change the order."
+        android:textSize="13sp"
+        android:textColor="@color/gt_text_secondary"
+        android:visibility="gone"
+        app:drawableStartCompat="@drawable/ic_drag_handle"
+        app:drawableTint="@color/gt_text_secondary"
+        tools:ignore="HardcodedText" />
+
     <!-- Library list with swipe-to-refresh -->
     <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
         android:id="@+id/swipeRefreshLayout"

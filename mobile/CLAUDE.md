@@ -179,8 +179,9 @@ MainActivity  (single activity host)
     │   ├── In-library search bar
     │   ├── Statistics header (total, playing, completed, backlog counts)
     │   ├── RecyclerView (GameAdapter) with pull-to-refresh
-    │   ├── Long-press game → Bottom Sheet status selector
-    │   ├── Drag-to-reorder (Backlog status only)
+    │   ├── Long-press game → Bottom Sheet status selector (an Unreleased game: no choices,
+    │   │   only the release reminder, MOB-42); a backlog game also gets "Move to top of backlog"
+    │   ├── Drag-to-reorder (Backlog filter only): long-press the card, or the handle (MOB-42)
     │   └── Tap game → GameDetailsFragment (back stack)
     │
     ├── ProfileFragment
@@ -192,7 +193,8 @@ MainActivity  (single activity host)
     └── GameDetailsFragment  (pushed onto back stack)
         ├── Cover image (Glide)
         ├── Title, release date, price
-        ├── Status chips (Wishlist, Backlog, Playing, Done; Unreleased is shown, never picked)
+        ├── Status chips (Wishlist, Backlog, Playing, Done). An Unreleased game shows ONLY its
+        │   locked Unreleased chip and when it can change (GameStatus.canChange, MOB-42)
         ├── Rating and notes (this phone only), Refresh metadata
         ├── Remove from library (asks first)
         └── For a game NOT in the library: only "Add to library" (MOB-16)

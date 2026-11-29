@@ -34,6 +34,16 @@ class GameAdapter(
     var dragEnabled: Boolean = true
 
     /**
+     * MOB-42: in the Backlog view, a long press on the CARD starts a drag (the ItemTouchHelper
+     * owns it), not the status sheet. The handle was the only way to drag, and nobody found
+     * it. A long press that ends without moving still opens the sheet (LibraryFragment).
+     */
+    var longPressDrag: Boolean = false
+
+    /** Set when a drag starts from the handle, so a handle tap never opens the status sheet. */
+    var dragFromHandle: Boolean = false
+
+    /**
      * Search only (MOB-10): the status of the library game this result IS, or null when it is
      * not in the library. An owned result gets an "In library · Done" badge instead of the
      * Add button, because v1's add overwrites the stored status: Add on a finished game
@@ -185,6 +195,7 @@ class GameAdapter(
                 ivDragHandle.visibility = if (dragEnabled) View.VISIBLE else View.GONE
                 ivDragHandle.setOnTouchListener { _, event ->
                     if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                        dragFromHandle = true
                         itemTouchHelper?.startDrag(this)
                     }
                     false
@@ -213,9 +224,15 @@ class GameAdapter(
             }
 
             itemView.setOnClickListener { onItemClick?.invoke(game) }
-            itemView.setOnLongClickListener {
-                onLongPress?.invoke(game)
-                true
+            if (longPressDrag && dragEnabled && position != null) {
+                // The drag owns the long press here (MOB-42); see longPressDrag.
+                itemView.setOnLongClickListener(null)
+                itemView.isLongClickable = false
+            } else {
+                itemView.setOnLongClickListener {
+                    onLongPress?.invoke(game)
+                    true
+                }
             }
 
             // Press scale animation for tactile feedback
