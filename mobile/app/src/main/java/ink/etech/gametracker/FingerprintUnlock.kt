@@ -95,6 +95,13 @@ object FingerprintUnlock {
 
             /** Worth offering the prompt again: not after a permanent lockout or a sensor fault. */
             val retryable: Boolean get() = byUser || errorCode == BiometricPrompt.ERROR_LOCKOUT
+
+            /**
+             * The SYSTEM took the prompt down, not the user: the app left the screen, another
+             * app took the sensor, or the prompt came up before the window was ready (MOB-41).
+             * The login screen offers it again when it is next in front.
+             */
+            val bySystem: Boolean get() = errorCode == BiometricPrompt.ERROR_CANCELED
         }
         /** Not possible right now (no session, no biometric, Keystore refused). */
         class Unavailable(val message: String) : Result()

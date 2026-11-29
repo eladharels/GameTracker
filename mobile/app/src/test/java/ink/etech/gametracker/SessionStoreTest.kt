@@ -76,6 +76,24 @@ class SessionStoreTest {
         assertFalse("a token without exp cannot be sealed", s.storeSealed(sealedBlob, noExp))
     }
 
+    @Test fun anExpiredSealedCopyIsToldApartFromNoneSoTheLoginScreenCanSayWhy() {
+        // MOB-41: fingerprint unlock "on", the prompt never shown, and not a word about why.
+        var clock = now
+        val s = SessionStore(MapStore()) { clock }
+        assertFalse("nothing sealed is not an expired seal", s.hasSealedExpiredSession())
+        assertNull(s.sealedExpiry())
+        val token = jwtWithExp(now + 3600)
+        s.save(token, "jane"); s.storeSealed(sealedBlob, token)
+        assertFalse(s.hasSealedExpiredSession())
+        assertEquals(now + 3600, s.sealedExpiry())
+        clock = now + 3600
+        assertTrue("a sealed session past its exp is expired", s.hasSealedExpiredSession())
+        assertFalse(s.hasSealedLiveSession())
+        s.endSession()
+        assertFalse("signing out leaves nothing sealed, expired or not", s.hasSealedExpiredSession())
+        assertNull(s.sealedExpiry())
+    }
+
     @Test fun unsealAcceptsOnlyTheSealedSessionAndOnlyWhileItIsLive() {
         val kv = MapStore()
         val token = jwtWithExp(now + 3600)

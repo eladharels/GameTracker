@@ -1086,6 +1086,44 @@ By severity: **Critical 2 · High 7 · Medium 18 · Low 8**.
 
 ---
 
+### [x] MOB-41 High — Fingerprint unlock: data stops loading after a while, the prompt misbehaves
+- **Reported:** "after some time no data is loaded", fingerprint unlock "not working well", and
+  the UI "a little off or unresponsive".
+- **Causes found, and fixes:**
+  - **Dead pooled connections (the "no data" report).** After the phone slept, the app sat in
+    the background or the network changed, OkHttp reused a connection whose TCP path had died
+    silently. The read waited out the timeout and failed, and OkHttp does not retry a read
+    timeout, so every tab said "Couldn't load your library" until a manual refresh. Now:
+    `GameTrackerApp` evicts idle connections when the app returns to the foreground;
+    `IdempotentRetryInterceptor` retries a failed GET/HEAD ONCE on a fresh connection (never a
+    write, never on an HTTP status, never a cancelled call); explicit timeouts and HTTP/2 pings
+    in `ApiClient.buildClient`. `IdempotentRetryInterceptorTest` (MockWebServer) fails without it.
+  - **The prompt was started from `onCreate`.** On several phones it was cancelled at once
+    (`ERROR_CANCELED`) because the window was not ready. It now starts from the first `onResume`,
+    and if the system takes it down (the app left the screen mid-prompt) it is offered again on
+    return instead of leaving only a button.
+  - **Rotating, folding or resizing during the prompt** recreated `LoginActivity`; the answer
+    reached a new screen with no handler: the finger was accepted and nothing happened.
+    `LoginActivity` now handles those configuration changes itself (one scrolling column, no
+    landscape layout).
+  - **Silent "no prompt".** Fingerprint unlock turned on in Profile seals the session held then,
+    which after a sign-in with it off is the 12-hour JWT (the 30-day token is minted only at a
+    password sign-in, MOB-9). 12 hours later the prompt simply stopped appearing. The login screen
+    now says why in each case (expired, no usable fingerprint, signed out), and Profile says how
+    long it lasts (`SessionStore.hasSealedExpiredSession`/`sealedExpiry`, `SessionStoreTest`).
+  - **Password asked for a session the process still held.** Reopening from the launcher after
+    Back closed the main screen showed the password form although the in-memory session was live
+    (Recents would have gone straight in). With fingerprint unlock OFF it now goes straight in;
+    with it ON the fingerprint is still asked for.
+  - **Unresponsive feel.** "Signing in…" and "Checking session…" had no progress indicator and
+    the fields stayed editable: a progress indicator now shows and the fields lock while busy.
+    Each tab loaded twice on first show (`onViewCreated` and `onResume`), drawing twice and
+    flashing its failure snackbar twice; `onResume` alone loads now. A `MainActivity` restored
+    after process death with no session no longer restores its tabs just to discard them.
+- **Not done (needs a CISO design change):** minting the 30-day token when fingerprint unlock is
+  turned on from Profile (with a password confirmation). `test/runtime.test.js` pins that only
+  the password sign-in may adopt a token (MOB-9 review condition).
+
 ## Operational notes
 
 - **Android CI runs on the production host.** `.github/workflows/android.yml` (PR #6) runs on
@@ -1147,3 +1185,4 @@ By severity: **Critical 2 · High 7 · Medium 18 · Low 8**.
 | MOB-10 | #8 | 2026-09-27 | `LibraryMatch.kt`, the third copy of the shared rule, run over the same vectors (JSON copy pinned equal to `test/library-match-vectors.js`). Owned search results show "In library · Status" instead of Add; every add re-checks a FRESH library and refuses to post when that check fails |
 | MOB-11 | #8 | 2026-09-27 | Invented hours, progress, genre and default ratings removed. Home shows the wishlist count, Insights games tracked and release years, details the year only. Rating and notes are labelled "this device". Pinned: nothing may be derived from a hash of the id |
 | MOB-12 | #8 | 2026-09-27 | `PendingRemovals`: the undo window and the DELETE run in a process-lifetime scope, never from `Snackbar.onDismissed`; Undo only cancels; a reload keeps pending removals hidden. `PendingRemovalsTest` (JVM, no Robolectric: no new dependency) |
+| MOB-41 | — | 2026-11-29 | Stale pooled connections evicted on foreground and a failed GET retried once (`IdempotentRetryInterceptor`, tested); fingerprint prompt started from `onResume`, re-offered after a system cancel, kept across rotation; the login screen says why no prompt came; progress while signing in; one load per tab show |

@@ -177,6 +177,17 @@ class SessionStore(
     }
 
     /**
+     * MOB-41: a sealed copy is still stored, but the session inside it has run out. The login
+     * screen used to say nothing in this case: fingerprint unlock was "on" in Profile, the
+     * prompt simply never came, and it read as broken. Now it can say why and what to do.
+     */
+    fun hasSealedExpiredSession(skewSeconds: Long = CLOCK_SKEW_SECONDS): Boolean =
+        sealed() != null && !hasSealedLiveSession(skewSeconds)
+
+    /** The stored copy's expiry (epoch seconds), whatever its kind; null when none is stored. */
+    fun sealedExpiry(): Long? = if (sealed() == null) null else kv.getString(KEY_SEALED_EXP)?.toLongOrNull()
+
+    /**
      * The token a successful fingerprint decrypted. Refused unless it is the token the sealed
      * copy was stored for (its `exp` matches) and still live, so a corrupted or swapped blob
      * cannot become the session.

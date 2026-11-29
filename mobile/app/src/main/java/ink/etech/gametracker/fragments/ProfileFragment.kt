@@ -219,7 +219,7 @@ class ProfileFragment : Fragment() {
             when (result) {
                 FingerprintUnlock.Result.Done -> {
                     showBiometric(true)   // onResume may have redrawn it off while the prompt was up
-                    showSnackbar(FingerprintUnlock.ENABLED_TEXT, SnackbarHelper.Type.SUCCESS)
+                    showSnackbar(enabledText(ctx), SnackbarHelper.Type.SUCCESS, Snackbar.LENGTH_LONG)
                 }
                 is FingerprintUnlock.Result.Cancelled -> {
                     showBiometric(false)
@@ -236,6 +236,22 @@ class ProfileFragment : Fragment() {
                 }
             }
         }
+    }
+
+    /**
+     * MOB-41: turned on here, fingerprint unlock seals the session the phone holds NOW. After a
+     * sign-in with it off, that is the 12-hour session, and the 30-day token (MOB-9) is minted
+     * only at a password sign-in. It used to stop working 12 hours later without a word, which
+     * read as a bug. Now the user is told how long it lasts and how to get the 30 days.
+     */
+    private fun enabledText(ctx: Context): String {
+        val session = Session.get(ctx)
+        if (session.isPat) return FingerprintUnlock.ENABLED_TEXT
+        val until = session.sealedExpiry()?.let {
+            android.text.format.DateFormat.getTimeFormat(ctx).format(java.util.Date(it * 1000))
+        } ?: return FingerprintUnlock.ENABLED_TEXT
+        return "Fingerprint unlock on until $until. Your next password sign-in extends it to 30 days. " +
+            "Any fingerprint enrolled on this phone can open the app."
     }
 
     // ── Calendar sync ─────────────────────────────────────────────────────────
