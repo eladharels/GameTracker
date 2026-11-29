@@ -35,8 +35,11 @@ export default function MobileAppSection() {
   useEffect(() => {
     let live = true
     // The check itself must not be answered from the browser's cache either: a stale 200
-    // would carry the OLD ETag into the link (MOB-46).
-    api.head(APK_PATH, { params: { check: loadedAt } })
+    // would carry the OLD ETag into the link (MOB-46). A no-cache REQUEST header, not a
+    // one-off query: browsers then skip their copy, and Cloudflare only revalidates with
+    // the origin (measured: REVALIDATED), where a new query was a MISS that could fetch
+    // the whole APK from the origin on every visit (Architect review).
+    api.head(APK_PATH, { headers: { 'Cache-Control': 'no-cache' } })
       .then((res) => {
         if (!live) return
         setMeta({
@@ -51,7 +54,7 @@ export default function MobileAppSection() {
         setState(err?.response?.status === 404 ? 'missing' : 'error')
       })
     return () => { live = false }
-  }, [loadedAt])
+  }, [])
 
   const details = [meta.updated && `Updated ${meta.updated}`, meta.size].filter(Boolean).join(' · ')
 

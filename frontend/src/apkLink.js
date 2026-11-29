@@ -8,7 +8,8 @@ export const APK_PATH = '/download/gametracker.apk'
 // published. The owner installed a three-builds-old APK that way and reported bugs fixed
 // since. So the link names the version it points at: the file's ETag (changes with every
 // publish) as `?v=`. A new build is a URL the browser has never cached. nginx's exact-match
-// location ignores the query string, and Cloudflare's edge revalidates every request anyway.
+// location ignores the query string. At Cloudflare each new ?v= is one edge miss per
+// publish, then cached and revalidated like the bare URL.
 export function apkVersionKey(headers) {
   const etag = String(headers?.etag ?? '').replace(/^W\//, '').replace(/"/g, '').trim()
   if (etag) return etag

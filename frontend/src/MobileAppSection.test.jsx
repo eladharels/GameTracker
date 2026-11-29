@@ -27,8 +27,8 @@ it('offers the download, with its size and date, when the APK is published', asy
   // Only the short status line is announced, not the steps.
   expect(screen.getByRole('status').textContent).toBe('The Android app is available.')
   // The fixed nginx path, never through API_BASE (/api/...): it is not an API call. And the
-  // check carries a one-off query, so the browser cannot answer it with a stale 200.
-  expect(head).toHaveBeenCalledWith(APK_PATH, { params: { check: expect.any(String) } })
+  // check asks for no cached answer, so a stale 200 cannot carry an old ETag (MOB-46).
+  expect(head).toHaveBeenCalledWith(APK_PATH, { headers: { 'Cache-Control': 'no-cache' } })
   expect(APK_PATH).toBe('/download/gametracker.apk')
 })
 

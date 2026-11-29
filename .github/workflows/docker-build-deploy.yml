@@ -1038,7 +1038,13 @@ jobs:
           grep -qi '^content-type: application/vnd.android.package-archive' "${HDRS}" || { echo "[smoke] ERROR: wrong Content-Type"; cat "${HDRS}"; exit 1; }
           grep -qi '^content-disposition: attachment; filename="gametracker.apk"' "${HDRS}" || { echo "[smoke] ERROR: not served as a download"; cat "${HDRS}"; exit 1; }
           grep -qi '^x-content-type-options: nosniff' "${HDRS}" || { echo "[smoke] ERROR: nosniff missing"; exit 1; }
-          for p in /download/ /download/other.apk /download/.incoming.x; do
+          # MOB-46: My Account links to the APK with ?v=<ETag>. The query must reach the SAME
+          # file, served the same way, and must not open any other /download/ path.
+          STATUS=$(curl -s -D "${HDRS}" -o "${BODY}" -w "%{http_code}" "${BASE}/download/gametracker.apk?v=smoke")
+          [ "${STATUS}" -eq 200 ] || { echo "[smoke] ERROR: /download/gametracker.apk?v= answered ${STATUS}"; exit 1; }
+          printf 'PK smoke-test stand-in, not an APK\n' | cmp - "${BODY}" || { echo "[smoke] ERROR: ?v= served other bytes"; exit 1; }
+          grep -qi '^content-disposition: attachment; filename="gametracker.apk"' "${HDRS}" || { echo "[smoke] ERROR: ?v= not served as a download"; cat "${HDRS}"; exit 1; }
+          for p in /download/ /download/other.apk /download/.incoming.x "/download/other.apk?v=1"; do
             S=$(curl -o /dev/null -s -w "%{http_code}" "${BASE}${p}")
             [ "${S}" -eq 404 ] || { echo "[smoke] ERROR: ${p} answered ${S}, expected 404"; exit 1; }
           done

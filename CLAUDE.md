@@ -463,6 +463,7 @@ GameTracker/
 │   │   │                           #   The link carries the file's ETag as ?v= (apkLink.js,
 │   │   │                           #   MOB-46): Cloudflare rewrites the APK's no-cache to a
 │   │   │                           #   4-hour browser cache, which served phones OLD builds
+│   │   ├── apkLink.js              # APK_PATH and the ?v=<ETag> download address (MOB-46)
 │   │   ├── main.jsx                # React entry point
 │   │   ├── index.css               # Reset + document-level defaults (App.css is the theme)
 │   │   ├── contexts/
