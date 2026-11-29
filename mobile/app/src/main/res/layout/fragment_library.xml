@@ -152,6 +152,7 @@
         android:drawablePadding="6dp"
         android:gravity="center_vertical"
         android:text="Hold a game and drag it to change the order."
+        android:contentDescription="Backlog order. Use the Move up and Move down actions on a game to change it."
         android:textSize="13sp"
         android:textColor="@color/gt_text_secondary"
         android:visibility="gone"

@@ -125,7 +125,11 @@ class GameAdapter(
         private fun bindAccessibilityActions(game: Game, position: Int?) {
             actionIds.forEach { ViewCompat.removeAccessibilityAction(itemView, it) }
             actionIds.clear()
-            if (onLongPress != null) action("Change status") { onLongPress?.invoke(game) }
+            // An unreleased game's sheet offers no status (MOB-42): do not promise one.
+            if (onLongPress != null) {
+                if (GameStatus.canChange(game.status)) action("Change status") { onLongPress?.invoke(game) }
+                else action("Release info") { onLongPress?.invoke(game) }
+            }
             if (!showBacklogControls || !dragEnabled || position == null) return
             val at = bindingAdapterPosition
             if (at > 0) action("Move up") { moveBy(-1) }

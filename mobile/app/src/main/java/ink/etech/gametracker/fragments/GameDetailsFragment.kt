@@ -214,7 +214,7 @@ class GameDetailsFragment : Fragment() {
         val shown = if (locked) listOf(GameStatus.UNRELEASED) else STATUS_OPTIONS
         view?.findViewById<TextView>(R.id.tvStatusLocked)?.apply {
             visibility = if (locked) View.VISIBLE else View.GONE
-            text = if (game.release.isBlank()) "You can change the status once this game has a release date and comes out."
+            text = if (game.release.isBlank()) "You can change the status once this game has a release date and is out."
                 else "You can change the status once this game comes out."
         }
         shown.forEach { status ->

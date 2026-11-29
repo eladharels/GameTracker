@@ -122,7 +122,11 @@
             android:textSize="15sp"
             android:textColor="@color/gt_status_backlog"
             app:strokeColor="@color/gt_status_backlog"
-            app:cornerRadius="14dp" />
+            app:cornerRadius="14dp"
+            app:icon="@drawable/ic_arrow_up"
+            app:iconTint="@color/gt_status_backlog"
+            app:iconSize="18dp"
+            app:iconGravity="textStart" />
 
     </LinearLayout>
 

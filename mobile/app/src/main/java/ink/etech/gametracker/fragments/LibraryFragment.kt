@@ -347,6 +347,8 @@ class LibraryFragment : Fragment() {
         dialog.setContentView(sheetView)
 
         sheetView.findViewById<TextView>(R.id.tvSheetGameName).text = game.displayName
+        // The XML heading attribute works only from API 28; minSdk is 24 (UI/UX review).
+        androidx.core.view.ViewCompat.setAccessibilityHeading(sheetView.findViewById(R.id.tvSheetTitle), true)
 
         // MOB-42: an unreleased game's status is the server's until release day. No choices
         // that would only come back "kept as Unreleased"; say why, keep the reminder.
@@ -356,7 +358,8 @@ class LibraryFragment : Fragment() {
             sheetView.findViewById<View>(R.id.statusChoices).visibility = View.GONE
             sheetView.findViewById<TextView>(R.id.tvStatusLocked).apply {
                 visibility = View.VISIBLE
-                text = "You can change the status once this game comes out. It moves to your wishlist on release day."
+                text = if (game.release.isBlank()) "You can change the status once this game has a release date and is out."
+                    else "You can change the status once this game comes out. It moves to your wishlist on release day."
             }
         }
 
