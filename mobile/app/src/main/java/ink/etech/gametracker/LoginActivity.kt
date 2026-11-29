@@ -188,6 +188,8 @@ class LoginActivity : AppCompatActivity() {
         onFirstResume = null
         // Posted: the window has focus by the time it runs, which some phones' prompts need.
         window.decorView.post {
+            // Not over a password sign-in that began after this was posted (Architect review).
+            if (busy) return@post
             if (!isFinishing && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) start()
             else onFirstResume = start
         }
@@ -220,7 +222,10 @@ class LoginActivity : AppCompatActivity() {
      * MOB-41: something is visibly happening. "Signing in…" and "Checking session…" used to be
      * the only signs, with the fields still editable, so a slow network read as a frozen screen.
      */
+    private var busy = false
+
     private fun setBusy(busy: Boolean) {
+        this.busy = busy
         progress.visibility = if (busy) View.VISIBLE else View.GONE
         findViewById<View>(R.id.etUsername).isEnabled = !busy
         findViewById<View>(R.id.etPassword).isEnabled = !busy

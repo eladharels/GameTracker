@@ -249,7 +249,9 @@ class ProfileFragment : Fragment() {
         val session = Session.get(ctx)
         if (session.isPat) return FingerprintUnlock.ENABLED_TEXT
         val until = session.sealedExpiry()?.let {
-            android.text.format.DateFormat.getTimeFormat(ctx).format(java.util.Date(it * 1000))
+            // Date too: a 12-hour session often ends tomorrow (Architect review).
+            android.text.format.DateUtils.formatDateTime(ctx, it * 1000,
+                android.text.format.DateUtils.FORMAT_SHOW_TIME or android.text.format.DateUtils.FORMAT_SHOW_DATE)
         } ?: return FingerprintUnlock.ENABLED_TEXT
         return "Fingerprint unlock on until $until. Any fingerprint enrolled on this phone can open the app. " +
             "Sign in with your password to extend it to 30 days."
