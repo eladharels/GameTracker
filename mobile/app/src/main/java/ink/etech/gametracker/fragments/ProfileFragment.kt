@@ -219,7 +219,8 @@ class ProfileFragment : Fragment() {
             when (result) {
                 FingerprintUnlock.Result.Done -> {
                     showBiometric(true)   // onResume may have redrawn it off while the prompt was up
-                    showSnackbar(enabledText(ctx), SnackbarHelper.Type.SUCCESS, Snackbar.LENGTH_LONG)
+                    // 8 s: three sentences, the last a disclosure (UI/UX review). Material lengthens it further for accessibility.
+                    showSnackbar(enabledText(ctx), SnackbarHelper.Type.SUCCESS, 8000)
                 }
                 is FingerprintUnlock.Result.Cancelled -> {
                     showBiometric(false)
@@ -250,8 +251,8 @@ class ProfileFragment : Fragment() {
         val until = session.sealedExpiry()?.let {
             android.text.format.DateFormat.getTimeFormat(ctx).format(java.util.Date(it * 1000))
         } ?: return FingerprintUnlock.ENABLED_TEXT
-        return "Fingerprint unlock on until $until. Your next password sign-in extends it to 30 days. " +
-            "Any fingerprint enrolled on this phone can open the app."
+        return "Fingerprint unlock on until $until. Any fingerprint enrolled on this phone can open the app. " +
+            "Sign in with your password to extend it to 30 days."
     }
 
     // ── Calendar sync ─────────────────────────────────────────────────────────

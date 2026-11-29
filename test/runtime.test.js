@@ -1225,6 +1225,27 @@ check('android.yml publishes exactly one signed APK, from main only, served at /
     assert.ok(!/errorBody|\.message\(\)/.test(mintApi), 'MobileTokenApi reads the server\'s error text: the UI must say fixed things');
   });
 
+  // MOB-41 (CISO conditions C1, C2). LoginActivity is the exported launcher: entering the app
+  // from it without a fingerprint is safe ONLY while fingerprint unlock is off and this process
+  // already holds a live session. Dropping either guard turns any launcher intent into a
+  // fingerprint bypass -- the MOB-2 class of bug. And the retry re-sends a request, so it must
+  // stay limited to reads, and every GET the app declares must stay a read.
+  check('Android: the launcher enters without a fingerprint only when unlock is off and a live session is held; only reads are retried (MOB-41)', () => {
+    const login = code('LoginActivity.kt');
+    const direct = /!fingerprintOn && session\.hasLiveToken\(\) -> \{\s*enterApp\(offline = false\)/;
+    assert.ok(direct.test(login), 'the direct-entry branch is no longer guarded by !fingerprintOn && session.hasLiveToken()');
+    const create = login.slice(login.indexOf('override fun onCreate'), login.indexOf('btnLogin.setOnClickListener'));
+    assert.strictEqual((create.match(/enterApp\(/g) || []).length, 1, 'onCreate enters the app on another path than the guarded one');
+    assert.ok(/if \(!sessionEnded\) when \{/.test(create), 'the start-up decision no longer skips everything after an ended session');
+    const retry = code('IdempotentRetryInterceptor.kt');
+    assert.ok(/if \(request\.method != "GET" && request\.method != "HEAD"\) return chain\.proceed\(request\)/.test(retry),
+      'the retry is no longer limited to GET and HEAD: a write could be sent twice');
+    const gets = [...code('GameTrackerApi.kt').matchAll(/@(GET|HEAD)\("([^"]*)"\)/g)].map((m) => m[2]).sort();
+    assert.deepStrictEqual(gets, ['games/search', 'user/me', 'user/{username}/games'],
+      'the app\'s GET routes changed: confirm the new one is a pure read (the retry re-sends it), then update this list');
+    assert.ok(!/@(GET|HEAD)\(/.test(code('MobileTokenApi.kt')), 'MobileTokenApi declares a GET');
+  });
+
   // MOB-13: statuses were sent capitalised, "Unreleased" was offered as a choice the server
   // overrides, "" was sent for an unknown date, and the server's answer was thrown away.
   check('Android: status writes go through GameStatus, never offer Unreleased, and read the answer (MOB-13)', () => {

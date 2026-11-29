@@ -172,7 +172,7 @@
             android:layout_marginTop="16dp"
             android:indeterminate="true"
             android:visibility="gone"
-            android:contentDescription="Signing in"
+            android:contentDescription="Please wait"
             app:indicatorSize="28dp"
             app:trackThickness="3dp"
             app:indicatorColor="?attr/colorPrimary"

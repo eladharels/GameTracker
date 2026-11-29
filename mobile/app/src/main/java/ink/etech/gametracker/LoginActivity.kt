@@ -224,8 +224,16 @@ class LoginActivity : AppCompatActivity() {
         progress.visibility = if (busy) View.VISIBLE else View.GONE
         findViewById<View>(R.id.etUsername).isEnabled = !busy
         findViewById<View>(R.id.etPassword).isEnabled = !busy
-        if (busy) btnFingerprint.visibility = View.GONE
+        if (busy) {
+            fingerprintWasVisible = btnFingerprint.visibility == View.VISIBLE
+            btnFingerprint.visibility = View.GONE
+        } else if (fingerprintWasVisible && Session.get(this).hasSealedLiveSession()) {
+            // A mistyped password must not take away the way back to the fingerprint (UI/UX review).
+            btnFingerprint.visibility = View.VISIBLE
+        }
     }
+
+    private var fingerprintWasVisible = false
 
     /**
      * MOB-9, after a password sign-in. With fingerprint unlock on, the 12-hour JWT is swapped
@@ -365,11 +373,11 @@ class LoginActivity : AppCompatActivity() {
     companion object {
         const val EXTRA_SESSION_ENDED = "session_ended"
         const val SESSION_EXPIRED_TEXT = "Your session expired. Please sign in again."
-        const val FINGERPRINT_EXPIRED_TEXT = "Your fingerprint sign-in has expired. Sign in with your password " +
-            "once, and fingerprint unlock will keep you signed in for up to 30 days."
+        const val FINGERPRINT_EXPIRED_TEXT = "Fingerprint unlock has expired. Sign in with your password once, " +
+            "and it will keep you signed in for up to 30 days."
         const val FINGERPRINT_RENEW_TEXT = "Sign in with your password. Fingerprint unlock will then keep you " +
             "signed in for up to 30 days."
-        const val FINGERPRINT_UNAVAILABLE_TEXT = "Fingerprint unlock is on, but this phone has no fingerprint it can " +
-            "use right now. Sign in with your password."
+        const val FINGERPRINT_UNAVAILABLE_TEXT = "Fingerprint unlock is on, but no fingerprint is available on this " +
+            "phone right now. Check your fingerprint settings, or sign in with your password."
     }
 }
