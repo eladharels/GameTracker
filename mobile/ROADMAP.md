@@ -1288,5 +1288,4 @@ By severity: **Critical 2 · High 7 · Medium 18 · Low 8**.
 | MOB-44 | — | 2026-11-29 | Crash report kept until discarded: notice once per report, then Profile -> Send / Discard; never deleted by sharing |
 | MOB-45 | — | 2026-11-29 | Search crash: `(?U)` regex rejected by Android's ICU; spelled-out whitespace class (ICU-checked) and a source pin against Java-only regex flags |
 | MOB-46 | — | 2026-11-29 | Download link keyed by the APK's ETag (`?v=`), so Cloudflare's 4-hour browser cache can never hand a phone an old build |
-
 | MOB-47 | — | 2026-11-29 | `nosemgrep` back directly above the exported launcher (Semgrep-checked); pinned in runtime.test.js. Unblocks the website deploy |
