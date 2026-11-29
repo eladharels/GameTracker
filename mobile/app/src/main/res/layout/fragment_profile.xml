@@ -412,7 +412,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
                 android:gravity="center"
-                android:text="Includes the app version and where it crashed. No account details."
+                android:text="Includes the app version and where it crashed. No account details. Kept here until you discard it."
                 android:textSize="12sp"
                 android:textColor="@color/gt_text_secondary"
                 tools:ignore="HardcodedText" />

@@ -427,7 +427,7 @@ class ProfileFragment : Fragment() {
                         UserData.removeFromPhone(appCtx)
                     }
                     if (!isAdded || view == null) return@launch
-                    view?.let { setupCalendarOption(it) }
+                    view?.let { setupCalendarOption(it); bindCrashReport(it) }
                     if (left == 0) {
                         showSnackbar("Notes, ratings and search history removed from this phone", SnackbarHelper.Type.SUCCESS)
                     } else {

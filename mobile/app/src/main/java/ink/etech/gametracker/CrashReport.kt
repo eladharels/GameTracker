@@ -48,7 +48,7 @@ object CrashReport {
         }
     }
 
-    /** The saved report, if the app crashed since it was last shared or dismissed. */
+    /** The saved report, if the app crashed until it is discarded or replaced by a newer crash. */
     fun pending(context: Context): String? =
         File(context.noBackupFilesDir, FILE_NAME).takeIf { it.isFile }?.let {
             try { it.readText().takeIf { text -> text.isNotBlank() } } catch (e: Exception) { null }

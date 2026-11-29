@@ -42,7 +42,9 @@ object LibraryMatch {
     // (U_REGEX_RULE_SYNTAX). This object's initialiser then threw ExceptionInInitializerError
     // the first time a search result was drawn: every search that found anything crashed
     // the app, from MOB-10 on. The list below compiles on both engines (checked against ICU
-    // 74), and test/runtime.test.js rejects (?U) anywhere in the app.
+    // 74), and test/runtime.test.js rejects (?U) anywhere in the app. CONTROL must run FIRST:
+    // on Android, ICU's \\s also matches U+0085, which only CONTROL turns into a space as the
+    // server does.
     private val SPACES = Regex("[\\s\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]+")
 
     internal fun norm(s: String?): String =
