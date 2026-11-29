@@ -24,6 +24,16 @@ class CrashFormatTest {
         assertFalse("cut to MESSAGE_MAX", long.contains("x".repeat(CrashFormat.MESSAGE_MAX + 1)))
     }
 
+    @Test fun anAllowedMessageIsStillStrippedOfAnythingCredentialOrRequestShaped() {
+        // CISO review: IllegalArgumentException is anyone's require(); Retrofit quotes URLs.
+        val jwt = listOf("eyJhbGciOiJIUzI1NiJ9", "eyJpZCI6NX0", "c2lnbmF0dXJl").joinToString(".")
+        val pat = "gt_pat_" + "abcDEF123"
+        val text = report(IllegalArgumentException(
+            "Malformed URL https://gametracker.etech.ink/api/user/jane/games?q=secret Bearer $jwt token $pat raw $jwt"))
+        for (leak in listOf("gametracker.etech.ink", "q=secret", jwt, pat)) assertFalse("$leak survived", text.contains(leak))
+        assertTrue(text.contains("[url]") && text.contains("Bearer [redacted]") && text.contains("[token]") && text.contains("[jwt]"))
+    }
+
     @Test fun itNamesTheCodeAndTheBuild() {
         val e = IllegalStateException("boom")
         val text = report(e)

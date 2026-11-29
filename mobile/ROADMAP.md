@@ -1154,10 +1154,11 @@ By severity: **Critical 2 · High 7 · Medium 18 · Low 8**.
 - **The lock now follows the DATE, as the server does.** MOB-42 locked only a row labelled
   Unreleased. The server's `statusForDate` stores Unreleased for ANY write on a game whose date is
   absent, unreadable or in the future, and such a row can still carry another status (set before
-  its date was known, or by the old app). `GameStatus.canChange(game)` mirrors the server's
-  `isReleased` exactly, leniency included (tested against its edge cases). Details shows the
+  its date was known, or by the old app). `GameStatus.canChange(game)` follows the server's
+  `isReleased`, its leniency included, probed edge case by edge case (tested). Details shows the
   current status locked with the reason and date; the sheet shows no choices and no "Mark as
-  Done"; both write paths refuse a locked game.
+  Done", and neither status write path sends one. This is UX, never a control: the SERVER
+  enforces it, in `statusForDate` (CISO review).
 - **Search:** no deterministic crash found in the current app. One real latent crash fixed:
   `onHiddenChanged` touched the adapter before its posted setup had run.
 - **Crash reports:** none existed, so a crash could only be guessed at. `CrashReport` saves the

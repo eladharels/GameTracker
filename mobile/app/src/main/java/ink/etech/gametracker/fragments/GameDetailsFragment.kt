@@ -217,7 +217,7 @@ class GameDetailsFragment : Fragment() {
         val shown = if (locked) listOf(currentStatus) else STATUS_OPTIONS
         view?.findViewById<TextView>(R.id.tvStatusLocked)?.apply {
             visibility = if (locked) View.VISIBLE else View.GONE
-            text = GameStatus.lockedReason(game)
+            text = GameStatus.lockedReason(game, formatDate = GameStatus::displayDate)
         }
         shown.forEach { status ->
             val color = ContextCompat.getColor(requireContext(), STATUS_COLORS[status] ?: R.color.gt_text_secondary)
@@ -242,7 +242,7 @@ class GameDetailsFragment : Fragment() {
                 if (locked) {
                     isClickable = false
                     isFocusable = false
-                    contentDescription = "Status: ${GameStatus.label(status)}. " + GameStatus.lockedReason(game)
+                    contentDescription = "Status: ${GameStatus.label(status)}. " + GameStatus.lockedReason(game, formatDate = GameStatus::displayDate)
                 } else {
                     setOnClickListener {
                         isChecked = true
@@ -376,7 +376,8 @@ class GameDetailsFragment : Fragment() {
 
     private fun updateGameStatus(newStatus: String) {
         if (newStatus == currentStatus) return
-        if (currentGame?.let { GameStatus.canChange(it) } != true) return   // locked (MOB-43)
+        // UX, not a control: the server enforces the lock in statusForDate (MOB-43).
+        if (currentGame?.let { GameStatus.canChange(it) } != true) return
         chipGroupStatus.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
         val game = currentGame ?: return
         viewLifecycleOwner.lifecycleScope.launch {

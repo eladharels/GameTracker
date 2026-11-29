@@ -42,3 +42,6 @@
 # these names hid nothing; it only made every report unreadable without a mapping file that
 # CI does not keep.
 -keepnames class ink.etech.gametracker.** { *; }
+# ...and the one library type whose message a crash report keeps (CrashFormat.MESSAGE_SAFE),
+# so the report names it readably.
+-keepnames class kotlin.UninitializedPropertyAccessException

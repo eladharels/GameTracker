@@ -37,7 +37,12 @@ object CrashReport {
             } catch (ignored: Throwable) {
                 // Recording must never stop the crash from being reported to the platform.
             }
-            previous?.uncaughtException(thread, error)
+            // No platform handler (never seen, but possible): end the process rather than leave a
+            // dead screen up (Architect review).
+            previous?.uncaughtException(thread, error) ?: run {
+                android.os.Process.killProcess(android.os.Process.myPid())
+                kotlin.system.exitProcess(10)
+            }
         }
     }
 

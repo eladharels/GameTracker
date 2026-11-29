@@ -41,17 +41,31 @@ class GameStatusTest {
         assertFalse("year only is not a date the server can read", GameStatus.canChange(g("playing", "2027"), today))
         org.junit.Assert.assertTrue("the server reads 2026-02-30 as a date; so must this",
             GameStatus.canChange(g("backlog", "2026-02-30"), today))
+        // ...and these not (probed against services/library.js isReleased).
+        for (bad in listOf("2026-13-01", "2026-02-32", "2026-00-10")) assertFalse(bad, GameStatus.canChange(g("done", bad), today))
+        org.junit.Assert.assertTrue("V8 accepts a trailing word", GameStatus.canChange(g("done", "2026-11-29 junk"), today))
         assertFalse("the label still locks", GameStatus.canChange(g("unreleased", "2020-03-01"), today))
         org.junit.Assert.assertTrue("a timestamp tail is read as its date, like the server",
             GameStatus.canChange(g("done", "2021-05-04T00:00:00Z"), today))
     }
 
-    @Test fun theLockSaysWhy() {
+    @Test fun theLockSaysWhyAndPromisesOnlyWhatHappens() {
         val today = "2026-11-29"
+        fun g(status: String?, date: String?) = Game(id = "a", status = status, release_date = date)
         assertEquals("You can change the status once this game comes out on 2027-06-15. It moves to your wishlist on release day.",
-            GameStatus.lockedReason(Game(id = "a", release_date = "2027-06-15"), today))
+            GameStatus.lockedReason(g("unreleased", "2027-06-15"), today))
+        // The sweep promotes only Unreleased rows: a future game stored as Playing stays Playing.
+        assertEquals("You can change the status once this game comes out on 2027-06-15.",
+            GameStatus.lockedReason(g("playing", "2027-06-15"), today))
         assertEquals("You can change the status once this game has a release date and is out.",
-            GameStatus.lockedReason(Game(id = "a", release_date = null), today))
+            GameStatus.lockedReason(g("wishlist", null), today))
+        assertEquals("This game is out. It moves to your wishlist at the next daily check, and then you can change its status.",
+            GameStatus.lockedReason(g("unreleased", "2026-01-01"), today))
+        assertEquals("the UI's date format is used", "You can change the status once this game comes out on Jun 15.",
+            GameStatus.lockedReason(g("playing", "2027-06-15"), today) { "Jun 15" })
+        assertEquals("Not released yet", GameStatus.lockedTitle(g("playing", "2027-06-15"), today))
+        assertEquals("Status locked", GameStatus.lockedTitle(g("unreleased", "2026-01-01"), today))
+        assertEquals("Status locked", GameStatus.lockedTitle(g("wishlist", null), today))
     }
 
     @Test fun unreleasedIsNeverOffered() {
