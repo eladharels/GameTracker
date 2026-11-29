@@ -127,7 +127,7 @@ class GameAdapter(
             actionIds.clear()
             // An unreleased game's sheet offers no status (MOB-42): do not promise one.
             if (onLongPress != null) {
-                if (GameStatus.canChange(game.status)) action("Change status") { onLongPress?.invoke(game) }
+                if (GameStatus.canChange(game)) action("Change status") { onLongPress?.invoke(game) }
                 else action("Release info") { onLongPress?.invoke(game) }
             }
             if (!showBacklogControls || !dragEnabled || position == null) return

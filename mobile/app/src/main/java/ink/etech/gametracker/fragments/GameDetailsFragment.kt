@@ -210,12 +210,14 @@ class GameDetailsFragment : Fragment() {
         // Unreleased is the server's conclusion, never a choice (MOB-13), but the card must still
         // SAY it: a checked chip that cannot be tapped. MOB-42: and ONLY that chip. The four
         // choices beside it were refused by the server ("kept as Unreleased") until release day.
-        val locked = !GameStatus.canChange(currentStatus)
-        val shown = if (locked) listOf(GameStatus.UNRELEASED) else STATUS_OPTIONS
+        // MOB-43: by the DATE too. A future-dated game stored as Playing still offered the
+        // choices; the server would store Unreleased for any of them. It shows its own status,
+        // locked, and why.
+        val locked = !GameStatus.canChange(game)
+        val shown = if (locked) listOf(currentStatus) else STATUS_OPTIONS
         view?.findViewById<TextView>(R.id.tvStatusLocked)?.apply {
             visibility = if (locked) View.VISIBLE else View.GONE
-            text = if (game.release.isBlank()) "You can change the status once this game has a release date and is out."
-                else "You can change the status once this game comes out."
+            text = GameStatus.lockedReason(game, formatDate = GameStatus::displayDate)
         }
         shown.forEach { status ->
             val color = ContextCompat.getColor(requireContext(), STATUS_COLORS[status] ?: R.color.gt_text_secondary)
@@ -237,11 +239,10 @@ class GameDetailsFragment : Fragment() {
                     intArrayOf(ContextCompat.getColor(requireContext(), R.color.gt_on_status), ContextCompat.getColor(requireContext(), R.color.gt_text_secondary))   // MOB-29
                 ))
                 isCheckedIconVisible = false
-                if (status == GameStatus.UNRELEASED) {
+                if (locked) {
                     isClickable = false
                     isFocusable = false
-                    contentDescription = if (game.release.isBlank()) "Status: Unreleased. No release date yet."
-                        else "Status: Unreleased until ${game.release}."
+                    contentDescription = "Status: ${GameStatus.label(status)}. " + GameStatus.lockedReason(game, formatDate = GameStatus::displayDate)
                 } else {
                     setOnClickListener {
                         isChecked = true
@@ -375,6 +376,8 @@ class GameDetailsFragment : Fragment() {
 
     private fun updateGameStatus(newStatus: String) {
         if (newStatus == currentStatus) return
+        // UX, not a control: the server enforces the lock in statusForDate (MOB-43).
+        if (currentGame?.let { GameStatus.canChange(it) } != true) return
         chipGroupStatus.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
         val game = currentGame ?: return
         viewLifecycleOwner.lifecycleScope.launch {

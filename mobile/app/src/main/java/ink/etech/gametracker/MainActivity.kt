@@ -99,6 +99,9 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+        // MOB-43: once per fresh start, the one notice that matters most. A crash report first
+        // (the user chooses whether to send it); otherwise an old copy of the app still installed.
+        if (savedInstanceState == null && !intent.getBooleanExtra(EXTRA_OFFLINE, false)) showStartupNotice()
         if (intent.getBooleanExtra(EXTRA_OFFLINE, false)) {
             // A snackbar over the nav, like every other notice in the app (MOB-36; was a Toast).
             val nav = findViewById<View>(R.id.bottom_navigation)
@@ -113,6 +116,46 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         ensureLiveSession()
+        // Back from uninstalling the old app: its notice goes too (UI/UX review, MOB-43).
+        if (oldAppNotice?.isShown == true && !OldAppCheck.isInstalled(this)) oldAppNotice?.dismiss()
+    }
+
+    private var oldAppNotice: com.google.android.material.snackbar.Snackbar? = null
+
+    private fun showStartupNotice() {
+        val nav = findViewById<View>(R.id.bottom_navigation)
+        val report = CrashReport.pending(this)
+        if (report != null) {
+            com.google.android.material.snackbar.Snackbar.make(nav, "GameTracker closed unexpectedly last time.",
+                com.google.android.material.snackbar.Snackbar.LENGTH_INDEFINITE)
+                // Timed, not indefinite: TalkBack users cannot swipe it away. Material lengthens
+                // it for accessibility timeouts (UI/UX review).
+                .setDuration(10_000)
+                .setAnchorView(nav)
+                .setAction("Send report") { startActivity(CrashReport.shareIntent(report)) }
+                .also { SnackbarHelper.applyStyle(it) }
+                // Offered once: gone however it ends, unless another message pushed it aside
+                // before it could be read, when it is offered again at the next start.
+                .addCallback(object : com.google.android.material.snackbar.BaseTransientBottomBar.BaseCallback<com.google.android.material.snackbar.Snackbar>() {
+                    override fun onDismissed(bar: com.google.android.material.snackbar.Snackbar?, event: Int) {
+                        if (event != DISMISS_EVENT_CONSECUTIVE) CrashReport.clear(this@MainActivity)
+                    }
+                })
+                .show()
+            return
+        }
+        if (OldAppCheck.isInstalled(this)) {
+            com.google.android.material.snackbar.Snackbar.make(nav,
+                "An old copy of GameTracker is still installed. Remove it so you don't open it by mistake.",
+                com.google.android.material.snackbar.Snackbar.LENGTH_INDEFINITE)
+                .setAnchorView(nav)
+                .setAction("Remove") {
+                    try { startActivity(OldAppCheck.settingsIntent()) } catch (e: android.content.ActivityNotFoundException) { }
+                }
+                .also { SnackbarHelper.applyStyle(it) }
+                .also { oldAppNotice = it }
+                .show()
+        }
     }
 
     /** False (and on the way to the login screen) when there is no live session. */

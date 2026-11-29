@@ -74,6 +74,10 @@ mobile/                                       # inside the GameTracker repo (was
 │   │   │   │                                 #   search history; calendar settings in calendar.xml
 │   │   │   │                                 #   (never backed up). Kept at sign-out (owner's call);
 │   │   │   │                                 #   Profile -> "Remove my data from this phone" deletes it
+│   │   │   ├── CrashReport.kt, CrashFormat.kt # A crash's type and code locations, kept on the phone
+│   │   │   │                                 #   until the USER shares it; never exception messages
+│   │   │   │                                 #   but the MESSAGE_SAFE programming errors (MOB-43)
+│   │   │   ├── OldAppCheck.kt                # Is the pre-MOB-20 app still installed? (MOB-43)
 │   │   │   ├── SignOut.kt                    # The ONE sign-out: ends the session, asks whether to
 │   │   │   │                                 #   remove the account's calendar events
 │   │   │   ├── LoginActivity.kt              # Entry point — auth screen
@@ -193,8 +197,9 @@ MainActivity  (single activity host)
     └── GameDetailsFragment  (pushed onto back stack)
         ├── Cover image (Glide)
         ├── Title, release date, price
-        ├── Status chips (Wishlist, Backlog, Playing, Done). An Unreleased game shows ONLY its
-        │   locked Unreleased chip and when it can change (GameStatus.canChange, MOB-42)
+        ├── Status chips (Wishlist, Backlog, Playing, Done). A game whose release date is absent
+        │   or in the future, or labelled Unreleased, shows ONLY its current status, locked, and
+        │   when it can change: GameStatus.canChange(game) mirrors the server's isReleased (MOB-43)
         ├── Rating and notes (this phone only), Refresh metadata
         ├── Remove from library (asks first)
         └── For a game NOT in the library: only "Add to library" (MOB-16)

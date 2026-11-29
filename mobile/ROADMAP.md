@@ -1144,6 +1144,30 @@ By severity: **Critical 2 · High 7 · Medium 18 · Low 8**.
     (`BacklogOrder.moveTo`, tested) and sent in one call (MOB-14). The handle and the
     TalkBack Move up / Move down actions (MOB-30) are unchanged.
 
+### [x] MOB-43 High — A future game's status could be changed; search "crashed"; no crash reports
+- **Reported (with a screenshot):** a 2027 game set to Playing, and the app crashing on search.
+- **The screenshot was the OLD app.** Its "Status: Playing" snackbar was removed in PR #15, which
+  also changed the app id (MOB-20). Android keeps `com.example.gmaetrackermobile` and
+  `ink.etech.gametracker` as two apps with the same name and icon, so the owner was testing the
+  old one. `OldAppCheck` now says so at start and opens that app's settings page to uninstall it.
+  One named package in `<queries>`; no new permission.
+- **The lock now follows the DATE, as the server does.** MOB-42 locked only a row labelled
+  Unreleased. The server's `statusForDate` stores Unreleased for ANY write on a game whose date is
+  absent, unreadable or in the future, and such a row can still carry another status (set before
+  its date was known, or by the old app). `GameStatus.canChange(game)` follows the server's
+  `isReleased`, its leniency included, probed edge case by edge case (tested). Details shows the
+  current status locked with the reason and date; the sheet shows no choices and no "Mark as
+  Done", and neither status write path sends one. This is UX, never a control: the SERVER
+  enforces it, in `statusForDate` (CISO review).
+- **Search:** no deterministic crash found in the current app. One real latent crash fixed:
+  `onHiddenChanged` touched the adapter before its posted setup had run.
+- **Crash reports:** none existed, so a crash could only be guessed at. `CrashReport` saves the
+  type, the code locations and the build to no-backup storage; the next start offers
+  "Send report" (the user picks where, or not at all). Exception MESSAGES are never written,
+  except for `CrashFormat.MESSAGE_SAFE` programming-error types, cut to 200 characters (tested).
+  R8 keeps the app's own class and member NAMES (`-keepnames`), so a report is readable without
+  a mapping file; the source is public, so the obfuscation hid nothing.
+
 ## Operational notes
 
 - **Android CI runs on the production host.** `.github/workflows/android.yml` (PR #6) runs on
@@ -1207,3 +1231,4 @@ By severity: **Critical 2 · High 7 · Medium 18 · Low 8**.
 | MOB-12 | #8 | 2026-09-27 | `PendingRemovals`: the undo window and the DELETE run in a process-lifetime scope, never from `Snackbar.onDismissed`; Undo only cancels; a reload keeps pending removals hidden. `PendingRemovalsTest` (JVM, no Robolectric: no new dependency) |
 | MOB-41 | — | 2026-11-29 | Stale pooled connections evicted on foreground and a failed GET retried once (`IdempotentRetryInterceptor`, tested); fingerprint prompt started from `onResume`, re-offered after a system cancel, kept across rotation; the login screen says why no prompt came; progress while signing in; one load per tab show |
 | MOB-42 | — | 2026-11-29 | Unreleased games offer no status change (Details and the sheet say why; `GameStatus.canChange`). Backlog: long-press drag on the card, a hint, positions update on drop, "Move to top of backlog" from any filter (`BacklogOrder.moveTo`) |
+| MOB-43 | — | 2026-11-29 | Status locked by the release DATE like the server (`GameStatus.canChange(game)`); the old pre-MOB-20 app detected and offered for removal; crash reports kept on the phone and shared only by the user (`CrashReport`/`CrashFormat`, messages excluded); a Search lateinit crash fixed |

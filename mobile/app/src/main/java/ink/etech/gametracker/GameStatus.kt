@@ -32,6 +32,69 @@ object GameStatus {
      */
     fun canChange(status: String?): Boolean = canonical(status) != UNRELEASED
 
+    /**
+     * MOB-43: whether [game]'s status may be changed, by its DATE as well as its label. The
+     * server decides with `statusForDate`: a write for a game whose release date is absent,
+     * unreadable or in the future is stored as Unreleased whatever was asked. A row can still
+     * carry another status (set before its date was known, or by an old app), and offering
+     * the four choices there only produced a status the server then overrode. [today] is
+     * "yyyy-MM-dd" in local time, like the server's own date-only comparison.
+     */
+    fun canChange(game: Game, today: String = todayIso()): Boolean =
+        canChange(game.status) && isReleased(game.release, today)
+
+    /**
+     * The server's `isReleased` (services/library.js): a value STARTING with yyyy-MM-dd, on or
+     * before today. Deliberately no stricter: the server reads "2026-02-30" as a date too, and
+     * a phone that locked what the server allows would be a new disagreement.
+     */
+    fun isReleased(release: String, today: String): Boolean {
+        val day = release.trim().take(10)
+        return DAY.matches(day) && day <= today   // ISO dates compare as text
+    }
+
+    /**
+     * What the server's `validReleaseDate` + `Date.parse` accept as a day: month 01-12, day
+     * 01-31. Probed against services/library.js: "2026-02-31" and "2026-11-29 junk" pass
+     * there (V8 is lenient), "2026-13-01", "2026-02-32" and "2026-00-10" do not.
+     */
+    private val DAY = Regex("^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$")
+
+    fun todayIso(): String = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+
+    /**
+     * Why a locked game's status cannot change, for Details and the sheet (MOB-43). Only TRUE
+     * promises: the 08:00 sweep moves a game to Wishlist only when it is labelled Unreleased
+     * (services/jobs.js), so a future game stored as Playing is not promised that.
+     * [formatDate] turns the yyyy-MM-dd day into the phone's own format (the UI passes one).
+     */
+    fun lockedReason(game: Game, today: String = todayIso(), formatDate: (String) -> String = { it }): String {
+        val day = game.release.trim().take(10)
+        val dated = DAY.matches(day)
+        val unreleased = canonical(game.status) == UNRELEASED
+        return when {
+            !dated -> "You can change the status once this game has a release date and is out."
+            day > today && unreleased ->
+                "You can change the status once this game comes out on ${formatDate(day)}. It moves to your wishlist on release day."
+            day > today -> "You can change the status once this game comes out on ${formatDate(day)}."
+            else -> "This game is out. It moves to your wishlist at the next daily check, and then you can change its status."
+        }
+    }
+
+    /** The sheet's title for a locked game: "Not released yet" only when that is true. */
+    fun lockedTitle(game: Game, today: String = todayIso()): String {
+        val day = game.release.trim().take(10)
+        return if (DAY.matches(day) && day > today) "Not released yet" else "Status locked"
+    }
+
+    /** "Jun 15, 2027" in the phone's locale, or the day as given when it does not parse. */
+    fun displayDate(day: String): String = try {
+        val parsed = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).apply { isLenient = false }.parse(day)
+        if (parsed == null) day else java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM).format(parsed)
+    } catch (e: java.text.ParseException) {
+        day
+    }
+
     fun label(status: String?): String = canonical(status)?.replaceFirstChar { it.uppercase() } ?: "Unknown"
 
     /** The add/update body for [game] at [status]. An unknown date is `null`, never `""`. */

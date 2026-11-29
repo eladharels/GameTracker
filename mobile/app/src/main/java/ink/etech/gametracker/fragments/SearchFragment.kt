@@ -119,7 +119,9 @@ class SearchFragment : Fragment() {
             }
             return
         }
-        if (view == null) return
+        // Set up in a posted runnable (onViewCreated): a tab shown again before it ran had no
+        // adapter yet, and touching it crashed (MOB-43). The badges load with the first search.
+        if (view == null || !::gameAdapter.isInitialized) return
         if (::searchHistoryScroll.isInitialized && currentQuery.isEmpty()) renderHistoryChips()
         viewLifecycleOwner.lifecycleScope.launch {
             fetchLibrary()?.let { library = it; if (view != null) gameAdapter.notifyDataSetChanged() }

@@ -7,6 +7,12 @@
     <uses-permission android:name="android.permission.READ_CALENDAR" />
     <uses-permission android:name="android.permission.WRITE_CALENDAR" />
 
+    <!-- MOB-43: ONE named package, the pre-MOB-20 copy of this app, so the new app can say it
+         is still installed (OldAppCheck). Not QUERY_ALL_PACKAGES: nothing else is visible. -->
+    <queries>
+        <package android:name="com.example.gmaetrackermobile" />
+    </queries>
+
     <!-- allowBackup stays true so theme and accent choices restore on a new phone; the auth
          preferences (the session token) are excluded by BOTH rules files (MOB-4). -->
     <application

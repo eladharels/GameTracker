@@ -8,6 +8,7 @@ import android.os.SystemClock
 class GameTrackerApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        CrashReport.install(this)   // first: a crash anywhere after this is recorded (MOB-43)
         ApiClient.init(this)
         registerActivityLifecycleCallbacks(ForegroundTracker())
     }

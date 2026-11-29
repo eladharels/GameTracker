@@ -36,3 +36,12 @@
 # Crash reports keep line numbers; the source file name is hidden.
 -keepattributes SourceFile, LineNumberTable
 -renamesourcefileattribute SourceFile
+
+# MOB-43: the app's own class and member NAMES stay readable, so a crash report (CrashReport)
+# names the code that failed. Shrinking still applies. The source is public, so obfuscating
+# these names hid nothing; it only made every report unreadable without a mapping file that
+# CI does not keep.
+-keepnames class ink.etech.gametracker.** { *; }
+# ...and the one library type whose message a crash report keeps (CrashFormat.MESSAGE_SAFE),
+# so the report names it readably.
+-keepnames class kotlin.UninitializedPropertyAccessException
