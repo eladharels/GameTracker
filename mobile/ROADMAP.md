@@ -1195,6 +1195,19 @@ By severity: **Critical 2 · High 7 · Medium 18 · Low 8**.
   `UNICODE_CHARACTER_CLASS` / `CANON_EQ` flags anywhere in the app (mutation-checked): no JVM
   test can see this class of bug.
 
+### [x] MOB-46 High — Phones downloaded an old APK for hours after a new one was published
+- **Found by downloading the served file:** the origin served 1.0.92 correctly, but the site is
+  behind Cloudflare, whose Browser Cache TTL rewrites nginx's `Cache-Control: no-cache` to
+  `max-age=14400`. Cloudflare's edge revalidates (`cf-cache-status: REVALIDATED`); the PHONE's
+  browser does not, and handed back its first download (1.0.80) for four hours. The owner
+  installed it three times and reported bugs fixed since (MOB-42, MOB-43, MOB-45).
+- **Fix (web):** My Account's download link is `/download/gametracker.apk?v=<ETag>`
+  (`frontend/src/apkLink.js`, tested): every publish is a URL no browser has cached. The HEAD
+  that reads the ETag carries a one-off `?check=` so it cannot be a cached answer either.
+  nginx's exact-match location ignores the query (checked live).
+- **Operator, recommended:** Cloudflare → Caching → Configuration → Browser Cache TTL →
+  "Respect Existing Headers", so the bare URL (README, a shared link) is fresh too.
+
 ## Operational notes
 
 - **Android CI runs on the production host.** `.github/workflows/android.yml` (PR #6) runs on
@@ -1261,3 +1274,4 @@ By severity: **Critical 2 · High 7 · Medium 18 · Low 8**.
 | MOB-43 | — | 2026-11-29 | Status locked by the release DATE like the server (`GameStatus.canChange(game)`); the old pre-MOB-20 app detected and offered for removal; crash reports kept on the phone and shared only by the user (`CrashReport`/`CrashFormat`, messages excluded); a Search lateinit crash fixed |
 | MOB-44 | — | 2026-11-29 | Crash report kept until discarded: notice once per report, then Profile -> Send / Discard; never deleted by sharing |
 | MOB-45 | — | 2026-11-29 | Search crash: `(?U)` regex rejected by Android's ICU; spelled-out whitespace class (ICU-checked) and a source pin against Java-only regex flags |
+| MOB-46 | — | 2026-11-29 | Download link keyed by the APK's ETag (`?v=`), so Cloudflare's 4-hour browser cache can never hand a phone an old build |
