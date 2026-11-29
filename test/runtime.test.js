@@ -1285,7 +1285,7 @@ check('android.yml publishes exactly one signed APK, from main only, served at /
       assert.ok(/nosemgrep:\s*java\.android\.security\.exported_activity\.exported_activity/.test(lines[i - 1] || ''),
         `AndroidManifest.xml:${i + 1}: the line above an exported <activity> is not its nosemgrep; Semgrep will fail every main pipeline`);
     });
-    assert.strictEqual(exported, 1, `found ${exported} exported activities -- the scan is broken (MOB-2 allows exactly the launcher)`);
+    assert.strictEqual(exported, 1, `found ${exported} exported activities: the launcher is the only one reviewed (MOB-2). A new one needs a CISO review and its own nosemgrep line directly above it -- then raise this count`);
   });
 
   // MOB-13: statuses were sent capitalised, "Unreleased" was offered as a choice the server
