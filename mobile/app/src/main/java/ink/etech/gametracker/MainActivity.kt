@@ -45,7 +45,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
+        // MOB-41: restored from Recents after Android killed the process, the session (held in
+        // memory, MOB-6) is gone. The old tabs are then NOT restored: they would be created
+        // against no session only to be thrown away on the way to the login screen.
+        val live = Session.get(this).hasLiveToken(skewSeconds = 0)
+        super.onCreate(if (live) savedInstanceState else null)
         // No live session, no main screen (MOB-2). This also covers a process restored from
         // Recents after the session was ended elsewhere.
         if (!ensureLiveSession()) return

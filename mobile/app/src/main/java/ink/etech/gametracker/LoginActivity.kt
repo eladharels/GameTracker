@@ -43,6 +43,7 @@ class LoginActivity : AppCompatActivity() {
         btnFingerprint = findViewById(R.id.btnBiometric)
         btnFingerprint.text = "Unlock with fingerprint"
         btnFingerprint.setOnClickListener { unlockWithFingerprint(tvLoginStatus) }
+        progress = findViewById(R.id.progressLogin)
 
         val session = Session.get(this)
         cryptoPrompt = CryptoPrompt.forActivity(this)
@@ -64,22 +65,46 @@ class LoginActivity : AppCompatActivity() {
         // Offered only for a LIVE sealed session: it cannot bring back an expired or
         // signed-out one, and prompting anyway would end in "no saved login" after the user
         // had already touched the sensor.
-        if (!sessionEnded && FingerprintUnlock.isOn(this) && FingerprintUnlock.canUse(this)) {
-            if (session.hasSealedLiveSession()) {
-                unlockWithFingerprint(tvLoginStatus)
-            } else if (session.hasLiveToken()) {
+        //
+        // MOB-41: the prompt is SHOWN from onResume, never from here. Started in onCreate it
+        // raced the window: on several phones it came up and was cancelled at once
+        // (ERROR_CANCELED), and the screen looked as if fingerprint unlock had done nothing.
+        val fingerprintOn = FingerprintUnlock.isOn(this)
+        if (!sessionEnded) when {
+            fingerprintOn && FingerprintUnlock.canUse(this) && session.hasSealedLiveSession() ->
+                onFirstResume = { unlockWithFingerprint(tvLoginStatus) }
+            fingerprintOn && FingerprintUnlock.canUse(this) && session.hasLiveToken() ->
                 // Updated from a version that kept the token in the clear: it was moved into
                 // memory (SessionStore.migrateLegacyToken). Seal it now, once. This prompt is
                 // the way in, so cancelling it must not let the old token through.
-                FingerprintUnlock.enable(this, cryptoPrompt, FingerprintUnlock.KEEP_ON_PROMPT) { result ->
-                    if (result == FingerprintUnlock.Result.Done) {
-                        verifyAndEnter(tvLoginStatus)
-                    } else {
-                        session.endSession()
-                        notice(tvLoginStatus, "Sign in with your password to continue.")
+                onFirstResume = {
+                    FingerprintUnlock.enable(this, cryptoPrompt, FingerprintUnlock.KEEP_ON_PROMPT) { result ->
+                        if (result == FingerprintUnlock.Result.Done) {
+                            verifyAndEnter(tvLoginStatus)
+                        } else {
+                            session.endSession()
+                            notice(tvLoginStatus, "Sign in with your password to continue.")
+                        }
                     }
                 }
+            !fingerprintOn && session.hasLiveToken() -> {
+                // MOB-41: this process still holds a live session (the app was reopened from
+                // the launcher after Back closed the main screen). Without fingerprint unlock
+                // there is nothing to unlock, and Recents would have gone straight back in:
+                // asking for the password here made the app look signed out "after a while".
+                enterApp(offline = false)
+                return
             }
+            fingerprintOn && !FingerprintUnlock.canUse(this) ->
+                // It used to say nothing: the switch in Profile said "on" and no prompt came.
+                notice(tvLoginStatus, FINGERPRINT_UNAVAILABLE_TEXT)
+            fingerprintOn && session.hasSealedExpiredSession() ->
+                // The saved session ran out (a 12-hour one sealed from Profile, or the 30 days).
+                // Say so, instead of a silent password form.
+                notice(tvLoginStatus, FINGERPRINT_EXPIRED_TEXT)
+            fingerprintOn ->
+                // Signed out, or a 401 ended it: the password is the way in, and renews unlock.
+                notice(tvLoginStatus, FINGERPRINT_RENEW_TEXT)
         }
 
         btnLogin.setOnClickListener {
@@ -94,10 +119,13 @@ class LoginActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
 
+            // A pending fingerprint prompt must not pop up over a password sign-in (MOB-41).
+            onFirstResume = null
             // Disable button and show loading state
             btnLogin.isEnabled = false
             btnLogin.text = "Signing in…"
             tvLoginStatus.text = ""
+            setBusy(true)
 
             val normalizedUsername = LoginInput.username(username)
 
@@ -112,6 +140,7 @@ class LoginActivity : AppCompatActivity() {
                         if (!(response.isSuccessful && response.body() != null)) {
                             btnLogin.isEnabled = true
                             btnLogin.text = "Sign in"
+                            setBusy(false)
                         } else {
                             btnLogin.text = "Signing in…"
                         }
@@ -139,6 +168,7 @@ class LoginActivity : AppCompatActivity() {
                         // Re-enable button
                         btnLogin.isEnabled = true
                         btnLogin.text = "Sign in"
+                        setBusy(false)
                         tvLoginStatus.text = if (e is java.io.IOException) ErrorText.signIn(null) else ErrorText.signIn(-1)
                     }
                 }
@@ -147,8 +177,26 @@ class LoginActivity : AppCompatActivity() {
     }
 
     private var errorColor: Int = 0
+    private lateinit var progress: View
+
+    /** What to start once the screen is actually in front (MOB-41); run once, then cleared. */
+    private var onFirstResume: (() -> Unit)? = null
+
+    override fun onResume() {
+        super.onResume()
+        val start = onFirstResume ?: return
+        onFirstResume = null
+        // Posted: the window has focus by the time it runs, which some phones' prompts need.
+        window.decorView.post {
+            // Not over a password sign-in that began after this was posted (Architect review).
+            if (busy) return@post
+            if (!isFinishing && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) start()
+            else onFirstResume = start
+        }
+    }
 
     private fun unlockWithFingerprint(status: TextView) {
+        onFirstResume = null
         btnFingerprint.visibility = View.GONE
         FingerprintUnlock.unlock(this, cryptoPrompt) { result -> afterUnlock(result, status) }
     }
@@ -158,13 +206,39 @@ class LoginActivity : AppCompatActivity() {
             FingerprintUnlock.Result.Done -> verifyAndEnter(status)
             FingerprintUnlock.Result.KeyInvalidated -> notice(status, FingerprintUnlock.KEY_CHANGED_TEXT)
             is FingerprintUnlock.Result.Cancelled -> {
+                val live = Session.get(this).hasSealedLiveSession()
                 // A lockout or sensor fault is the system's to explain; only a dismissal is ours.
                 notice(status, if (result.byUser) "Sign in with your password, or use your fingerprint." else result.message.toString())
-                if (result.retryable && Session.get(this).hasSealedLiveSession()) btnFingerprint.visibility = View.VISIBLE
+                if (result.retryable && live) btnFingerprint.visibility = View.VISIBLE
+                // Taken down by the system (the app went to the background mid-prompt): offer it
+                // again when the screen is back in front, instead of leaving only the button.
+                if (result.bySystem && live) onFirstResume = { unlockWithFingerprint(status) }
             }
             is FingerprintUnlock.Result.Unavailable -> notice(status, result.message)
         }
     }
+
+    /**
+     * MOB-41: something is visibly happening. "Signing in…" and "Checking session…" used to be
+     * the only signs, with the fields still editable, so a slow network read as a frozen screen.
+     */
+    private var busy = false
+
+    private fun setBusy(busy: Boolean) {
+        this.busy = busy
+        progress.visibility = if (busy) View.VISIBLE else View.GONE
+        findViewById<View>(R.id.etUsername).isEnabled = !busy
+        findViewById<View>(R.id.etPassword).isEnabled = !busy
+        if (busy) {
+            fingerprintWasVisible = btnFingerprint.visibility == View.VISIBLE
+            btnFingerprint.visibility = View.GONE
+        } else if (fingerprintWasVisible && Session.get(this).hasSealedLiveSession()) {
+            // A mistyped password must not take away the way back to the fingerprint (UI/UX review).
+            btnFingerprint.visibility = View.VISIBLE
+        }
+    }
+
+    private var fingerprintWasVisible = false
 
     /**
      * MOB-9, after a password sign-in. With fingerprint unlock on, the 12-hour JWT is swapped
@@ -262,10 +336,12 @@ class LoginActivity : AppCompatActivity() {
     private fun verifyAndEnter(status: TextView) {
         // No password sign-in while the stored session is being checked (MOB-36).
         btnSignIn.isEnabled = false
+        setBusy(true)
         val session = Session.get(this)
         val bearer = session.bearer()
         if (bearer == null || !session.hasLiveToken()) {
             session.endSession()
+            setBusy(false)
             btnSignIn.isEnabled = true   // the password is the way in now (Architect review)
             notice(status, SESSION_EXPIRED_TEXT)
             return
@@ -284,6 +360,7 @@ class LoginActivity : AppCompatActivity() {
                     // in with the password while the check was in flight.
                     session.clearIfCurrent(bearer)
                     Session.redirecting = false
+                    setBusy(false)
                     btnSignIn.isEnabled = true
                     notice(status, SESSION_EXPIRED_TEXT)
                 }
@@ -301,5 +378,11 @@ class LoginActivity : AppCompatActivity() {
     companion object {
         const val EXTRA_SESSION_ENDED = "session_ended"
         const val SESSION_EXPIRED_TEXT = "Your session expired. Please sign in again."
+        const val FINGERPRINT_EXPIRED_TEXT = "Fingerprint unlock has expired. Sign in with your password once, " +
+            "and it will keep you signed in for up to 30 days."
+        const val FINGERPRINT_RENEW_TEXT = "Sign in with your password. Fingerprint unlock will then keep you " +
+            "signed in for up to 30 days."
+        const val FINGERPRINT_UNAVAILABLE_TEXT = "Fingerprint unlock is on, but no fingerprint is available on this " +
+            "phone right now. Check your fingerprint settings, or sign in with your password."
     }
 }

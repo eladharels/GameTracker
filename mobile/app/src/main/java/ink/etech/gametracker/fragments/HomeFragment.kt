@@ -39,7 +39,8 @@ class HomeFragment : Fragment() {
         setupHeader(view)
         setupLists(view)
         setupShortcuts(view)
-        loadLibrary()
+        // Not loaded here: onResume follows for a visible tab and loads it (MOB-41). Loading in
+        // both drew the screen twice, and a failure flashed its "couldn't load" snackbar twice.
     }
 
     // A hidden tab is resumed with the activity too: only the visible one reads (MOB-19).
