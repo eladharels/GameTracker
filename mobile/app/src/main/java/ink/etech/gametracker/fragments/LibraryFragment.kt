@@ -248,12 +248,9 @@ class LibraryFragment : Fragment() {
                 if (dragFromPos >= 0 && dragFromPos != toPos && id != null) {
                     // The list on screen IS the whole backlog: drag is off while a search
                     // narrows it (BacklogOrder.canDrag).
-                    val ordered = gameAdapter.getGames().toList()
-                    // The "#" badges and the held copy follow the drop at once, not after the
-                    // round trip: a reload in between used to snap the card back (MOB-42).
-                    recyclerView.post { applyLocalBacklogOrder(ordered.mapNotNull { it.game_id ?: it.id }) }
-                    persistBacklogOrder(ordered)
-                } else if (dragFromPos >= 0 && !fromHandle) {
+                    persistBacklogOrder(gameAdapter.getGames())
+                } else if (dragFromPos >= 0 && !fromHandle && vh.bindingAdapterPosition == dragFromPos) {
+                    // Still the row that was pressed: a reload mid-press must not open a sheet.
                     // A long press that did not move: what a long press always did (MOB-42).
                     gameAdapter.getGames().getOrNull(dragFromPos)?.let { g -> recyclerView.post { showStatusBottomSheet(g) } }
                 }
@@ -289,7 +286,12 @@ class LibraryFragment : Fragment() {
     private fun persistBacklogOrder(ordered: List<Game>) {
         // Built HERE, on the main thread: the adapter's list is live, and a second drag during
         // the call would change what is sent (Architect review, PR #15).
-        persistBacklogOrder(BacklogOrder.request(ordered.toList()))
+        val body = BacklogOrder.request(ordered.toList())
+        // The "#" badges and the held copy follow the move at once, not after the round trip:
+        // a reload in between used to snap the card back (MOB-42). Posted: a drop can end
+        // inside a layout pass. Covers the drag and the TalkBack Move up/down path alike.
+        recyclerView.post { applyLocalBacklogOrder(body.order) }
+        persistBacklogOrder(body)
     }
 
     /**

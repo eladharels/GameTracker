@@ -198,9 +198,13 @@ class GameAdapter(
                 tvBacklogPosition.visibility = View.VISIBLE
                 ivDragHandle.visibility = if (dragEnabled) View.VISIBLE else View.GONE
                 ivDragHandle.setOnTouchListener { _, event ->
-                    if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-                        dragFromHandle = true
-                        itemTouchHelper?.startDrag(this)
+                    when (event.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> {
+                            dragFromHandle = true
+                            itemTouchHelper?.startDrag(this)
+                        }
+                        // Read when the drag starts (on DOWN); never left set for a later press.
+                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> dragFromHandle = false
                     }
                     false
                 }
