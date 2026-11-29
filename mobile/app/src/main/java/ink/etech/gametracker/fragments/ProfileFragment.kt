@@ -19,6 +19,7 @@ import androidx.core.view.ViewCompat
 import androidx.fragment.app.Fragment
 import ink.etech.gametracker.ApiClient
 import ink.etech.gametracker.CalendarHelper
+import ink.etech.gametracker.CrashReport
 import ink.etech.gametracker.LoginActivity
 import ink.etech.gametracker.MainActivity
 import ink.etech.gametracker.R
@@ -61,12 +62,16 @@ class ProfileFragment : Fragment() {
         view?.let { setupColorPickerDots(it) }
         // A sign-out elsewhere, or a new fingerprint invalidating the key, can have turned it off.
         context?.let { showBiometric(FingerprintUnlock.isOn(it)) }
+        view?.let { bindCrashReport(it) }
     }
 
     /** Shown again by a tab tap (MOB-19): the counts may have changed on another tab. */
     override fun onHiddenChanged(hidden: Boolean) {
         super.onHiddenChanged(hidden)
-        if (!hidden && view != null) loadLibraryStats()
+        if (!hidden && view != null) {
+            loadLibraryStats()
+            view?.let { bindCrashReport(it) }
+        }
     }
 
     // ── Profile info ──────────────────────────────────────────────────────────
@@ -79,6 +84,25 @@ class ProfileFragment : Fragment() {
         view.findViewById<TextView>(R.id.tvDisplayName).text = displayName
         view.findViewById<TextView>(R.id.tvAvatarInitial).text =
             displayName.trim().firstOrNull()?.uppercase() ?: "?"
+    }
+
+    /**
+     * MOB-44: the last crash, if one is waiting. Sending never deletes it (backing out of the
+     * share sheet must not lose it); Discard does, and so does a newer crash replacing it.
+     */
+    private fun bindCrashReport(view: View) {
+        val group = view.findViewById<View>(R.id.crashReportGroup) ?: return
+        group.visibility = if (CrashReport.pending(requireContext()) != null) View.VISIBLE else View.GONE
+        view.findViewById<View>(R.id.btnSendCrashReport)?.setOnClickListener {
+            val ctx = context ?: return@setOnClickListener
+            CrashReport.pending(ctx)?.let { startActivity(CrashReport.shareIntent(it)) }
+        }
+        view.findViewById<View>(R.id.btnDiscardCrashReport)?.setOnClickListener {
+            val ctx = context ?: return@setOnClickListener
+            CrashReport.clear(ctx)
+            group.visibility = View.GONE
+            showSnackbar("Crash report discarded")
+        }
     }
 
     private fun setupSettingsRow(view: View) {
@@ -398,9 +422,12 @@ class ProfileFragment : Fragment() {
                 // outlives the view: the removal must finish even if the user leaves (MOB-17);
                 // the UI updates below are guarded.
                 lifecycleScope.launch {
-                    val left = withContext(Dispatchers.IO) { UserData.removeFromPhone(appCtx) }
+                    val left = withContext(Dispatchers.IO) {
+                        CrashReport.clear(appCtx)   // nothing of this phone's use stays behind (CISO review)
+                        UserData.removeFromPhone(appCtx)
+                    }
                     if (!isAdded || view == null) return@launch
-                    view?.let { setupCalendarOption(it) }
+                    view?.let { setupCalendarOption(it); bindCrashReport(it) }
                     if (left == 0) {
                         showSnackbar("Notes, ratings and search history removed from this phone", SnackbarHelper.Type.SUCCESS)
                     } else {

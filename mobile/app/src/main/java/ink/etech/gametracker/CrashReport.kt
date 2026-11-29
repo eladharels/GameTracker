@@ -22,6 +22,7 @@ import java.io.File
  */
 object CrashReport {
     private const val FILE_NAME = "last_crash.txt"
+    private const val OFFERED_NAME = "last_crash_offered"
 
 
     /** Saves [error] for the next launch, then lets the platform crash the app as before. */
@@ -30,6 +31,7 @@ object CrashReport {
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
             try {
+                File(dir, OFFERED_NAME).delete()   // a NEW crash is offered at the next start
                 File(dir, FILE_NAME).writeText(
                     CrashFormat.format(error, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE.toLong(),
                         "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})", System.currentTimeMillis())
@@ -46,7 +48,7 @@ object CrashReport {
         }
     }
 
-    /** The saved report, if the app crashed since it was last shared or dismissed. */
+    /** The saved report, if the app crashed until it is discarded or replaced by a newer crash. */
     fun pending(context: Context): String? =
         File(context.noBackupFilesDir, FILE_NAME).takeIf { it.isFile }?.let {
             try { it.readText().takeIf { text -> text.isNotBlank() } } catch (e: Exception) { null }
@@ -54,7 +56,18 @@ object CrashReport {
 
     fun clear(context: Context) {
         File(context.noBackupFilesDir, FILE_NAME).delete()
+        File(context.noBackupFilesDir, OFFERED_NAME).delete()
     }
+
+    /**
+     * MOB-44: the start-up notice is shown ONCE per report; after that the report waits in
+     * Profile. A marker file, removed with the report, and replaced when a new crash writes one.
+     */
+    fun markOffered(context: Context) {
+        try { File(context.noBackupFilesDir, OFFERED_NAME).writeText("1") } catch (e: Exception) { }
+    }
+
+    fun wasOffered(context: Context): Boolean = File(context.noBackupFilesDir, OFFERED_NAME).isFile
 
     /** A share sheet with the report as plain text: the user picks where it goes, or cancels. */
     fun shareIntent(report: String): Intent = Intent.createChooser(

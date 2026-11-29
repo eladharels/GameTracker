@@ -1168,6 +1168,33 @@ By severity: **Critical 2 · High 7 · Medium 18 · Low 8**.
   R8 keeps the app's own class and member NAMES (`-keepnames`), so a report is readable without
   a mapping file; the source is public, so the obfuscation hid nothing.
 
+### [x] MOB-44 Medium — A crash report was lost if its notice timed out
+- **Reported:** search still crashes; an unreleased game still offers other statuses.
+- **The status report matches build 1.0.80, not 1.0.87.** 1.0.87 shows one locked status for an
+  unreleased game and refuses the write on both paths; its CI run published versionCode 87. The
+  likeliest cause: the browser saves each download as `gametracker (n).apk`, and reopening the
+  first file reinstalls 1.0.80 (Android will not downgrade, so nothing changes). Profile shows
+  the running version ("GameTracker 1.0.N").
+- **The search crash** was not found by a first reading of the whole path; the Architect review
+  found it (MOB-45). 1.0.87's report would have named it, but its start-up
+  notice DELETED the report when its 10 s ran out. Now the notice shows once per report and the
+  report waits in Profile ("Send crash report", "Discard crash report") until discarded or
+  replaced by a newer crash. Sending never deletes it: backing out of the share sheet would lose
+  it (UI/UX review). "Remove my data from this phone" removes it too (CISO review).
+
+### [x] MOB-45 Critical — Every search that found games crashed the app
+- **Cause:** `LibraryMatch`'s whitespace pattern was `(?U)[\s\uFEFF]+`. `(?U)` (Unicode
+  character classes) exists on the desktop JVM, where the unit tests run, but not in Android's
+  regex engine (ICU), which rejects the pattern with `U_REGEX_RULE_SYNTAX`. The object's static
+  initialiser therefore threw `ExceptionInInitializerError` the first time it was touched: by
+  the "In library" badge as the first search result row was drawn. A search with no results
+  did not crash. Present since MOB-10 (2026-09-27); CI was green throughout.
+- **Fix:** JavaScript's `\s` set spelled out, `[\s\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]+`,
+  compiled against ICU 74 (Android 15's) and the JVM; the shared vectors still pass
+  (`LibraryMatchTest`). `test/runtime.test.js` now rejects an inline `(?U)` and the
+  `UNICODE_CHARACTER_CLASS` / `CANON_EQ` flags anywhere in the app (mutation-checked): no JVM
+  test can see this class of bug.
+
 ## Operational notes
 
 - **Android CI runs on the production host.** `.github/workflows/android.yml` (PR #6) runs on
@@ -1232,3 +1259,5 @@ By severity: **Critical 2 · High 7 · Medium 18 · Low 8**.
 | MOB-41 | — | 2026-11-29 | Stale pooled connections evicted on foreground and a failed GET retried once (`IdempotentRetryInterceptor`, tested); fingerprint prompt started from `onResume`, re-offered after a system cancel, kept across rotation; the login screen says why no prompt came; progress while signing in; one load per tab show |
 | MOB-42 | — | 2026-11-29 | Unreleased games offer no status change (Details and the sheet say why; `GameStatus.canChange`). Backlog: long-press drag on the card, a hint, positions update on drop, "Move to top of backlog" from any filter (`BacklogOrder.moveTo`) |
 | MOB-43 | — | 2026-11-29 | Status locked by the release DATE like the server (`GameStatus.canChange(game)`); the old pre-MOB-20 app detected and offered for removal; crash reports kept on the phone and shared only by the user (`CrashReport`/`CrashFormat`, messages excluded); a Search lateinit crash fixed |
+| MOB-44 | — | 2026-11-29 | Crash report kept until discarded: notice once per report, then Profile -> Send / Discard; never deleted by sharing |
+| MOB-45 | — | 2026-11-29 | Search crash: `(?U)` regex rejected by Android's ICU; spelled-out whitespace class (ICU-checked) and a source pin against Java-only regex flags |
