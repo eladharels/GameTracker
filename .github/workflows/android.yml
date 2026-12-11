@@ -131,6 +131,11 @@ jobs:
           echo "[android] Docker root: ${ROOT_DIR}"
           df -h "${ROOT_DIR}"
           FREE_KB="$(df -Pk "${ROOT_DIR}" | awk 'NR==2 {print $4}')"
+          # Fail CLOSED when nothing could be measured: an empty value made the test
+          # below an error, which `if` reads as false, and the build went ahead.
+          case "${FREE_KB}" in
+            ''|*[!0-9]*) echo "::error::Could not measure free space under '${ROOT_DIR}'. Refusing to build on the production host (ROADMAP UP-25)."; exit 1 ;;
+          esac
           if [ "${FREE_KB}" -lt 5242880 ]; then
             echo "::error::Less than 5 GiB free under ${ROOT_DIR}. Refusing to build on the production host (ROADMAP UP-25)."
             exit 1

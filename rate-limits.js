@@ -53,6 +53,40 @@ function trackFailures(keys) {
 
 const clearFailures = (keys) => { for (const key of keys) store.delete(key); };
 
+// Attempts that have passed the lockout check but not yet been counted, per key.
+//
+// The login and sudo checks are slow (bcrypt, an LDAP bind) and count a failure only
+// AFTER it, so a check-then-count limiter let every request already in flight through:
+// 200 concurrent POST /api/user/me/tokens passed a counter that read 0 for all of them,
+// 200 password guesses where the budget is 5. beginAttempt() reserves a slot BEFORE the
+// slow work and refuses once recorded failures plus attempts in flight fill the budget;
+// the caller must call end() when the attempt is over (counted or cleared by then).
+const inflight = new Map();
+
+function beginAttempt(keys, max = MAX_LOGIN_ATTEMPTS, duration = LOCKOUT_DURATION) {
+  const lockedFor = lockoutMinutes(keys, max, duration);
+  if (lockedFor) return { lockedFor, end() {} };
+  for (const key of keys) {
+    const recorded = (store.get(key) || { count: 0 }).count;
+    // Full only because of attempts still running: a short wait, not a lockout. Each
+    // of them either clears its key or turns into a recorded failure within seconds.
+    if (recorded + (inflight.get(key) || 0) >= max) return { lockedFor: 1, end() {} };
+  }
+  for (const key of keys) inflight.set(key, (inflight.get(key) || 0) + 1);
+  let ended = false;
+  return {
+    lockedFor: 0,
+    end() {
+      if (ended) return;
+      ended = true;
+      for (const key of keys) {
+        const n = (inflight.get(key) || 0) - 1;
+        if (n > 0) inflight.set(key, n); else inflight.delete(key);
+      }
+    },
+  };
+}
+
 // Entries for IPs that fail a few times and never return were never evicted — an
 // unbounded slow leak under background scanning traffic. Sweep hourly. unref(): an
 // operator script that requires index.js must still be able to exit.
@@ -141,7 +175,7 @@ const crackCheckLimit = perUserLimit({
 
 module.exports = {
   MAX_LOGIN_ATTEMPTS, LOCKOUT_DURATION,
-  lockoutMinutes, trackFailures, clearFailures, perUserLimit,
+  lockoutMinutes, trackFailures, clearFailures, beginAttempt, perUserLimit,
   libraryWriteLimit, testNotificationLimit, crackCheckLimit,
   _store: store,
 };

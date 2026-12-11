@@ -28,6 +28,7 @@ const STATUS_OPTIONS = [
   { label: 'Wishlist', value: 'wishlist' },
   { label: 'Playing', value: 'playing' },
   { label: 'Done', value: 'done' },
+  { label: 'Backlog', value: 'backlog' },
   { label: 'Unreleased', value: 'unreleased' },
 ];
 
@@ -131,7 +132,13 @@ function SharedLibrary() {
   }
 
   // Open modal and fetch games
+  // Which library the modal is showing NOW. Open A, close, open B: if A's answer lands
+  // after B's, it is dropped instead of showing A's games under B's name (as SearchPage's
+  // searchSeq does for searches).
+  const libraryRequestSeq = React.useRef(0);
+
   async function handleViewLibrary(u) {
+    const seq = ++libraryRequestSeq.current;
     setModalUser(u);
     setModalOpen(true);
     setModalGames([]);
@@ -142,14 +149,18 @@ function SharedLibrary() {
     setPage(1);
     try {
       const res = await api.get(`${API_BASE}/user/${user.username}/shared/${u.username}`);
-      setModalGames(res.data);
+      if (seq !== libraryRequestSeq.current) return;
+      setModalGames(Array.isArray(res.data) ? res.data : []);
+      if (!Array.isArray(res.data)) setModalError('Failed to load shared games.');
     } catch (err) {
+      if (seq !== libraryRequestSeq.current) return;
       setModalError('Failed to load shared games.');
     }
     setModalLoading(false);
   }
 
   function closeModal() {
+    libraryRequestSeq.current++;
     setModalOpen(false);
     setModalUser(null);
     setModalGames([]);

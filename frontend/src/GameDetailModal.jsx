@@ -43,7 +43,7 @@ const KICKER = {
   unreleased: 'Unreleased',
 }
 
-export default function GameDetailModal({ game, onClose, onSetStatus, onRemove, username, fallbackFocusRef }) {
+export default function GameDetailModal({ game, onClose, onSetStatus, onRemove, username, fallbackFocusRef, historyVersion }) {
   // This game's status history. Fetched per-open rather than carried in the library
   // response: the timeline is unbounded per game and only ever one game is on screen.
   //
@@ -75,10 +75,13 @@ export default function GameDetailModal({ game, onClose, onSetStatus, onRemove, 
       })
       .catch(() => { if (!cancelled) setHistory({ failed: true, events: [] }) })
     return () => { cancelled = true }
-    // Keyed on the game's ID and status, not the object: the library refetches produce a
-    // new object for the same game on every poll, which would re-issue this request
-    // while the modal sits open.
-  }, [gameId, game?.status, username])
+    // Keyed on the game's ID, not the object: the library refetches produce a new object
+    // for the same game on every poll, which would re-issue this request while the modal
+    // sits open. And on historyVersion, which the page bumps once the SERVER has stored a
+    // change. It was keyed on game.status, which the page sets optimistically BEFORE its
+    // POST: the GET raced the write, usually missed the new transition, and nothing
+    // fetched it again (the same race the library's timings badge had).
+  }, [gameId, historyVersion, username])
 
   // Focus (FE-7): INTO the dialog on open, BACK to whatever opened it on close — or, when
   // Remove or a filter took the opener away, to the list (fallbackFocusRef), then the page

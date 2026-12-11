@@ -278,3 +278,62 @@ describe('keyboard reordering of the backlog (FE-23)', () => {
     expect(puts.map((p) => p.body)).toEqual([{ order: ['igdb_3', 'igdb_1', 'igdb_2'] }])
   })
 })
+
+// Found in the December review. Each of these failed on the code before its fix.
+describe('removal, refetches and sorting', () => {
+  it('a game in its undo window stays off screen when a refetch brings the server copy back', async () => {
+    library = [row('igdb_1', 'Apple', 'backlog', { backlog_order: 1 }), row('igdb_2', 'Berry', 'backlog', { backlog_order: 2 }),
+      row('igdb_3', 'Cherry', 'backlog', { backlog_order: 3 })]
+    await renderLibrary()
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Backlog: 3/ })) })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Remove Cherry' })) })
+    expect(screen.queryByRole('group', { name: 'Cherry' })).toBeNull()
+    // A reorder inside the 5 s window refetches the library, which still holds Cherry.
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Move Berry to the top of the backlog' })) })
+    await flush()
+    expect(puts).toHaveLength(1)
+    expect(screen.queryByRole('group', { name: 'Cherry' })).toBeNull()
+  })
+
+  it('Undo after the DELETE was sent says so instead of restoring a game the server no longer has', async () => {
+    const deletes = []
+    vi.spyOn(api, 'delete').mockImplementation((url) => { deletes.push(url); return Promise.resolve({ data: {} }) })
+    await renderLibrary()
+    vi.useFakeTimers()
+    try {
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Remove Alpha' })) })
+      const undo = screen.getByRole('button', { name: 'Undo' })
+      await act(async () => { await vi.advanceTimersByTimeAsync(5100) })   // DELETE sent; toast still up
+      expect(deletes).toHaveLength(1)
+      await act(async () => { fireEvent.click(undo) })
+      expect(screen.queryByRole('group', { name: 'Alpha' })).toBeNull()
+      expect(screen.getByText(/Too late to undo/)).toBeTruthy()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('sorting survives a legacy row with no status or no name', async () => {
+    library = [row('igdb_1', 'Alpha', 'wishlist'), row('igdb_2', null, 'done'), row('igdb_3', 'Gamma', null)]
+    await renderLibrary()
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Sort by Status/ })) })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Sort by Name/ })) })
+    expect(screen.getByRole('group', { name: 'Alpha' })).toBeTruthy()
+  })
+
+  it("the details dialog reads the game's history only after the status write is stored", async () => {
+    const write = deferred()
+    postAnswer = () => write.p
+    await renderLibrary()
+    await act(async () => { fireEvent.click(within(screen.getByRole('group', { name: 'Alpha' })).getByRole('button', { name: 'Alpha' })) })
+    await flush()
+    const historyGets = () => api.get.mock.calls.filter(([url]) => /\/games\/igdb_1\/history/.test(url)).length
+    const before = historyGets()
+    expect(before).toBe(1)
+    await setStatus('Alpha', 'done')
+    expect(historyGets()).toBe(before)        // not while the POST is in flight
+    await act(async () => { write.resolve({ data: { success: true } }) })
+    await flush()
+    expect(historyGets()).toBe(before + 1)    // once it is stored
+  })
+})

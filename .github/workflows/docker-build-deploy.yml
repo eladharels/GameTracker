@@ -505,9 +505,13 @@ jobs:
             exit 1
           fi
 
+      # --pull on all three: `FROM node:22-slim` otherwise resolves to whatever copy the
+      # runner fetched first, so the shipped interpreter never took a Node 22 patch
+      # release, and Trivy cannot see that (the runtime is a tarball, not a dpkg package).
       - name: Build backend Docker image
         run: |
           docker build \
+            --pull \
             --no-cache \
             -t ${{ steps.image-tags.outputs.backend_image }} \
             .
@@ -526,6 +530,7 @@ jobs:
       - name: Build MCP Docker image
         run: |
           docker build \
+            --pull \
             -t ${{ steps.image-tags.outputs.mcp_image }} \
             ./mcp
 
