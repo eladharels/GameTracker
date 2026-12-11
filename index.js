@@ -73,7 +73,7 @@ const problem = require('./services/problem');
 // RESERVED_USERNAMES and validatePassword are no longer imported here: the last route
 // that applied them by hand (POST /api/users) now calls services/users.js#create,
 // which holds both rules for BOTH surfaces.
-const { safeForLog, sanitizeText } = require('./user-rules');
+const { safeForLog } = require('./user-rules');
 
 // Upper bound on PUT /api/user/:username/backlog-reorder.
 const MAX_BACKLOG_REORDER = 1000;
@@ -808,11 +808,10 @@ app.post('/api/user/:username/games', authRequired, ownershipRequired, libraryWr
         // fields; the SPA can use them without another round trip.
         res.json({ success: true, status: result.status, coerced: result.coerced });
 
-        // The name AS STORED: capped and with control characters collapsed, the way
-        // upsertGame wrote it. The raw body value reached email subjects and push bodies
-        // uncapped -- a 90 KB multi-line name was sent everywhere, and Telegram (4096)
-        // refused it outright.
-        const notifiedName = sanitizeText(gameName, libraryService.MAX_GAME_NAME);
+        // The name AS STORED, as upsertGame returns it: capped and with control characters
+        // collapsed. The raw body value reached email subjects and push bodies uncapped --
+        // a 90 KB multi-line name was sent everywhere, and Telegram (4096) refused it.
+        const notifiedName = result.gameName;
 
         // AFTER the response, and after the write — both deliberate.
         //
@@ -1438,8 +1437,9 @@ const DIRECTORY_KEYS = (userId) => [`sudo-dir:${userId}`];
 const DIRECTORY_MAX_ATTEMPTS = 20;
 const DIRECTORY_WINDOW_MS = 2 * 60 * 1000;
 
-// The login limiter, expressed in terms of the shared primitives in rate-limits.js.
-// Behaviour is unchanged — same keys, same window, same log line.
+// A READ of the login limiter, for the operator scripts and tests that import it. The
+// login route itself reserves a slot with beginAttempt() instead: a read-then-count let
+// concurrent attempts through before any of them was counted.
 const isLockedOut = (clientIP, username) => lockoutMinutes(attemptKeys(clientIP, username));
 
 function trackFailedAttempt(clientIP, username) {

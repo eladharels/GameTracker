@@ -968,7 +968,12 @@ The `resolveApiKey(envName)` helper checks `settings.json → apikeys` first, th
   local hash is still decided by bcrypt. This is a new status on a frozen v1 route,
   decided by the owner, reviewed, and pinned in `test/api-contract.test.js`. Existing
   clients already treat 5xx as "try again".
-- **Rate limiting**: 5 failed login attempts → 15-minute IP lockout (`trust proxy` set so `req.ip` is the real client behind nginx; `TRUST_PROXY` configurable)
+- **Rate limiting**: 5 failed login attempts → 15-minute lockout, counted per IP AND per account (`trust proxy` set so `req.ip` is the real client behind nginx; `TRUST_PROXY` configurable).
+  **A success clears only the ACCOUNT's counter, never the IP's** (ROADMAP REV-1): clearing
+  both let one address spray passwords by logging into its own account between guesses.
+  **The slow checks hold a reservation** (`rate-limits.js#beginAttempt`, REV-2): login and
+  sudo mode reserve a slot before bcrypt or the bind, so a concurrent burst gets no more
+  guesses than the budget. A new password check uses it, never a read-then-count
 - **CORS**: deny-by-default allowlist via `CORS_ORIGINS` (same-origin app needs none)
 - **Security headers**: X-Frame-Options, X-Content-Type-Options, X-XSS-Protection, Referrer-Policy from the Node app; CSP + Permissions-Policy from `frontend/nginx.conf`. **HSTS is not set anywhere in this repo** — it belongs on the TLS-terminating edge proxy.
 - **Root user**: seeded from `ROOT_PASSWORD`, else a random password printed once at first boot (no hardcoded default; existing DBs keep their current root password)
@@ -1311,7 +1316,7 @@ cleanup-pr-images  (needs: build-images + the 3 Trivy jobs + smoke-test + deploy
 | ESLint (backend) | `frontend-quality` | Any error from `eslint.config.mjs`. **`no-undef` is the one that earns its keep**: a refactor deleted two `const` declarations whose every reference sat inside a try/catch, and the DRM cache silently stopped working for a whole deploy cycle |
 | Smoke test | `smoke-test` | Backend health ≠ 200, frontend ≠ 200, the MCP `initialize` handshake not returning a RESULT, an unauthenticated `/api/user/:u/stats` answering anything but 401, any of the seven `test/integration/` suites failing against the real Postgres, or the end-to-end check with a REAL library-scoped PAT minted in the stack (v2 401/read/write, MCP `whoami` through to the backend) failing (UP-7), or `/download/gametracker.apk` not served as that exact file with its download headers while other `/download/` paths are not 404 (MOB-40). Scratch files live in a per-run `mktemp -d` (`SMOKE_TMP`), never a fixed `/tmp` path on this production host |
 | `npm test` (MCP) | `frontend-quality` | Any failed assertion in `mcp/test/tools.test.js` — the tool inventory is pinned there like the route tiers are |
-| `npm test` (frontend) | `frontend-quality` | Any failed component test in `frontend/src/*.test.jsx` (Vitest + jsdom): the detail dialog's focus handling, the login page's errors and session notice, stale search responses (FE-2), the library's crack checks, status rollback and card accessibility (FE-1/5/6), keyboard backlog reordering and whole-backlog positions (FE-23/24) |
+| `npm test` (frontend) | `frontend-quality` | Any failed component test in `frontend/src/*.test.jsx` (Vitest + jsdom): the detail dialog's focus handling, the login page's errors and session notice, stale search responses (FE-2), the library's crack checks, status rollback and card accessibility (FE-1/5/6), keyboard backlog reordering and whole-backlog positions (FE-23/24), the undo window and refetch races (REV-5), the shared library's stale answers (REV-6), and a page whose code fails to load or blocked storage never blanking the app (REV-4/6) |
 
 ### Container Hardening
 

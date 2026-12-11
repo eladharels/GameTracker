@@ -66,8 +66,13 @@ const inflight = new Map();
 function beginAttempt(keys, max = MAX_LOGIN_ATTEMPTS, duration = LOCKOUT_DURATION) {
   const lockedFor = lockoutMinutes(keys, max, duration);
   if (lockedFor) return { lockedFor, end() {} };
+  const now = Date.now();
   for (const key of keys) {
-    const recorded = (store.get(key) || { count: 0 }).count;
+    // A count whose window has passed is no count, though the hourly sweep has not
+    // evicted it yet (CISO and Architect review: a stale 19 on the 2-minute directory
+    // budget refused a second concurrent attempt for up to an hour).
+    const entry = store.get(key);
+    const recorded = entry && now - entry.firstAttempt < duration ? entry.count : 0;
     // Full only because of attempts still running: a short wait, not a lockout. Each
     // of them either clears its key or turns into a recorded failure within seconds.
     if (recorded + (inflight.get(key) || 0) >= max) return { lockedFor: 1, end() {} };

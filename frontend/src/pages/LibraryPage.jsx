@@ -65,6 +65,8 @@ export default function LibraryPage({ user }) {
 
   const { showToast } = useToast()
   const pendingDeleteRef = useRef({}) // { [gameId]: { timers, snapshot } }
+  // Removals whose DELETE has been sent but not answered: past undo, not yet gone.
+  const deletingRef = useRef(new Set())
   const gamesPerPage = 24
 
   // ONE fetch of the library, called by the mount effect and by "Try again".
@@ -80,8 +82,8 @@ export default function LibraryPage({ user }) {
   // it. The shape guard lives here for the same reason: one home for every refetch.
   const applyServerList = useCallback((data) => {
     if (!Array.isArray(data)) throw new Error('unexpected library response')
-    const pending = new Set(Object.keys(pendingDeleteRef.current))
-    setUserGames(pending.size ? data.filter(g => !pending.has(String(g.game_id))) : data)
+    const hidden = new Set([...Object.keys(pendingDeleteRef.current), ...deletingRef.current])
+    setUserGames(hidden.size ? data.filter(g => !hidden.has(String(g.game_id))) : data)
   }, [])
 
   const fetchGames = useCallback(async () => {
@@ -360,11 +362,12 @@ export default function LibraryPage({ user }) {
     setRemoveError('')
     const snapshot = userGames.find(g => String(g.game_id) === String(gameId))
     if (!snapshot) return
+    const label = snapshot.game_name ? `"${snapshot.game_name}"` : 'this game'
 
     // Optimistically remove from UI
     setUserGames(prev => prev.filter(g => String(g.game_id) !== String(gameId)))
 
-    showToast('info', `Removed "${snapshot.game_name}"`, {
+    showToast('info', `Removed ${label}`, {
       duration: 5300,
       actionLabel: 'Undo',
       onAction: () => {
@@ -372,7 +375,7 @@ export default function LibraryPage({ user }) {
         // answers Enter then. Once the DELETE has been sent there is nothing to undo:
         // restoring the card would show a game the server no longer has.
         if (!pendingDeleteRef.current[gameId]) {
-          showToast('error', `Too late to undo: "${snapshot.game_name}" was already removed.`)
+          showToast('error', `Too late to undo: ${label} was already removed.`)
           return
         }
         pendingDeleteRef.current[gameId].forEach(t => clearTimeout(t))
@@ -385,17 +388,22 @@ export default function LibraryPage({ user }) {
           // by backlog position here only looked meaningful (Architect review).
           return [...prev, snapshot]
         })
-        showToast('success', `"${snapshot.game_name}" restored.`)
+        showToast('success', `Restored ${label}.`)
       },
     })
 
     // After 5 seconds, execute the actual delete
     const deleteTimer = setTimeout(async () => {
       delete pendingDeleteRef.current[gameId]
+      // Still hidden from refetches until the server has answered (Architect review):
+      // a reorder landing while the DELETE is in flight would otherwise show it again.
+      deletingRef.current.add(String(gameId))
       try {
         await api.delete(`${API_BASE}/user/${user.username}/games/${gameId}`)
+        deletingRef.current.delete(String(gameId))
         refreshTimings()
       } catch (err) {
+        deletingRef.current.delete(String(gameId))
         // Server delete failed — restore the game
         setUserGames(prev => {
           const exists = prev.some(g => String(g.game_id) === String(gameId))

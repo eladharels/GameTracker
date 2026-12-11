@@ -295,6 +295,28 @@ describe('removal, refetches and sorting', () => {
     expect(screen.queryByRole('group', { name: 'Cherry' })).toBeNull()
   })
 
+  it('...and stays off screen while its DELETE is in flight', async () => {
+    library = [row('igdb_1', 'Apple', 'backlog', { backlog_order: 1 }), row('igdb_2', 'Berry', 'backlog', { backlog_order: 2 }),
+      row('igdb_3', 'Cherry', 'backlog', { backlog_order: 3 })]
+    const del = deferred()
+    vi.spyOn(api, 'delete').mockImplementation(() => del.p)
+    await renderLibrary()
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Backlog: 3/ })) })
+    vi.useFakeTimers()
+    try {
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Remove Cherry' })) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(5100) })   // DELETE sent, not answered
+      expect(api.delete).toHaveBeenCalledTimes(1)
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Move Berry to the top of the backlog' })) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(10) })
+      expect(puts).toHaveLength(1)
+      expect(screen.queryByRole('group', { name: 'Cherry' })).toBeNull()
+      await act(async () => { del.resolve({ data: {} }) })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('Undo after the DELETE was sent says so instead of restoring a game the server no longer has', async () => {
     const deletes = []
     vi.spyOn(api, 'delete').mockImplementation((url) => { deletes.push(url); return Promise.resolve({ data: {} }) })

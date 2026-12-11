@@ -1943,6 +1943,13 @@ console.log('library.upsertGame (D7, at the level where the bug actually was):')
     assert.strictEqual(storedDate, '2020-01-01', 'the stored release date was not preserved');
   });
 
+  checkAsync('returns the name AS STORED, which the notifications use (not the request value)', async () => {
+    const raw = `Line one\nline two${'x'.repeat(5000)}`;
+    const { result, insert } = await runUpsert(null, { gameId: 'igdb_9', gameName: raw, status: 'wishlist' });
+    assert.strictEqual(result.gameName, insert.params[2], 'the returned name is not the one bound to the INSERT');
+    assert.ok(result.gameName.length <= libraryService.MAX_GAME_NAME && !/\n/.test(result.gameName));
+  });
+
   checkAsync('and therefore emits no RELEASED event', async () => {
     // The user-visible half. The demotion above was only the setup; the damage was the
     // NEXT write seeing prior='unreleased' and pushing "has been released!" for a
@@ -4583,6 +4590,36 @@ console.log('rate-limits.perUserLimit — one factory for every per-user budget 
     const req = { user: { id: 7 }, originalUrl: '/api/x' };
     assert.ok(run(a, req).passed && run(b, req).passed, 'one limiter consumed the other\'s budget');
     assert.strictEqual(rl.lockoutMinutes(['user:7']), 0, 'a limiter wrote into the login namespace');
+  });
+}
+
+console.log('rate-limits.beginAttempt — a reservation, held until the slow check is over:');
+{
+  const rl = require('../rate-limits');
+  check('attempts in flight fill the budget; ending one frees its slot', () => {
+    const keys = ['begin-test:1'];
+    const held = [];
+    for (let i = 0; i < 3; i++) { const a = rl.beginAttempt(keys, 3, 60000); assert.strictEqual(a.lockedFor, 0); held.push(a); }
+    assert.strictEqual(rl.beginAttempt(keys, 3, 60000).lockedFor, 1, 'a fourth concurrent attempt got through');
+    held[0].end(); held[0].end();   // idempotent: a double end must not free two slots
+    const next = rl.beginAttempt(keys, 3, 60000);
+    assert.strictEqual(next.lockedFor, 0, 'an ended attempt did not free its slot');
+    assert.strictEqual(rl.beginAttempt(keys, 3, 60000).lockedFor, 1, 'a double end() freed two slots');
+    held.slice(1).concat(next).forEach((a) => a.end());
+  });
+  check('recorded failures count with attempts in flight, until their window has passed', () => {
+    const keys = ['begin-test:2'];
+    rl.trackFailures(keys); rl.trackFailures(keys);
+    const a = rl.beginAttempt(keys, 3, 60000);
+    assert.strictEqual(a.lockedFor, 0);
+    assert.strictEqual(rl.beginAttempt(keys, 3, 60000).lockedFor, 1, 'two failures + one in flight did not fill a budget of 3');
+    a.end();
+    // The same two failures, their window long gone but not yet swept: no longer counted.
+    rl._store.get('begin-test:2').firstAttempt -= 120000;
+    const held = [0, 1, 2].map(() => rl.beginAttempt(keys, 3, 60000));
+    assert.deepStrictEqual(held.map((h) => h.lockedFor), [0, 0, 0], 'an expired count still took a slot');
+    held.forEach((h) => h.end());
+    rl.clearFailures(keys);
   });
 }
 

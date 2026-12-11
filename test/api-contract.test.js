@@ -846,7 +846,8 @@ checkAsync('library notifications carry the name AS STORED, never the raw reques
   const notifications = require('../services/notifications');
   const realGet = dbMod.get; const realUpsert = libraryService.upsertGame; const realNotify = notifications.notifyLibraryEvent;
   dbMod.get = (sql, params, cb) => cb(null, { id: 77, username: params[0] });
-  libraryService.upsertGame = async () => ({ status: 'wishlist', coerced: false, events: ['added'] });
+  // What upsertGame stored (its own test pins that this is the sanitised name).
+  libraryService.upsertGame = async () => ({ status: 'wishlist', coerced: false, events: ['added'], gameName: 'Line one line two' });
   const sent = [];
   notifications.notifyLibraryEvent = async (type, game) => { sent.push(game.gameName); };
   try {
@@ -857,8 +858,7 @@ checkAsync('library notifications carry the name AS STORED, never the raw reques
     for (let i = 0; i < 6; i++) await new Promise((r) => setImmediate(r));
     assert.strictEqual(res.statusCode, 200);
     assert.strictEqual(sent.length, 1, 'no notification was sent');
-    assert.ok(sent[0].length <= libraryService.MAX_GAME_NAME, `a ${sent[0].length}-character name was notified`);
-    assert.ok(!/\n/.test(sent[0]), 'a control character reached the notification');
+    assert.strictEqual(sent[0], 'Line one line two', `the adapter notified the request's name (${sent[0].length} characters), not the stored one`);
   } finally { dbMod.get = realGet; libraryService.upsertGame = realUpsert; notifications.notifyLibraryEvent = realNotify; }
 });
 

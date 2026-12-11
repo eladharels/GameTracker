@@ -1221,6 +1221,37 @@ By severity: **Critical 2 · High 7 · Medium 18 · Low 8**.
 - **Guard:** `test/runtime.test.js` fails when the line above any exported `<activity>` is not
   its `nosemgrep` (mutation-checked against the broken layout), so a PR sees it, not `main`.
 
+### [ ] MOB-48 Medium — A password sign-in can hang on "Signing in…" if the user leaves mid-way
+- **Found by:** the repository review of 2026-12 (root `ROADMAP.md` REV-14). Not built or run.
+- **Where:** `LoginActivity.kt` (the prompt after login, revoke and mint) → `FingerprintUnlock.kt`.
+- **Cause:** androidx.biometric 1.1.0's `authenticate` does nothing once the activity's state
+  is saved (it logs "Called after onSaveInstanceState()" and never calls back). Press Home
+  during the slow token mint: on return the screen is locked on "Signing in…", and the 30-day
+  token sits in memory unsealed.
+- **Fix:** start the prompt from a resumed state (`lifecycle.withResumed { }` or the existing
+  first-resume path); the same for `sealThen`.
+
+### [ ] MOB-49 Medium — Removing a game while the app is in the background reports a false failure
+- **Where:** `GameDetailsFragment.kt`, `popBackStack()` after a successful DELETE.
+- **Cause:** it runs after the activity saved its state, throws `IllegalStateException`, and
+  the outer `catch` shows "Couldn't remove the game" for a game the server already removed.
+- **Fix:** pop once started again (`withStarted { }`), or skip the pop when `isStateSaved`.
+
+### [ ] MOB-50 Medium — Rotating during Profile's "Turn on fingerprint unlock" prompt loses the result
+- **Where:** `ProfileFragment.kt`. MainActivity is recreated on rotation (LoginActivity is not,
+  MOB-41); the surviving prompt reports to a fresh `CryptoPrompt` with empty callbacks.
+- **Fix:** re-issue or cancel the pending request on recreation, as MOB-41 did for login.
+
+### [ ] MOB-51 Low — Game Details shows stale state after rotation or a theme change
+- **Where:** `GameDetailsFragment.kt`: `currentGame` and `inLibrary` come only from
+  `arguments`, so an add, status change or refresh made on screen is lost on recreation.
+- **Fix:** write them back into `arguments` when they change.
+
+### [ ] MOB-52 Low — Signing out can say "Your session expired"
+- **Where:** `SignOut.kt` → `SessionExpiryInterceptor`. The self-revoke answering 401 (the token
+  was revoked on the web) ends the session first, so login shows the expired notice.
+- **Fix:** let the self-revoke skip the interceptor's session ending (a request tag).
+
 ## Operational notes
 
 - **Android CI runs on the production host.** `.github/workflows/android.yml` (PR #6) runs on
