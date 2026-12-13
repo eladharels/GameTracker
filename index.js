@@ -1400,6 +1400,8 @@ function ownershipRequired(req, res, next) {
 // Now a success only clears that user's own key, and the per-account counter
 // (which an attacker cannot clear without already knowing the password) keeps
 // counting. The account key also throttles an attacker who rotates IPs.
+// The `ip:` prefix is load-bearing: rate-limits.js#loginBudget gives exactly those keys the
+// larger address budget (20; everything else 5, REV-9). Rename it and an address gets 5 again.
 function attemptKeys(clientIP, username) {
   const keys = [`ip:${clientIP}`];
   if (username) keys.push(`user:${String(username).toLowerCase()}`);

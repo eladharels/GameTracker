@@ -43,13 +43,13 @@ release. **Medium**: planned work. **Low**: cleanup or polish.
 
 | Section | Items | Done |
 |---|---|---|
-| SEC — Security | 9 | 0 (5 in PR #6) |
-| COR — Correctness | 9 | 0 |
-| ARC — Architecture & build | 8 | 0 |
-| UX — Design & accessibility | 9 | 0 |
-| **Total** | **35** | **0** |
+| SEC — Security | 9 | 9 |
+| COR — Correctness | 9 | 9 |
+| ARC — Architecture & build | 8 | 8 |
+| UX — Design & accessibility | 26 | 25 |
+| **Total** | **52** | **51** |
 
-By severity: **Critical 2 · High 7 · Medium 18 · Low 8**.
+Severity is stated in each item's heading.
 
 ---
 
@@ -1271,6 +1271,17 @@ By severity: **Critical 2 · High 7 · Medium 18 · Low 8**.
   ends the session as before. Two JVM tests in `SessionExpiryInterceptorTest`: the
   self-revoke's 401 ends nothing, the mark is lifted afterwards, and another token's 401 still
   ends its session. Kotlin-parsed here; not built locally (no Android SDK in that session), CI builds it.
+- **Review follow-ups (2026-12-13):**
+  - CISO: a sign-out abandoned mid-revoke (screen destroyed, or already finishing) left the
+    session alive on the phone. `SignOut.finish` now ends it in a `finally` whenever the
+    session is still the one being signed out.
+  - UI/UX (MOB-49/51): a removal finished in the background is confirmed and closed once the
+    screen is started; a screen recreated before that closes itself (`ARG_REMOVED`); Remove
+    shows "Removing…" and is disabled while it runs; the removed game keeps no status.
+  - UI/UX (MOB-50): the copy is the existing stem, "Fingerprint unlock not turned on. Try
+    again." `mobile/CLAUDE.md` UI Patterns records both rules.
+  - Not changed (CISO, MOB-48): adopting the token inside `withResumed`. Nothing suspends
+    between `withResumed` returning and the prompt, so there is no window to close.
 
 ## Operational notes
 

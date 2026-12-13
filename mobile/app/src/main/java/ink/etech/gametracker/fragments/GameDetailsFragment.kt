@@ -539,6 +539,7 @@ class GameDetailsFragment : Fragment() {
                 withContext(Dispatchers.Main) {
                     if (response.isSuccessful) {
                         inLibrary = false   // so leaving does not save a note for a removed game
+                        currentGame = game.copy(status = null)   // no longer the user's status
                         removed = true
                         rememberState()     // recreated before the pop: it closes itself (MOB-51)
                     } else {

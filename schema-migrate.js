@@ -60,6 +60,12 @@ async function runMigrations() {
     // The lock is session-scoped, so it is released EXPLICITLY in `finally` -- see there.
     await client.query('SELECT pg_advisory_lock($1)', [MIGRATION_LOCK_KEY]);
     locked = true;
+    // With no statement_timeout, a DDL statement waiting on a table lock some request holds
+    // would wait forever while every read of that table queues behind it (CISO review). A
+    // bounded lock wait fails the migration instead, which is fatal and rolls the deploy
+    // back. AFTER the advisory lock on purpose: lock_timeout also bounds that wait, and a
+    // second backend must be able to wait out a long migration.
+    await client.query("SET lock_timeout = '30s'");
 
     await client.query(TRACKING_TABLE);
 
@@ -101,17 +107,17 @@ async function runMigrations() {
     // image, a maintenance script) blocked in pg_advisory_lock until that connection
     // happened to be closed. If the unlock itself fails the connection is suspect, so it
     // is DESTROYED rather than pooled: ending the session ends the lock.
-    let broken = new Error('migration session: never pooled (REV-13)');
     if (locked) {
       try {
         await client.query('SELECT pg_advisory_unlock($1)', [MIGRATION_LOCK_KEY]);
       } catch (err) {
-        broken = err;
+        console.error(`[DB] Releasing the migration lock failed: ${err.message}`);
       }
     }
-    // Always destroyed (see the SET above). The unlock still runs first: it is what
-    // frees the lock promptly, and ending the session would free it too.
-    client.release(broken);
+    // ALWAYS destroyed, never pooled (REV-13): the session carries the timeouts set above.
+    // The unlock still runs first -- it frees the lock promptly -- and ending the session
+    // would free it anyway.
+    client.release(true);
   }
 }
 

@@ -1618,6 +1618,12 @@ console.log('images reach :latest only through deploy, which can roll back:');
       assert.ok(st && /bash \.github\/scripts\/wait-stack-healthy\.sh/.test(script(st)),
         `${what} no longer waits for every service -- a crash-looping frontend or MCP deploys green again`);
     }
+    // The smoke job runs the same gate on its own stack, so a healthcheck that can never
+    // pass fails the pull request, not a deploy and then its rollback (Architect, CISO).
+    const smoke = wf.jobs['smoke-test'].steps.find((x) => /wait-stack-healthy\.sh/.test(script(x)));
+    assert.ok(smoke && smoke.env && smoke.env.STACK_COMPOSE_FILE === 'docker-compose.test.yml'
+      && /STACK_PROJECT="\$\{SMOKE_PROJECT\}"/.test(script(smoke)),
+      'the smoke test no longer runs the deploy\'s health gate on the test stack');
     const start = steps.find((x) => /Start production stack/.test(x.name || ''));
     const s = script(start);
     assert.ok(/docker compose -f docker-compose\.yaml pull db/.test(s) && s.indexOf('pull db') < s.indexOf(' up -d'),
@@ -1747,10 +1753,18 @@ console.log('the secret scan scans, and fails closed when it cannot:');
     // suppressed `supersecretkey-prod-2026`.
     const start = toml.indexOf('regexes = [');
     assert.ok(start >= 0, 'no allowlist regexes block');
-    const block = toml.slice(start, toml.indexOf('\n]', start));
-    const entries = [...block.matchAll(/^\s*'''(.+)''',?\s*$/gm)].map((m) => m[1]);
+    const block = toml.slice(start + 'regexes = ['.length, toml.indexOf('\n]', start));
+    // EVERY non-comment line must be one '''...''' entry: a "..." string or a multi-line
+    // literal would otherwise slip past the parse unchecked (CISO review).
+    const lines = block.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
+    const odd = lines.filter((l) => !/^'''[^']+''',?$/.test(l));
+    assert.deepStrictEqual(odd, [], `allowlist lines not in the single-line '''...''' form: ${odd.join(' | ')}`);
+    const entries = lines.map((l) => /^'''([^']+)'''/.exec(l)[1]);
     assert.ok(entries.length >= 10, `found ${entries.length} allowlist regexes; the parse is broken`);
-    const loose = entries.filter((e) => !(e.startsWith('^') && e.endsWith('$')));
+    // Anchored at both ends, and no top-level alternation: '^a$|b' is anchored-looking and
+    // matches b anywhere.
+    const topLevelBar = (e) => e.replace(/\\./g, '').replace(/\([^()]*\)/g, '').includes('|');
+    const loose = entries.filter((e) => !(e.startsWith('^') && e.endsWith('$')) || topLevelBar(e));
     assert.deepStrictEqual(loose, [], `unanchored allowlist regexes: ${loose.join(', ')}`);
   });
   check('the config-password rule captures the VALUE, not the key', () => {

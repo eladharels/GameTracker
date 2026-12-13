@@ -950,6 +950,19 @@ jobs:
           done
           echo "[smoke] Backend healthy after ${ELAPSED}s"
 
+      # The deploy's own health gate, on this stack (REV-10, CISO review). It is what decides
+      # a deploy and its rollback, so a healthcheck that can never pass must fail HERE, on the
+      # pull request, and not first in production.
+      - name: Every service healthy (the deploy's gate)
+        env:
+          IGDB_CLIENT_ID: smoke-test-dummy
+          IGDB_BEARER_TOKEN: smoke-test-dummy
+          RAWG_API_KEY: smoke-test-dummy
+          JWT_SECRET: smoke-test-jwt-secret-not-real
+          STACK_COMPOSE_FILE: docker-compose.test.yml
+          STACK_FRONTEND_URL: http://127.0.0.1:${{ env.FRONTEND_TEST_PORT }}
+        run: STACK_PROJECT="${SMOKE_PROJECT}" bash .github/scripts/wait-stack-healthy.sh smoke 90
+
       - name: Verify backend health response
         run: |
           RESPONSE=$(curl -sf http://localhost:${{ env.BACKEND_TEST_PORT }}/api/health)
@@ -1641,6 +1654,9 @@ jobs:
           fi
           echo "::warning::Rolled back: production is healthy on the PREVIOUS images. ${IMAGE_TAG} did NOT go live."
           docker compose -f docker-compose.yaml config --images | sed 's/^/[rollback]   /'
+          # KNOWN LIMIT: the database image is not rolled back. A new postgres:16-alpine minor
+          # from the deploy's `pull db` that fails to start fails the rollback too; recover with
+          # `docker tag <old image id> postgres:16-alpine` (see `docker image ls postgres`) and up.
           # KNOWN LIMIT: if this release changed a NETWORK definition in the compose
           # file, `up` without `down` fails -- here and in the start step. Recovery is
           # manual: `docker compose -f docker-compose.yaml down` (never --volumes),

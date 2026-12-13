@@ -112,7 +112,8 @@ jobs:
   # A job HERE, and `needs:` of the build (ROADMAP REV-11). It used to be its own workflow,
   # running beside this one on a push to main, so a signed APK was published before the
   # independent check had said anything. Now nothing is built, signed or published until it
-  # passes.
+  # passes. The cost, accepted: every mobile/** change re-downloads every artifact, and every
+  # build depends on Google Maven, Maven Central and the plugin portal being reachable.
   verify-hashes:
     name: Recompute the verification-metadata hashes (off the production host)
     # The same-repo gate every PR job here carries (test/runtime.test.js).

@@ -9,11 +9,19 @@
 #
 # Usage: wait-stack-healthy.sh <label> [max-seconds-per-service]
 # Needs the compose file's variables in the environment (it runs `docker compose ps`).
+# Defaults are production's. The smoke job runs the SAME gate on its own stack, so a
+# wrong healthcheck fails a pull request, not a deploy and then its rollback (CISO review):
+#   STACK_COMPOSE_FILE  the compose file            (default docker-compose.yaml)
+#   STACK_PROJECT       a compose project name      (default: none)
+#   STACK_FRONTEND_URL  the frontend's base URL     (default http://localhost:8080)
 set -uo pipefail
 
 LABEL="${1:?usage: wait-stack-healthy.sh <label> [max-seconds]}"
 MAX_WAIT="${2:-120}"
-COMPOSE=(docker compose -f docker-compose.yaml)
+COMPOSE=(docker compose)
+[ -n "${STACK_PROJECT:-}" ] && COMPOSE+=(-p "${STACK_PROJECT}")
+COMPOSE+=(-f "${STACK_COMPOSE_FILE:-docker-compose.yaml}")
+FRONTEND="${STACK_FRONTEND_URL:-http://localhost:8080}"
 
 # Every service in this list has a healthcheck in docker-compose.yaml; a service
 # without one would report "running" forever and never pass this gate. runtime.test.js
@@ -42,12 +50,12 @@ for svc in "${SERVICES[@]}"; do
 done
 
 # What users reach: the SPA, and the API THROUGH the SPA's nginx (its /api proxy).
-if ! curl -sf -o /dev/null http://localhost:8080/; then
-  echo "::error::[${LABEL}] the frontend does not serve / on :8080"
+if ! curl -sf -o /dev/null "${FRONTEND}/"; then
+  echo "::error::[${LABEL}] the frontend does not serve / at ${FRONTEND}"
   exit 1
 fi
-if ! curl -sf http://localhost:8080/api/health | grep -q '"status":"ok"'; then
+if ! curl -sf "${FRONTEND}/api/health" | grep -q '"status":"ok"'; then
   echo "::error::[${LABEL}] /api/health is not ok through the frontend's proxy"
   exit 1
 fi
-echo "[${LABEL}] every service healthy; / and /api/health answer through :8080"
+echo "[${LABEL}] every service healthy; / and /api/health answer through ${FRONTEND}"

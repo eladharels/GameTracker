@@ -38,6 +38,10 @@ services:
       start_period: 10s
     security_opt:
       - no-new-privileges:true
+    # Docker's default 10 s can SIGKILL Postgres mid shutdown checkpoint, forcing crash
+    # recovery on the next start. The deploy now recreates this container whenever a new
+    # postgres:16-alpine minor is pulled (REV-10, CISO review).
+    stop_grace_period: 60s
     restart: "no"
 
   backend:

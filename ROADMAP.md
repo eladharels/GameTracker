@@ -2610,6 +2610,8 @@ code. Reviewed by CISO, Architect and UI/UX (all APPROVE).
 ### [x] REV-9 Give the per-IP login budget more room than the per-account one (CISO)
 - After REV-1 the IP key is never cleared by a success. A larger IP budget (for example
   20 per 15 minutes) keeps a shared NAT usable while still bounding spraying.
+- **Note (Architect):** the `ip:` prefix from `index.js#attemptKeys` selects the budget; a
+  comment there says so.
 - **Fixed:** `rate-limits.js#loginBudget` gives `ip:` keys 20 per 15 minutes and every other
   key (the account, and the sudo namespaces on the defaults) 5. One address can spray at most
   20 guesses per window across all accounts; each account still locks at 5.
@@ -2637,6 +2639,14 @@ code. Reviewed by CISO, Architect and UI/UX (all APPROVE).
   `up`, and the script's list is exactly the services with a healthcheck in both compose
   files. The script ran against a local stand-in stack: green when all were healthy; red,
   with the dead container's log, when MCP exited.
+- **Review conditions (Architect rejected once, CISO approved):** the smoke job runs the same
+  script on the test stack (`STACK_COMPOSE_FILE` / `STACK_PROJECT` / `STACK_FRONTEND_URL`),
+  so a healthcheck that can never pass fails the pull request and not a deploy and then its
+  rollback; pinned. `db` gets `stop_grace_period: 60s` in both compose files, since a pulled
+  minor now recreates it. The rollback documents that it does not restore the db image.
+- **Decided, not done: pinning `postgres:16-alpine` by digest** (CISO, non-blocking). A digest
+  freezes the minor releases this item exists to deliver, and nothing here would bump it
+  (Dependabot is pinned to Gradle in `mobile/` only). The tag stays, pulled every deploy.
 
 ### [x] REV-11 A signed APK is published before the independent hash check runs (CI review)
 - `verify-maven-hashes.yml` and `android.yml` run side by side on a push to main, and the
@@ -2654,7 +2664,8 @@ code. Reviewed by CISO, Architect and UI/UX (all APPROVE).
 - **Fixed:** every entry is anchored. Checked with gitleaks 8.21.2 (CI's pin): the full
   history still scans clean (none of the loose entries was suppressing anything), and a
   probe file holding `supersecretkey-prod-2026` is now reported (the old config passed
-  it). `runtime.test.js` fails on any unanchored entry.
+  it). `runtime.test.js` fails on any unanchored entry, on a top-level `|`, and on any line
+  of the block not in the single-line `'''...'''` form (CISO review).
 
 ### [x] REV-13 Migrations inherit the pool's 15 s `statement_timeout` (backend review)
 - `schema-migrate.js` uses the same pool, so a migration over a large table, or a wait for
@@ -2666,6 +2677,11 @@ code. Reviewed by CISO, Architect and UI/UX (all APPROVE).
   process with a 300 ms pool timeout waits 1.5 s for the lock and succeeds (the old code
   fails with "canceling statement due to statement timeout"); after a run, no pooled
   connection has `statement_timeout = 0` (fails when the connection is pooled).
+- **Review conditions:** `lock_timeout = '30s'` once the advisory lock is held (CISO): a DDL
+  waiting on a table lock fails the migration, and so the deploy, instead of stalling every
+  read of that table. Set after the advisory lock, which a second backend must be able to
+  wait out. The session is released with `release(true)`, pg's documented destroy
+  (Architect).
 
 ### [x] REV-14 Android: lifecycle defects (Android review; see `mobile/ROADMAP.md`)
 - Five findings, recorded there as MOB-48 to MOB-52.
