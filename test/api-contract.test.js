@@ -540,10 +540,11 @@ checkAsync('a burst of concurrent password checks gets no more guesses than the 
         { body: { username: `burst-${i}`, password: 'wrong' }, headers: {}, ip: '203.0.113.120', connection: {} }, res));
     }
     await new Promise((r) => setImmediate(r));
-    assert.strictEqual(checked, 5, `${checked} concurrent logins reached the password check from one IP; the budget is 5`);
+    // 30 accounts, so the ADDRESS budget is what binds here: 20 (REV-9).
+    assert.strictEqual(checked, 20, `${checked} concurrent logins reached the password check from one IP; the budget is 20`);
     release2();
     await Promise.all(pending);
-    assert.strictEqual(responses.filter((r) => r.statusCode === 429).length, 25);
+    assert.strictEqual(responses.filter((r) => r.statusCode === 429).length, 10);
   } finally { loginService.authenticate = realAuth; console.log = quiet; }
 });
 
@@ -1068,7 +1069,7 @@ checkAsync('outage retries never lock the ACCOUNT out, but still count against t
   }
   // Many accounts from ONE address: the IP budget still applies, so an outage is no spray window.
   let throttled = false;
-  for (let i = 0; i < 8 && !throttled; i++) {
+  for (let i = 0; i < 25 && !throttled; i++) {
     const { res } = await ldapLoginAs(`spray${i}`, undefined, '198.51.100.99', { verify: UNREACHABLE });
     throttled = res.statusCode === 429;
   }
@@ -1783,13 +1784,26 @@ checkAsync('five wrong passwords lock the account out (429 + Retry-After); a suc
     // ...and it must NOT have cleared the IP's. Four guesses at four accounts, then a
     // login to the attacker's own: that reset the IP counter, so one address could spray
     // passwords without limit while each victim saw too few failures to lock.
-    for (const victim of ['spray-1', 'spray-2', 'spray-3', 'spray-4']) {
-      assert.strictEqual((await attempt(victim, 'wrong', '203.0.113.93')).statusCode, 401);
+    // The address budget is 20 (REV-9): 19 guesses at 19 accounts, a login to the
+    // attacker's own, the 20th guess, and then the address is refused.
+    for (let i = 1; i <= 19; i++) {
+      assert.strictEqual((await attempt(`spray-${i}`, 'wrong', '203.0.113.93')).statusCode, 401, `spray guess ${i}`);
     }
     assert.strictEqual((await attempt('spray-own', 'right-pw', '203.0.113.93')).statusCode, 200);
-    assert.strictEqual((await attempt('spray-5', 'wrong', '203.0.113.93')).statusCode, 401, 'the fifth failure');
-    assert.strictEqual((await attempt('spray-6', 'right-pw', '203.0.113.93')).statusCode, 429,
+    assert.strictEqual((await attempt('spray-20', 'wrong', '203.0.113.93')).statusCode, 401, 'the 20th failure');
+    assert.strictEqual((await attempt('spray-21', 'right-pw', '203.0.113.93')).statusCode, 429,
       'a success on one account cleared the IP\'s failures on the others (password spraying)');
+    // A shared NAT (REV-9): five people behind one address each mistype once; a sixth
+    // still signs in. At an address budget of 5 the whole office was locked out.
+    for (const person of ['nat-1', 'nat-2', 'nat-3', 'nat-4', 'nat-5']) {
+      assert.strictEqual((await attempt(person, 'wrong', '203.0.113.94')).statusCode, 401);
+    }
+    assert.strictEqual((await attempt('nat-6', 'right-pw', '203.0.113.94')).statusCode, 200,
+      'five typos by five people behind one address locked everyone out');
+    // ...and one ACCOUNT still locks at 5 from that same address.
+    for (let i = 0; i < 5; i++) await attempt('nat-1', 'wrong', '203.0.113.94');
+    assert.strictEqual((await attempt('nat-1', 'right-pw', '203.0.113.94')).statusCode, 429,
+      'the account budget no longer binds behind a shared address');
   } finally { dbMod.get = realGet; settingsStore.loadSettings = realLoad; console.log = quiet; }
 });
 

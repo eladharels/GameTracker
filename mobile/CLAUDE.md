@@ -382,9 +382,10 @@ diff: a regeneration only ADDS entries. A changed checksum is a stop sign, not a
 `--write-verification-metadata` runs tests, lint and assemble with a network and no verification
 at all). Regenerate it locally or on a GitHub-hosted runner. PR #15 (MOB-21) did it once on the
 runner, by a temporary step, as a deliberate exception: that is not a precedent.
-`verify-maven-hashes.yml` then recomputes every hash in the file from its public repository, on a
-GitHub-hosted runner, whenever the file changes: a regeneration is checked by a machine that is
-not the one that produced it.
+`android.yml`'s `verify-hashes` job then recomputes every hash in the file from its public
+repository, on a GitHub-hosted runner: a regeneration is checked by a machine that is not the one
+that produced it. The build, and so the signed publish on `main`, `needs:` it (REV-11; it was a
+separate workflow that ran beside the publish).
 
 ---
 

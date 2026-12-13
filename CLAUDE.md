@@ -314,7 +314,9 @@ GameTracker/
 │   │                               #   proves only origin='ldap' accounts reach the
 │   │                               #   directory for a missing email (CC-5).
 │   │                               #   migration-lock.test.js asks pg_locks that the
-│   │                               #   migration lock does not outlive its run, and runs
+│   │                               #   migration lock does not outlive its run, that a
+│   │                               #   migration ignores the pool's statement_timeout on a
+│   │                               #   destroyed-after session (REV-13), and runs
 │   │                               #   a second migrating PROCESS (CC-7).
 │   │                               #   All of them call services directly, so the adapters
 │   │                               #   between the socket and the service are covered by
@@ -369,7 +371,15 @@ GameTracker/
 │                                   #   On a push to main it SIGNS the APK (key from the
 │                                   #   main-only `android-release` environment, never in the
 │                                   #   Gradle container) and publishes ONE file that nginx
-│                                   #   serves at /download/gametracker.apk (MOB-40)
+│                                   #   serves at /download/gametracker.apk (MOB-40).
+│                                   #   It first recomputes every dependency hash on a
+│                                   #   GITHUB-HOSTED runner (`verify-hashes`), and the build
+│                                   #   and publish `needs:` that (REV-11)
+├── .github/scripts/
+│   └── wait-stack-healthy.sh       # The deploy's AND the rollback's health gate: every
+│                                   #   compose service healthy, then / and /api/health
+│                                   #   through :8080. Its service list must equal the
+│                                   #   services with a healthcheck (runtime.test.js, REV-10)
 ├── frontend/
 │   ├── src/
 │   │   ├── App.jsx                 # The app shell and routes only. Pages extracted from
@@ -968,7 +978,7 @@ The `resolveApiKey(envName)` helper checks `settings.json → apikeys` first, th
   local hash is still decided by bcrypt. This is a new status on a frozen v1 route,
   decided by the owner, reviewed, and pinned in `test/api-contract.test.js`. Existing
   clients already treat 5xx as "try again".
-- **Rate limiting**: 5 failed login attempts → 15-minute lockout, counted per IP AND per account (`trust proxy` set so `req.ip` is the real client behind nginx; `TRUST_PROXY` configurable).
+- **Rate limiting**: failed logins → 15-minute lockout, counted per account (5) AND per IP (20, so a shared NAT is not locked out by five people's typos: `rate-limits.js#loginBudget`, REV-9) (`trust proxy` set so `req.ip` is the real client behind nginx; `TRUST_PROXY` configurable).
   **A success clears only the ACCOUNT's counter, never the IP's** (ROADMAP REV-1): clearing
   both let one address spray passwords by logging into its own account between guesses.
   **The slow checks hold a reservation** (`rate-limits.js#beginAttempt`, REV-2): login and
@@ -1154,7 +1164,8 @@ smoke-test  (needs: build-images + secret-scan + semgrep + frontend-quality)
 
 deploy  (needs: ALL 8 upstream jobs)   [push to main ONLY — see the guard below]
   └─► promote sha-<commit> -> :latest (old :latest kept as :previous)
-      └─► docker compose up -d (no `down` first) + health check on :3000/api/health
+      └─► pull db; docker compose up -d (no `down` first); then EVERY service healthy and
+          / + /api/health through :8080 (.github/scripts/wait-stack-healthy.sh, REV-10)
           └─► on failure: :previous -> :latest, up again — the job stays FAILED
 
 cleanup-pr-images  (needs: build-images + the 3 Trivy jobs + smoke-test + deploy)

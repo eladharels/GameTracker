@@ -44,6 +44,14 @@ async function runMigrations() {
   const client = await pool.connect();
   let locked = false;
   try {
+    // No statement_timeout here (ROADMAP REV-13). The pool sets one (15 s by default,
+    // db.js) for request-serving queries, and it also bounds the LOCK WAIT below: a
+    // second backend waiting out a long migration, or a migration rewriting a big
+    // table, aborted with 57014 and the backend crash-looped. A migration either
+    // finishes or fails on its own terms. Session-level on purpose -- and that is why
+    // `finally` DESTROYS this connection instead of pooling it: a request must never
+    // inherit an unbounded timeout from a pooled session.
+    await client.query('SET statement_timeout = 0');
     // Serialise migration across processes. CREATE TABLE IF NOT EXISTS is NOT
     // race-free in Postgres, so two backends starting together would both see the
     // same migration pending, both run it, and the loser would die on the
@@ -93,7 +101,7 @@ async function runMigrations() {
     // image, a maintenance script) blocked in pg_advisory_lock until that connection
     // happened to be closed. If the unlock itself fails the connection is suspect, so it
     // is DESTROYED rather than pooled: ending the session ends the lock.
-    let broken;
+    let broken = new Error('migration session: never pooled (REV-13)');
     if (locked) {
       try {
         await client.query('SELECT pg_advisory_unlock($1)', [MIGRATION_LOCK_KEY]);
@@ -101,6 +109,8 @@ async function runMigrations() {
         broken = err;
       }
     }
+    // Always destroyed (see the SET above). The unlock still runs first: it is what
+    // frees the lock promptly, and ending the session would free it too.
     client.release(broken);
   }
 }

@@ -4621,6 +4621,20 @@ console.log('rate-limits.beginAttempt — a reservation, held until the slow che
     held.forEach((h) => h.end());
     rl.clearFailures(keys);
   });
+  check('the login defaults: an address gets 20, an account (and sudo) 5 (REV-9)', () => {
+    assert.strictEqual(rl.loginBudget('ip:203.0.113.5'), 20);
+    assert.strictEqual(rl.loginBudget('user:alice'), 5);
+    assert.strictEqual(rl.loginBudget('sudo:7'), 5);
+    const ip = ['ip:192.0.2.77'];
+    for (let i = 0; i < 5; i++) rl.trackFailures(ip);
+    assert.strictEqual(rl.lockoutMinutes(ip), 0, 'five failures locked a shared address');
+    for (let i = 0; i < 15; i++) rl.trackFailures(ip);
+    assert.ok(rl.lockoutMinutes(ip) > 0, 'twenty failures did not lock the address');
+    const acct = ['user:rev9-test'];
+    for (let i = 0; i < 5; i++) rl.trackFailures(acct);
+    assert.ok(rl.beginAttempt(acct).lockedFor > 0, 'five failures did not lock the account');
+    rl.clearFailures(ip.concat(acct));
+  });
 }
 
 console.log('settings-store.replaceFileContents — atomic where the mount allows (UP-8):');

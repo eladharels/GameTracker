@@ -1530,6 +1530,14 @@ jobs:
           # would report one line of compose text where it used to report the actual
           # error. That diagnostic exists because it once masked a
           # `password authentication failed`; do not let the ordering fix delete it.
+          # The database is the one image this stack does not build, so nothing else ever
+          # refreshed it: postgres:16-alpine's minor (security) releases never reached
+          # production (ROADMAP REV-10). Same major, so the data directory is compatible;
+          # `up` recreates the container only if the image changed. A failed pull (a
+          # Docker Hub rate limit) keeps the cached image and says so -- it is not a
+          # reason to skip the deploy.
+          docker compose -f docker-compose.yaml pull db \
+            || echo "::warning::could not pull the database image; starting on the cached one"
           docker compose -f docker-compose.yaml up -d --remove-orphans || {
             echo "[deploy] ERROR: stack failed to start (backend never became healthy?)"
             docker logs --tail 50 gametracker-backend-1 2>&1 || true
@@ -1587,7 +1595,13 @@ jobs:
             sleep 5
             ELAPSED=$((ELAPSED + 5))
           done
-          echo "[deploy] Production healthy after ${ELAPSED}s — deployment SUCCESSFUL"
+          echo "[deploy] Backend healthy after ${ELAPSED}s"
+          # The backend alone is not the deploy (ROADMAP REV-10): a frontend or MCP
+          # container crash-looping only in production used to leave this job green and
+          # the rollback unrun. Every service must report healthy, and / and /api/health
+          # must answer through the frontend. The rollback uses the same script.
+          bash .github/scripts/wait-stack-healthy.sh deploy 120
+          echo "[deploy] Production healthy — deployment SUCCESSFUL"
 
       # ROLLBACK (SEC-6). Runs when promotion, start-up or the health check failed,
       # and there was a `latest` to go back to. It restores `previous` -> `latest` and
@@ -1620,16 +1634,11 @@ jobs:
             docker tag "${base}:previous" "${base}:latest"
           done
           docker compose -f docker-compose.yaml up -d --remove-orphans || true
-          ELAPSED=0
-          until curl -sf http://localhost:3000/api/health > /dev/null 2>&1; do
-            if [ "$ELAPSED" -ge 90 ]; then
-              echo "::error::ROLLBACK FAILED: the previous images are not healthy either. Production is DOWN."
-              docker logs --tail 50 gametracker-backend-1 2>&1 || true
-              exit 1
-            fi
-            sleep 5
-            ELAPSED=$((ELAPSED + 5))
-          done
+          # The same gate as the deploy (REV-10): every service, and the user-facing port.
+          if ! bash .github/scripts/wait-stack-healthy.sh rollback 120; then
+            echo "::error::ROLLBACK FAILED: the previous images are not healthy either (the service is named above). Production may be DOWN."
+            exit 1
+          fi
           echo "::warning::Rolled back: production is healthy on the PREVIOUS images. ${IMAGE_TAG} did NOT go live."
           docker compose -f docker-compose.yaml config --images | sed 's/^/[rollback]   /'
           # KNOWN LIMIT: if this release changed a NETWORK definition in the compose
