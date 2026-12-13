@@ -15,6 +15,7 @@ import android.widget.TextView
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.withStarted
 import com.bumptech.glide.Glide
 import com.bumptech.glide.load.resource.drawable.DrawableTransitionOptions
 import ink.etech.gametracker.ApiClient
@@ -60,11 +61,16 @@ class GameDetailsFragment : Fragment() {
     private var inLibrary = true
 
     private var currentGame: Game? = null
+    /** The server has removed this game; the screen closes once it is started (MOB-49/51). */
+    private var removed = false
     private var currentStatus: String = ""
 
     companion object {
         private const val ARG_GAME = "game"
         private const val ARG_IN_LIBRARY = "in_library"
+        // Set once the server removed the game: a screen recreated before it closed (MOB-51)
+        // closes itself, with the confirmation the user has not seen yet.
+        private const val ARG_REMOVED = "removed"
         // Never Unreleased: the server decides that from the date (MOB-13).
         private val STATUS_OPTIONS = GameStatus.PICKABLE
         // colors.xml gt_status_*, read at use: no second copy of the palette (MOB-33).
@@ -108,6 +114,20 @@ class GameDetailsFragment : Fragment() {
         setupClickListeners()
         loadNoteForCurrentGame()
         showLibraryActions()
+        if (arguments?.getBoolean(ARG_REMOVED, false) == true) {
+            viewLifecycleOwner.lifecycleScope.launch {
+                viewLifecycleOwner.lifecycle.withStarted { closeAfterRemoval(currentGame?.displayName) }
+            }
+        }
+    }
+
+    /**
+     * After a removal: confirm it and close. Called only once the screen is started (MOB-49),
+     * so the confirmation is shown when the user can see it, not while in the background.
+     */
+    private fun closeAfterRemoval(name: String?) {
+        showSnackbar("${name ?: "Game"} removed")
+        requireActivity().supportFragmentManager.popBackStack()
     }
 
     /** Library actions for a library entry; only "Add to library" for anything else (MOB-16). */
@@ -119,6 +139,19 @@ class GameDetailsFragment : Fragment() {
         btnRefreshMetadata.visibility = library
         btnRemoveFromLibrary.visibility = library
         btnAddToLibrary.visibility = if (inLibrary) View.GONE else View.VISIBLE
+    }
+
+    /**
+     * MOB-51: the screen is rebuilt from [getArguments] after a rotation or a theme change, so
+     * what changed here (an add, a status, a refresh, a removal) is written back into them.
+     * Read only from there, it came back as it was when the screen opened.
+     */
+    private fun rememberState() {
+        arguments?.apply {
+            putParcelable(ARG_GAME, currentGame)
+            putBoolean(ARG_IN_LIBRARY, inLibrary)
+            putBoolean(ARG_REMOVED, removed)
+        }
     }
 
     private fun addToLibrary() {
@@ -143,6 +176,7 @@ class GameDetailsFragment : Fragment() {
                 // Now a library entry: its real status, and the library actions.
                 currentGame = row
                 inLibrary = true
+                rememberState()
                 setupStatusChips()
                 setupRating()
                 loadNoteForCurrentGame()
@@ -400,6 +434,7 @@ class GameDetailsFragment : Fragment() {
                         val saved = GameStatus.stored(newStatus, answer)
                         currentStatus = saved
                         currentGame = game.copy(status = saved)
+                        rememberState()
                         setupStatusChips()
                         val coerced = answer?.coerced == true
                         showSnackbar(GameStatus.outcome(game, newStatus, answer),
@@ -443,6 +478,7 @@ class GameDetailsFragment : Fragment() {
                         restoreRefreshButton()
                         if (fresh != null) {
                             currentGame = fresh
+                            rememberState()
                             populateGameDetails()
                             setupStatusChips()
                         }
@@ -479,6 +515,11 @@ class GameDetailsFragment : Fragment() {
 
     private fun removeGameFromLibrary() {
         val game = currentGame ?: return
+        val viewLifecycle = viewLifecycleOwner.lifecycle
+        // In progress: no second DELETE from a second tap, and the user sees it is working.
+        val removeLabel = btnRemoveFromLibrary.text
+        btnRemoveFromLibrary.isEnabled = false
+        btnRemoveFromLibrary.text = "Removing…"
         viewLifecycleOwner.lifecycleScope.launch {
             try {
                 val session = Session.get(requireContext())
@@ -497,16 +538,29 @@ class GameDetailsFragment : Fragment() {
                 }
                 withContext(Dispatchers.Main) {
                     if (response.isSuccessful) {
-                        showSnackbar("${game.displayName} removed")
                         inLibrary = false   // so leaving does not save a note for a removed game
-                        requireActivity().supportFragmentManager.popBackStack()
+                        currentGame = game.copy(status = null)   // no longer the user's status
+                        removed = true
+                        rememberState()     // recreated before the pop: it closes itself (MOB-51)
                     } else {
                         showSnackbar("Couldn't remove the game. Try again.", SnackbarHelper.Type.ERROR)
                     }
                 }
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) { showSnackbar(ErrorText.action(e, "Couldn't remove the game."), SnackbarHelper.Type.ERROR) }
+            } finally {
+                // Every way out but a removal, the early "signed out" returns included.
+                if (!removed) {
+                    btnRemoveFromLibrary.isEnabled = true
+                    btnRemoveFromLibrary.text = removeLabel
+                }
             }
+            // MOB-49: outside the try, and only once the screen is started again. Popped while
+            // the app was in the background (after the state was saved), the FragmentManager
+            // threw, and the catch above said "Couldn't remove" for a game the server had
+            // already removed. The confirmation waits too: shown in the background, it timed
+            // out unseen (UI/UX review).
+            if (removed) viewLifecycle.withStarted { closeAfterRemoval(game.displayName) }
         }
     }
 

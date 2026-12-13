@@ -424,6 +424,9 @@ check('android.yml: path-filtered, containerised, pinned, and never a deploy dep
   assert.ok(!/--write-verification-metadata|--dependency-verification (lenient|off)|-M\s/.test(runs),
     'the workflow regenerates or relaxes the dependency verification metadata');
   assert.ok(!/org\.gradle\.dependency\.verification/.test(gprops), 'gradle.properties overrides dependency verification');
+  // The build container is --memory 4g: one capped JVM, or the kernel kills Gradle mid-build.
+  assert.ok(/^kotlin\.compiler\.execution\.strategy=in-process$/m.test(gprops), 'the Kotlin compiler runs as a second JVM again: two 2 GiB heaps do not fit the 4 GiB build container');
+  assert.ok(/^org\.gradle\.jvmargs=.*-XX:MaxMetaspaceSize=\d+m/m.test(gprops), 'Gradle metaspace is uncapped: the 4 GiB build container kills it');
   // Nothing executable is trusted from a writable cache volume (CISO review, PR #6): the Gradle
   // home is pruned BEFORE gradlew (a killed build never reaches the prune after it, and an
   // init.d script would run next time), the whole SDK is reinstalled, and the wrapper
@@ -913,10 +916,19 @@ check('android.yml publishes exactly one signed APK, from main only, served at /
       'android.yml GRADLE_DISTRIBUTION_SHA256 is not the distribution gradle-wrapper.properties names');
     const verify = wf.jobs.android.steps.map(stepRun).find((r) => /GRADLE_WRAPPER_JAR_SHA256/.test(r)) || '';
     assert.ok(/grep -qxF "distributionSha256Sum=\$\{GRADLE_DISTRIBUTION_SHA256\}"/.test(verify), 'android.yml does not refuse an unpinned Gradle distribution');
-    // The metadata's hashes are recomputed OFF the production host whenever the file changes.
-    const vm = loadWorkflow('verify-maven-hashes.yml');
-    assert.strictEqual(vm.jobs.verify['runs-on'], 'ubuntu-latest', 'the hash check must run on a GitHub-hosted runner, not the production host');
-    assert.ok((vm.on.pull_request.paths || []).includes('mobile/gradle/verification-metadata.xml'), 'the hash check does not run when the metadata changes');
+    // The metadata's hashes are recomputed OFF the production host, and the build -- and so
+    // the signed publish on main -- waits for that (REV-11: it used to run beside it).
+    const vj = wf.jobs['verify-hashes'];
+    assert.ok(vj, 'android.yml has no verify-hashes job');
+    assert.strictEqual(vj['runs-on'], 'ubuntu-latest', 'the hash check must run on a GitHub-hosted runner, not the production host');
+    assert.ok(vj.steps.map(stepRun).some((r) => /verify-maven-hashes\.py mobile\/gradle\/verification-metadata\.xml/.test(r)),
+      'the verify-hashes job no longer recomputes the metadata');
+    assert.ok([].concat(wf.jobs.android.needs || []).includes('verify-hashes'),
+      'the Android build (and its publish) no longer waits for the independent hash check');
+    assert.ok((wf.on.pull_request.paths || []).includes('mobile/**') && (wf.on.push.paths || []).includes('mobile/**'),
+      'android.yml (and so the hash check) does not run when mobile/ changes');
+    assert.ok(!fs.existsSync(path.join(WORKFLOW_DIR, 'verify-maven-hashes.yml')),
+      'the standalone hash workflow is back: it ran BESIDE the publish, not before it');
   });
 
   // MOB-23: every debug build and test run used to log in to production with real accounts.
@@ -1601,6 +1613,37 @@ console.log('images reach :latest only through deploy, which can roll back:');
     assert.ok(!steps.some((x) => /docker compose -f docker-compose\.yaml down/.test(script(x))),
       'deploy stops production before starting the new stack -- every deploy is an outage again');
   });
+  check('deploy and rollback wait for EVERY service, and deploy refreshes the database image (REV-10)', () => {
+    const steps = wf.jobs.deploy.steps;
+    const rollback = steps.find((x) => /failure\(\)/.test(String(x.if || '')) && /cancelled\(\)/.test(String(x.if || '')));
+    const verify = steps.find((x) => /Verify production deployment health/.test(x.name || ''));
+    for (const [what, st] of [['the health check', verify], ['the rollback', rollback]]) {
+      assert.ok(st && /bash \.github\/scripts\/wait-stack-healthy\.sh/.test(script(st)),
+        `${what} no longer waits for every service -- a crash-looping frontend or MCP deploys green again`);
+    }
+    // The smoke job runs the same gate on its own stack, so a healthcheck that can never
+    // pass fails the pull request, not a deploy and then its rollback (Architect, CISO).
+    const smoke = wf.jobs['smoke-test'].steps.find((x) => /wait-stack-healthy\.sh/.test(script(x)));
+    assert.ok(smoke && smoke.env && smoke.env.STACK_COMPOSE_FILE === 'docker-compose.test.yml'
+      && /STACK_PROJECT="\$\{SMOKE_PROJECT\}"/.test(script(smoke)),
+      'the smoke test no longer runs the deploy\'s health gate on the test stack');
+    const start = steps.find((x) => /Start production stack/.test(x.name || ''));
+    const s = script(start);
+    assert.ok(/docker compose -f docker-compose\.yaml pull db/.test(s) && s.indexOf('pull db') < s.indexOf(' up -d'),
+      'the deploy no longer pulls postgres before starting the stack: its minor releases never land');
+    // The script's service list must be EXACTLY the services with a healthcheck: one
+    // without a healthcheck never reports healthy and would fail every deploy, and one
+    // missing from the list is not gated at all.
+    const sh = fs.readFileSync(path.join(ROOT, '.github/scripts/wait-stack-healthy.sh'), 'utf8');
+    const listed = /^SERVICES=\(([^)]*)\)/m.exec(sh)[1].trim().split(/\s+/).sort();
+    for (const file of ['docker-compose.yaml', 'docker-compose.test.yml']) {
+      const compose = yaml.load(fs.readFileSync(path.join(ROOT, file), 'utf8'));
+      const all = Object.keys(compose.services).sort();
+      assert.deepStrictEqual(listed, all, `${file}'s services and the deploy gate's list differ`);
+      const missing = all.filter((n) => !compose.services[n].healthcheck);
+      assert.deepStrictEqual(missing, [], `${file}: no healthcheck on ${missing.join(', ')}`);
+    }
+  });
   check('the cleanup job never removes latest or previous', () => {
     const text = wf.jobs['cleanup-pr-images'].steps.map(script).join('\n');
     assert.ok(/pr-\*\|sha-\*\)/.test(text), 'cleanup no longer restricts itself to pr-*/sha-* tags');
@@ -1644,6 +1687,10 @@ console.log('the semgrep gate runs a pinned binary:');
       'the wrapper does not isolate the pinned tree (PYTHONNOUSERSITE, its own bin/ first on PATH)');
     assert.ok(/test "\$\("\$\{DIR\}\/semgrep" --version\)" = "\$\{SEMGREP_VERSION\}"/.test(text(install)),
       'the installed version is not verified');
+  });
+  check('semgrep runs on a GitHub-hosted runner, never the production host', () => {
+    assert.strictEqual(wf.jobs.semgrep['runs-on'], 'ubuntu-latest',
+      'the SAST job needs nothing from the production host; on it, it depended on a pip3 the host lost');
   });
   check('the scan runs that binary by path, and nothing trusts `semgrep` on PATH', () => {
     const all = steps.map(text).join('\n');
@@ -1707,6 +1754,25 @@ console.log('the secret scan scans, and fails closed when it cannot:');
     for (const doc of ['README', 'CLAUDE', 'SECURITY', 'CHANGELOG', 'FIXES', 'RELEASE_STATUS', 'gitleaks']) {
       assert.ok(!entries.some((e) => e.includes(doc)), `${doc} is path-allowlisted again: ${entries.join(', ')}`);
     }
+  });
+  check('every allowlisted secret regex is anchored ^...$ (REV-12)', () => {
+    // An unanchored entry is a substring test on the captured secret: 'supersecretkey'
+    // suppressed `supersecretkey-prod-2026`.
+    const start = toml.indexOf('regexes = [');
+    assert.ok(start >= 0, 'no allowlist regexes block');
+    const block = toml.slice(start + 'regexes = ['.length, toml.indexOf('\n]', start));
+    // EVERY non-comment line must be one '''...''' entry: a "..." string or a multi-line
+    // literal would otherwise slip past the parse unchecked (CISO review).
+    const lines = block.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
+    const odd = lines.filter((l) => !/^'''[^']+''',?$/.test(l));
+    assert.deepStrictEqual(odd, [], `allowlist lines not in the single-line '''...''' form: ${odd.join(' | ')}`);
+    const entries = lines.map((l) => /^'''([^']+)'''/.exec(l)[1]);
+    assert.ok(entries.length >= 10, `found ${entries.length} allowlist regexes; the parse is broken`);
+    // Anchored at both ends, and no top-level alternation: '^a$|b' is anchored-looking and
+    // matches b anywhere.
+    const topLevelBar = (e) => e.replace(/\\./g, '').replace(/\([^()]*\)/g, '').includes('|');
+    const loose = entries.filter((e) => !(e.startsWith('^') && e.endsWith('$')) || topLevelBar(e));
+    assert.deepStrictEqual(loose, [], `unanchored allowlist regexes: ${loose.join(', ')}`);
   });
   check('the config-password rule captures the VALUE, not the key', () => {
     const start = toml.indexOf('id = "gametracker-config-password"');

@@ -45,10 +45,11 @@ Severity: **P0** means fix first. After that, sections are ordered by impact.
 |---|---|---|
 | P0 — Fix first | 6 | 6 |
 | CC — Correctness & concurrency | 16 | 16 |
-| SEC — Security (medium/low) | 17 | 15 |
-| FE — Frontend | 22 | 21 |
-| UP — Tidying & upkeep | 24 | 20 |
-| **Total** | **85** | **78** |
+| SEC — Security (medium/low) | 17 | 16 |
+| FE — Frontend | 24 | 24 |
+| UP — Tidying & upkeep | 26 | 25 |
+| REV — Review, 2026-12 | 14 | 14 |
+| **Total** | **103** | **101** |
 
 ---
 
@@ -2529,6 +2530,164 @@ Severity: **P0** means fix first. After that, sections are ordered by impact.
   fills the disk, the operator needs to look at the host (volumes, logs, other projects),
   which CI cannot and should not do.
 
+## REV — Repository review, 2026-12
+
+A read-through of `main` at 22c89d0 (backend, SPA, Android app, CI), each finding checked
+against the code before it was recorded. Fixed items carry a test that fails on the old
+code. Reviewed by CISO, Architect and UI/UX (all APPROVE).
+
+### [x] REV-1 A successful login reset the per-IP failure counter (password spraying)
+- **Where:** `index.js#clearFailedAttempts`. It cleared `attemptKeys(ip, user)`, IP
+  included, while the comment above `attemptKeys` said a success no longer did.
+- **Attack:** four guesses at four accounts, a login to the attacker's own, repeat. Each
+  victim saw too few failures to lock and the IP budget never filled.
+- **Fix:** a success clears only `user:<name>`. Test: `api-contract.test.js`, the lockout
+  check.
+- **Accepted trade-off (CISO):** a user's own typos keep counting against their IP for the
+  15-minute window after they sign in, and behind a shared NAT five typos from anyone
+  lock the address. See REV-9.
+
+### [x] REV-2 The login and sudo limiters let a concurrent burst through
+- **Where:** `POST /api/auth/login` and `POST /api/user/me/tokens`. Both read the counter,
+  awaited bcrypt or the LDAP bind, and only then counted.
+- **Effect:** 30 concurrent requests were 30 password guesses against a budget of 5, and
+  as many binds against the directory cap.
+- **Fix:** `rate-limits.js#beginAttempt` reserves a slot before the slow check and frees
+  it when the attempt has been counted or cleared. Recorded failures plus attempts in
+  flight fill the budget; a budget full only of in-flight attempts answers 429 with
+  `Retry-After: 60`. An expired count no longer takes a slot. Tests: `helpers.test.js`
+  (the primitive), `api-contract.test.js` (both routes under a 30-request burst).
+
+### [x] REV-3 Notifications carried the raw request name; a 500 echoed an exception
+- `POST /api/user/:u/games` notified with the request's `gameName` (uncapped, multi-line),
+  not the stored one: `upsertGame` now returns `gameName` as stored, and the adapter
+  uses it.
+- `POST /api/admin/test-notification` answered 500 with `error.message` (raw Postgres text
+  to any signed-in user). Still a 500; the text is fixed.
+
+### [x] REV-4 A tab opened before a deploy went white on the API Reference page
+- **Where:** `frontend/nginx.conf` answered a missing `/assets/` file with `index.html` and
+  a 200, and `index.html` had no `Cache-Control`.
+- **Fix:** missing assets are a 404; hashed assets `immutable` for a year; everything else
+  `no-cache`. The lazy import's failure renders a "Reload page" alert inside the shell.
+  Tests: `App.resilience.test.jsx`; the nginx config was exercised against nginx 1.24.
+
+### [x] REV-5 Library page races
+- A game in its undo window, or with its DELETE in flight, reappeared when a reorder or
+  metadata refresh refetched the library (and a status change then re-added it). Every
+  server list now goes through `applyServerList`.
+- Undo after the DELETE was sent restored a game the server no longer had; it now says it
+  is too late.
+- Sorting by name or status threw on a legacy NULL value: a white page.
+- The detail dialog fetched history on the optimistic status, racing the write; it now
+  refetches when the write is stored (`historyVersion`).
+- Tests: `LibraryPage.test.jsx`.
+
+### [x] REV-6 Small SPA fixes
+- Blocked site storage threw during `App` render (white page instead of the login page's
+  cookie message).
+- Shared library: a slow answer for a closed dialog showed under the next user's name, and
+  there was no Backlog filter. Tests: `SharedLibrary.test.jsx`, `App.resilience.test.jsx`.
+
+### [x] REV-7 CI gaps
+- `android.yml`'s 5 GiB free-space floor passed when it could not measure; it now fails
+  closed.
+- The backend and MCP builds now `--pull`, so `node:22-slim` patch releases reach the
+  shipped interpreter (Trivy cannot see the Node runtime).
+
+### [x] REV-8 npm advisories had piled up since the last merge
+- MCP image: `cross-spawn` CRITICAL (Windows-only, but it would have failed `trivy-mcp`
+  and skipped the next deploy), plus `hono`, `@hono/node-server`, `fast-uri`,
+  `ip-address`. SPA bundle: `axios`, `dompurify`, `react-router` HIGH. Backend:
+  `nodemailer`, `qs`. Cleared within existing ranges; production audit is 0 everywhere.
+- Left, dev-only and moderate: ESLint 9's chain (the fix is the ESLint 10 major) and the
+  `sqlite3` devDependency tree.
+- **Recheck at the next dependency review (CISO):** `@isaacs/nonrecursive-glob-match`
+  arrived with this update, first published 2026-10-26.
+- npm 10's resolver crashes on jsdom's optional peer here ("reading 'edgesOut'"); the
+  frontend lock was resolved with npm 11, and npm 10's `npm ci` installs it.
+
+### [x] REV-9 Give the per-IP login budget more room than the per-account one (CISO)
+- After REV-1 the IP key is never cleared by a success. A larger IP budget (for example
+  20 per 15 minutes) keeps a shared NAT usable while still bounding spraying.
+- **Note (Architect):** the `ip:` prefix from `index.js#attemptKeys` selects the budget; a
+  comment there says so.
+- **Fixed:** `rate-limits.js#loginBudget` gives `ip:` keys 20 per 15 minutes and every other
+  key (the account, and the sudo namespaces on the defaults) 5. One address can spray at most
+  20 guesses per window across all accounts; each account still locks at 5.
+- **Tests:** `api-contract.test.js` drives the real login route: five people behind one
+  address mistype once and a sixth still signs in; one account still locks at 5 there; the
+  spray stops at the 20th failure even with a success in between; 30 concurrent logins from
+  one address reach the password check 20 times. `helpers.test.js` pins the defaults. The
+  old code fails the contract test.
+
+### [x] REV-10 The deploy is declared healthy on the backend alone (CI review)
+- `up -d` plus a curl of `:3000/api/health`. A frontend or MCP container that crash-loops
+  only in production (the APK mount, `MCP_BIND`/`MCP_ALLOWED_HOSTS`) still reports a
+  successful deploy and no rollback runs. Fix: `up -d --wait`, a frontend healthcheck in
+  both compose files, and checks of `:8080/` and the MCP `/health`.
+- Also: `postgres:16-alpine` is never pulled, so its minor releases are never applied.
+- **Fixed:**
+  - `.github/scripts/wait-stack-healthy.sh` waits until db, backend, mcp and frontend are
+    each `running/healthy`, then checks `/` and `/api/health` through `:8080`. The deploy's
+    health check and the rollback both call it, so a crash-looping frontend or MCP now
+    fails the deploy and rolls it back.
+  - The frontend has a healthcheck in both compose files (curl, as the others).
+  - The deploy runs `compose pull db` before `up`. A failed pull (a Docker Hub rate limit)
+    warns and keeps the cached image.
+- **Tests:** `runtime.test.js` pins that both steps call the script, the pull comes before
+  `up`, and the script's list is exactly the services with a healthcheck in both compose
+  files. The script ran against a local stand-in stack: green when all were healthy; red,
+  with the dead container's log, when MCP exited.
+- **Review conditions (Architect rejected once, CISO approved):** the smoke job runs the same
+  script on the test stack (`STACK_COMPOSE_FILE` / `STACK_PROJECT` / `STACK_FRONTEND_URL`),
+  so a healthcheck that can never pass fails the pull request and not a deploy and then its
+  rollback; pinned. `db` gets `stop_grace_period: 60s` in both compose files, since a pulled
+  minor now recreates it. The rollback documents that it does not restore the db image.
+- **Decided, not done: pinning `postgres:16-alpine` by digest** (CISO, non-blocking). A digest
+  freezes the minor releases this item exists to deliver, and nothing here would bump it
+  (Dependabot is pinned to Gradle in `mobile/` only). The tag stays, pulled every deploy.
+
+### [x] REV-11 A signed APK is published before the independent hash check runs (CI review)
+- `verify-maven-hashes.yml` and `android.yml` run side by side on a push to main, and the
+  publish does not wait for the check. Fix: run the recompute as a `needs:` job on
+  `ubuntu-latest` inside `android.yml` and gate the publish on it.
+- **Fixed:** `android.yml` has a `verify-hashes` job on `ubuntu-latest`, and the build job
+  `needs:` it, so nothing is built, signed or published before the hashes are recomputed
+  off the production host. `verify-maven-hashes.yml` is deleted. `runtime.test.js` pins
+  the job, the `needs:`, and that the old workflow does not come back.
+
+### [x] REV-12 Gitleaks global allowlist entries are unanchored substrings (CI review)
+- `smoke-test-dummy`, `supersecretkey`, `<optional>`, `smtp\.example\.com` and similar
+  match anywhere in a captured secret, so `supersecretkey-prod-2026` is suppressed. Anchor
+  them `^…$` as the newer entries are.
+- **Fixed:** every entry is anchored. Checked with gitleaks 8.21.2 (CI's pin): the full
+  history still scans clean (none of the loose entries was suppressing anything), and a
+  probe file holding `supersecretkey-prod-2026` is now reported (the old config passed
+  it). `runtime.test.js` fails on any unanchored entry, on a top-level `|`, and on any line
+  of the block not in the single-line `'''...'''` form (CISO review).
+
+### [x] REV-13 Migrations inherit the pool's 15 s `statement_timeout` (backend review)
+- `schema-migrate.js` uses the same pool, so a migration over a large table, or a wait for
+  the advisory lock longer than 15 s, fails fatally and the backend crash-loops. Nothing
+  does that today. Fix: `SET statement_timeout = 0` on the migration client.
+- **Fixed:** the migration session sets `statement_timeout = 0`, and that connection is
+  always destroyed afterwards, never pooled, so no request inherits the unbounded timeout.
+- **Tests:** `test/integration/migration-lock.test.js`, against Postgres 16: a migrating
+  process with a 300 ms pool timeout waits 1.5 s for the lock and succeeds (the old code
+  fails with "canceling statement due to statement timeout"); after a run, no pooled
+  connection has `statement_timeout = 0` (fails when the connection is pooled).
+- **Review conditions:** `lock_timeout = '30s'` once the advisory lock is held (CISO): a DDL
+  waiting on a table lock fails the migration, and so the deploy, instead of stalling every
+  read of that table. Set after the advisory lock, which a second backend must be able to
+  wait out. The session is released with `release(true)`, pg's documented destroy
+  (Architect).
+
+### [x] REV-14 Android: lifecycle defects (Android review; see `mobile/ROADMAP.md`)
+- Five findings, recorded there as MOB-48 to MOB-52.
+- **Fixed:** all five; see `mobile/ROADMAP.md`. Not built here (no Android SDK in this
+  environment); `android.yml` builds and tests them.
+
 ## Suggested order of work
 
 1. **P0-1 to P0-4.** Small, contained, and security- or data-affecting. One PR each.
@@ -2627,3 +2786,5 @@ review was needed. **Not yet validated on GameTracker-stg.**
 | UP-7 | this batch | 2026-09-26 | Smoke stage mints a real PAT and drives v2 (401, read, write) and MCP whoami through to the backend |
 | FE-22 | this batch | 2026-09-26 | React Router 7.18.4: npm audit (dev + prod) at 0; router transitions turned off (`routerConfig.js`) after review caught them breaking the post-login return path |
 | SEC-17 | this batch | 2026-09-26 | Gitleaks/Trivy installs: private mktemp dir + pinned SHA-256 checked before `sudo install` |
+| REV-1 to REV-8 | PR (this branch) | 2026-12-11 | Login IP counter no longer reset by a success; concurrent login/sudo attempts reserve a slot; stored name in notifications; stale-deploy chunks 404 with a reload prompt; library undo/refetch races; npm advisories cleared |
+| REV-9 to REV-14 | PR (this branch) | 2026-12-13 | Address login budget 20 (account 5); deploy and rollback wait for every service, Postgres pulled; APK publish waits for the hash recompute; gitleaks allowlist anchored; migrations have no statement timeout; Android MOB-48 to MOB-52 |

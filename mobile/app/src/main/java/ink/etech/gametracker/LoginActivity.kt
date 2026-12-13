@@ -17,6 +17,7 @@ import ink.etech.gametracker.ThemeManager
 import android.widget.Toast
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.withResumed
 
 class LoginActivity : AppCompatActivity() {
     // Created in onCreate: a BiometricPrompt must exist before the activity is resumed.
@@ -268,6 +269,13 @@ class LoginActivity : AppCompatActivity() {
                         ?.also { session.trackPatId(it.id) }
                 } else null
             }
+            // MOB-48: the prompt below is a no-op once this screen's state is saved
+            // (androidx.biometric ignores authenticate() then and never calls back), so a user
+            // who pressed Home during the mint came back to "Signing in…" for good, with the
+            // 30-day token unsealed in memory. Wait until the screen is in front again. Nothing
+            // is adopted before that: meanwhile the session is still the JWT, and the minted id
+            // is already recorded, so the next sign-in revokes it if the screen never returns.
+            lifecycle.withResumed { }
             if (session.token != jwt) {
                 // Another sign-in replaced this one while the mint was in flight.
                 minted?.let {

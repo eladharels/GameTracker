@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, lazy, Suspense } from 'react'
 import { Routes, Route, Link, useLocation, Navigate, useNavigate } from 'react-router-dom'
 import './App.css'
-import { FaSearch, FaBook, FaUsers, FaSignOutAlt, FaCog, FaRegCalendarAlt, FaShareAlt, FaExpand, FaCompress, FaUser, FaServer, FaCode, FaChartBar } from 'react-icons/fa'
+import { FaSearch, FaBook, FaUsers, FaSignOutAlt, FaCog, FaRegCalendarAlt, FaShareAlt, FaExpand, FaCompress, FaUser, FaServer, FaCode, FaChartBar, FaExclamationCircle } from 'react-icons/fa'
 import { useToast } from './contexts/ToastContext'
 import SharedLibrary from './SharedLibrary'
 import StatsPage from './StatsPage'
@@ -21,7 +21,35 @@ import LoginPage from './pages/LoginPage'
 // LAZY, deliberately. swagger-ui-react is larger than the rest of this application
 // put together, and it is needed on exactly one page that most sessions never open.
 // Statically imported it would land in the main chunk and slow every login.
-const ApiDocsPage = lazy(() => import('./ApiDocsPage'))
+//
+// A failed load says so. After a deploy, a tab opened earlier asks for the OLD chunk name,
+// which no longer exists (nginx answers a missing /assets/ file with a 404). Unhandled, the
+// rejected import unmounted the whole app: a white page. A reload fetches the new build.
+const ApiDocsPage = lazy(() => import('./ApiDocsPage').catch(() => ({ default: ChunkLoadFailed })))
+
+function ChunkLoadFailed() {
+  return (
+    <div className="gt-alert gt-alert--danger gt-alert--page" role="alert">
+      <FaExclamationCircle aria-hidden="true" />
+      <div>
+        <strong>This page could not be loaded.</strong>
+        <br />GameTracker was probably updated since this tab was opened. Reloading fetches the new version.
+        <div>
+          <button type="button" className="gt-alert-action" onClick={() => window.location.reload()}>
+            Reload page
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function readPref(key) {
+  try { return localStorage.getItem(key) } catch { return null }
+}
+function writePref(key, value) {
+  try { localStorage.setItem(key, value) } catch { /* not kept; the default applies next load */ }
+}
 
 const ACCENT_PRESETS = [
   { name: 'Violet',  value: '#8b5cf6' },
@@ -88,21 +116,24 @@ function App() {
   const location = useLocation()
   const navigate = useNavigate()
 
+  // Display preferences only, so storage is best-effort: with site data blocked, a bare
+  // localStorage access throws a SecurityError during render and the page went white,
+  // instead of reaching the login page's "your browser didn't keep the cookie" message.
   const [accentColor, setAccentColor] = useState(
-    () => localStorage.getItem('accent_color') || '#8b5cf6'
+    () => readPref('accent_color') || '#8b5cf6'
   )
   useEffect(() => {
     document.documentElement.style.setProperty('--color-accent', accentColor)
-    localStorage.setItem('accent_color', accentColor)
+    writePref('accent_color', accentColor)
   }, [accentColor])
 
   const [widescreen, setWidescreen] = useState(
-    () => localStorage.getItem('widescreen') === 'true'
+    () => readPref('widescreen') === 'true'
   )
   const toggleWidescreen = () => {
     setWidescreen(prev => {
       const next = !prev
-      localStorage.setItem('widescreen', String(next))
+      writePref('widescreen', String(next))
       return next
     })
   }

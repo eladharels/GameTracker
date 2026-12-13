@@ -48,7 +48,7 @@ class ProfileFragment : Fragment() {
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
         setupProfileInfo(view)
-        setupBiometricToggle(view)
+        setupBiometricToggle(view, savedInstanceState)
         setupCalendarOption(view)
         setupLogout(view)
         setupColorPicker(view)
@@ -208,7 +208,7 @@ class ProfileFragment : Fragment() {
 
     // ── Biometric toggle ──────────────────────────────────────────────────────
 
-    private fun setupBiometricToggle(view: View) {
+    private fun setupBiometricToggle(view: View, savedInstanceState: Bundle?) {
         switchBiometric = view.findViewById(R.id.switchBiometric)
         val ctx = requireContext()
         // MOB-6: turning it on SEALS the session token with a fingerprint-bound Keystore key
@@ -225,6 +225,22 @@ class ProfileFragment : Fragment() {
 
         show(FingerprintUnlock.isOn(ctx))
         switchBiometric.isEnabled = FingerprintUnlock.canUse(ctx) || FingerprintUnlock.isOn(ctx)
+
+        // MOB-50: recreated (rotation, a theme change) while "Turn on" was asking for a
+        // fingerprint. That prompt would report to this new instance with no callbacks, so a
+        // fingerprint turned nothing on. Cancel it and say so; the switch shows what is true.
+        if (savedInstanceState?.getBoolean(KEY_ENABLING) == true) {
+            cryptoPrompt.cancel()
+            showSnackbar("Fingerprint unlock not turned on. Try again.", SnackbarHelper.Type.DEFAULT)
+        }
+    }
+
+    /** True while this instance's "Turn on" prompt is up (MOB-50). */
+    private var enabling = false
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(KEY_ENABLING, enabling)
     }
 
     private var showBiometric: (Boolean) -> Unit = {}
@@ -238,7 +254,9 @@ class ProfileFragment : Fragment() {
             showSnackbar("Fingerprint unlock off.", SnackbarHelper.Type.DEFAULT)
             return
         }
+        enabling = true
         FingerprintUnlock.enable(ctx, cryptoPrompt) { result ->
+            enabling = false
             if (!isAdded) return@enable
             when (result) {
                 FingerprintUnlock.Result.Done -> {
@@ -444,5 +462,9 @@ class ProfileFragment : Fragment() {
 
     private fun showSnackbar(message: String, type: SnackbarHelper.Type = SnackbarHelper.Type.DEFAULT, duration: Int = Snackbar.LENGTH_SHORT) {
         SnackbarHelper.show(this, message, type, duration)
+    }
+
+    companion object {
+        private const val KEY_ENABLING = "fingerprint_enabling"
     }
 }

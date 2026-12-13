@@ -224,7 +224,11 @@ jobs:
   # ─────────────────────────────────────────────────────────────────────────────
   semgrep:
     name: SAST — Semgrep
-    runs-on: self-hosted
+    # GitHub-hosted, not the production host: the scan only READS source, needs no Docker,
+    # no secrets and nothing on the host. It ran self-hosted on a pip3 the host no longer
+    # has (the cached install vanished and the job died `pip3: command not found`). The
+    # pinned --target install below is unchanged; on a fresh VM it simply reinstalls.
+    runs-on: ubuntu-latest
     # SAME-REPO ONLY. This repository is PUBLIC and every job here runs on a
     # SELF-HOSTED runner that is the production host itself -- the deploy job brings up
     # docker-compose.yaml on it and health-checks localhost:3000. Without this line a
@@ -505,9 +509,13 @@ jobs:
             exit 1
           fi
 
+      # --pull on all three: `FROM node:22-slim` otherwise resolves to whatever copy the
+      # runner fetched first, so the shipped interpreter never took a Node 22 patch
+      # release, and Trivy cannot see that (the runtime is a tarball, not a dpkg package).
       - name: Build backend Docker image
         run: |
           docker build \
+            --pull \
             --no-cache \
             -t ${{ steps.image-tags.outputs.backend_image }} \
             .
@@ -526,6 +534,7 @@ jobs:
       - name: Build MCP Docker image
         run: |
           docker build \
+            --pull \
             -t ${{ steps.image-tags.outputs.mcp_image }} \
             ./mcp
 
@@ -944,6 +953,19 @@ jobs:
             ELAPSED=$((ELAPSED + 5))
           done
           echo "[smoke] Backend healthy after ${ELAPSED}s"
+
+      # The deploy's own health gate, on this stack (REV-10, CISO review). It is what decides
+      # a deploy and its rollback, so a healthcheck that can never pass must fail HERE, on the
+      # pull request, and not first in production.
+      - name: Every service healthy (the deploy's gate)
+        env:
+          IGDB_CLIENT_ID: smoke-test-dummy
+          IGDB_BEARER_TOKEN: smoke-test-dummy
+          RAWG_API_KEY: smoke-test-dummy
+          JWT_SECRET: smoke-test-jwt-secret-not-real
+          STACK_COMPOSE_FILE: docker-compose.test.yml
+          STACK_FRONTEND_URL: http://127.0.0.1:${{ env.FRONTEND_TEST_PORT }}
+        run: STACK_PROJECT="${SMOKE_PROJECT}" bash .github/scripts/wait-stack-healthy.sh smoke 90
 
       - name: Verify backend health response
         run: |
@@ -1525,6 +1547,14 @@ jobs:
           # would report one line of compose text where it used to report the actual
           # error. That diagnostic exists because it once masked a
           # `password authentication failed`; do not let the ordering fix delete it.
+          # The database is the one image this stack does not build, so nothing else ever
+          # refreshed it: postgres:16-alpine's minor (security) releases never reached
+          # production (ROADMAP REV-10). Same major, so the data directory is compatible;
+          # `up` recreates the container only if the image changed. A failed pull (a
+          # Docker Hub rate limit) keeps the cached image and says so -- it is not a
+          # reason to skip the deploy.
+          docker compose -f docker-compose.yaml pull db \
+            || echo "::warning::could not pull the database image; starting on the cached one"
           docker compose -f docker-compose.yaml up -d --remove-orphans || {
             echo "[deploy] ERROR: stack failed to start (backend never became healthy?)"
             docker logs --tail 50 gametracker-backend-1 2>&1 || true
@@ -1582,7 +1612,13 @@ jobs:
             sleep 5
             ELAPSED=$((ELAPSED + 5))
           done
-          echo "[deploy] Production healthy after ${ELAPSED}s — deployment SUCCESSFUL"
+          echo "[deploy] Backend healthy after ${ELAPSED}s"
+          # The backend alone is not the deploy (ROADMAP REV-10): a frontend or MCP
+          # container crash-looping only in production used to leave this job green and
+          # the rollback unrun. Every service must report healthy, and / and /api/health
+          # must answer through the frontend. The rollback uses the same script.
+          bash .github/scripts/wait-stack-healthy.sh deploy 120
+          echo "[deploy] Production healthy — deployment SUCCESSFUL"
 
       # ROLLBACK (SEC-6). Runs when promotion, start-up or the health check failed,
       # and there was a `latest` to go back to. It restores `previous` -> `latest` and
@@ -1615,18 +1651,16 @@ jobs:
             docker tag "${base}:previous" "${base}:latest"
           done
           docker compose -f docker-compose.yaml up -d --remove-orphans || true
-          ELAPSED=0
-          until curl -sf http://localhost:3000/api/health > /dev/null 2>&1; do
-            if [ "$ELAPSED" -ge 90 ]; then
-              echo "::error::ROLLBACK FAILED: the previous images are not healthy either. Production is DOWN."
-              docker logs --tail 50 gametracker-backend-1 2>&1 || true
-              exit 1
-            fi
-            sleep 5
-            ELAPSED=$((ELAPSED + 5))
-          done
+          # The same gate as the deploy (REV-10): every service, and the user-facing port.
+          if ! bash .github/scripts/wait-stack-healthy.sh rollback 120; then
+            echo "::error::ROLLBACK FAILED: the previous images are not healthy either (the service is named above). Production may be DOWN."
+            exit 1
+          fi
           echo "::warning::Rolled back: production is healthy on the PREVIOUS images. ${IMAGE_TAG} did NOT go live."
           docker compose -f docker-compose.yaml config --images | sed 's/^/[rollback]   /'
+          # KNOWN LIMIT: the database image is not rolled back. A new postgres:16-alpine minor
+          # from the deploy's `pull db` that fails to start fails the rollback too; recover with
+          # `docker tag <old image id> postgres:16-alpine` (see `docker image ls postgres`) and up.
           # KNOWN LIMIT: if this release changed a NETWORK definition in the compose
           # file, `up` without `down` fails -- here and in the start step. Recovery is
           # manual: `docker compose -f docker-compose.yaml down` (never --volumes),
