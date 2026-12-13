@@ -231,7 +231,7 @@ class ProfileFragment : Fragment() {
         // fingerprint turned nothing on. Cancel it and say so; the switch shows what is true.
         if (savedInstanceState?.getBoolean(KEY_ENABLING) == true) {
             cryptoPrompt.cancel()
-            showSnackbar("Fingerprint unlock wasn't turned on. Try again.", SnackbarHelper.Type.DEFAULT)
+            showSnackbar("Fingerprint unlock not turned on. Try again.", SnackbarHelper.Type.DEFAULT)
         }
     }
 

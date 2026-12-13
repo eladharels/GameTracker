@@ -322,6 +322,11 @@ a fixed colour. Status colours are `gt_status_*`, the web's `--color-status-*` (
   siblings, not a stack, so switching tabs is a Material fade-through instead (90ms out, then
   210ms in from 96% scale: `fade_through_out` / `fade_through_in`). Tapping the current tab
   scrolls it to the top, or closes Game Details
+- A fingerprint prompt survives rotation only on `LoginActivity` (it handles configuration
+  changes itself, MOB-41). In `MainActivity`'s screens, a prompt orphaned by recreation is
+  CANCELLED and the screen says so ("Fingerprint unlock not turned on. Try again.", MOB-50)
+- A result that lands while the app is in the background (a removal, MOB-49) is confirmed and
+  acted on once the screen is started again (`withStarted`), never where nobody sees it
 - Haptics only where a gesture needs confirming: drag start in the backlog, a status change on
   Game Details. A long press buzzes by itself (the platform does it); tab taps do not
 - An empty or failed list says which it is and offers one action (`ScreenStates`): Try again,
