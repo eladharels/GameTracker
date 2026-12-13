@@ -1685,6 +1685,10 @@ console.log('the semgrep gate runs a pinned binary:');
     assert.ok(/test "\$\("\$\{DIR\}\/semgrep" --version\)" = "\$\{SEMGREP_VERSION\}"/.test(text(install)),
       'the installed version is not verified');
   });
+  check('semgrep runs on a GitHub-hosted runner, never the production host', () => {
+    assert.strictEqual(wf.jobs.semgrep['runs-on'], 'ubuntu-latest',
+      'the SAST job needs nothing from the production host; on it, it depended on a pip3 the host lost');
+  });
   check('the scan runs that binary by path, and nothing trusts `semgrep` on PATH', () => {
     const all = steps.map(text).join('\n');
     assert.ok(!/command -v semgrep/.test(all), 'a step decides from `command -v semgrep` again');

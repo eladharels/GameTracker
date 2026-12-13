@@ -1142,7 +1142,7 @@ Every push to `main` must pass a full security gauntlet before code reaches the 
 push: main   |   pull_request -> main
 │
 ├── secret-scan      Gitleaks — full git history scan
-├── semgrep          Semgrep auto ruleset + custom rules (.semgrep.yml)
+├── semgrep          Semgrep auto ruleset + custom rules (.semgrep.yml) — GitHub-hosted
 ├── frontend-quality npm test (backend + MCP unit + frontend component tests) + ESLint + Vite build
 └── build-images     Build backend + frontend + MCP Docker images
     │                  tag = `sha-<commit>` on push, `pr-<number>` on a pull request —

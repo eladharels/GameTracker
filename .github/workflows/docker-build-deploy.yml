@@ -224,7 +224,11 @@ jobs:
   # ─────────────────────────────────────────────────────────────────────────────
   semgrep:
     name: SAST — Semgrep
-    runs-on: self-hosted
+    # GitHub-hosted, not the production host: the scan only READS source, needs no Docker,
+    # no secrets and nothing on the host. It ran self-hosted on a pip3 the host no longer
+    # has (the cached install vanished and the job died `pip3: command not found`). The
+    # pinned --target install below is unchanged; on a fresh VM it simply reinstalls.
+    runs-on: ubuntu-latest
     # SAME-REPO ONLY. This repository is PUBLIC and every job here runs on a
     # SELF-HOSTED runner that is the production host itself -- the deploy job brings up
     # docker-compose.yaml on it and health-checks localhost:3000. Without this line a
