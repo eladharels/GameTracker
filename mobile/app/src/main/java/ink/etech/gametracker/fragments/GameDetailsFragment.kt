@@ -15,6 +15,7 @@ import android.widget.TextView
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.withStarted
 import com.bumptech.glide.Glide
 import com.bumptech.glide.load.resource.drawable.DrawableTransitionOptions
 import ink.etech.gametracker.ApiClient
@@ -121,6 +122,18 @@ class GameDetailsFragment : Fragment() {
         btnAddToLibrary.visibility = if (inLibrary) View.GONE else View.VISIBLE
     }
 
+    /**
+     * MOB-51: the screen is rebuilt from [getArguments] after a rotation or a theme change, so
+     * what changed here (an add, a status, a refresh, a removal) is written back into them.
+     * Read only from there, it came back as it was when the screen opened.
+     */
+    private fun rememberState() {
+        arguments?.apply {
+            putParcelable(ARG_GAME, currentGame)
+            putBoolean(ARG_IN_LIBRARY, inLibrary)
+        }
+    }
+
     private fun addToLibrary() {
         val game = currentGame ?: return
         btnAddToLibrary.isEnabled = false
@@ -143,6 +156,7 @@ class GameDetailsFragment : Fragment() {
                 // Now a library entry: its real status, and the library actions.
                 currentGame = row
                 inLibrary = true
+                rememberState()
                 setupStatusChips()
                 setupRating()
                 loadNoteForCurrentGame()
@@ -400,6 +414,7 @@ class GameDetailsFragment : Fragment() {
                         val saved = GameStatus.stored(newStatus, answer)
                         currentStatus = saved
                         currentGame = game.copy(status = saved)
+                        rememberState()
                         setupStatusChips()
                         val coerced = answer?.coerced == true
                         showSnackbar(GameStatus.outcome(game, newStatus, answer),
@@ -443,6 +458,7 @@ class GameDetailsFragment : Fragment() {
                         restoreRefreshButton()
                         if (fresh != null) {
                             currentGame = fresh
+                            rememberState()
                             populateGameDetails()
                             setupStatusChips()
                         }
@@ -479,7 +495,9 @@ class GameDetailsFragment : Fragment() {
 
     private fun removeGameFromLibrary() {
         val game = currentGame ?: return
+        val viewLifecycle = viewLifecycleOwner.lifecycle
         viewLifecycleOwner.lifecycleScope.launch {
+            var removed = false
             try {
                 val session = Session.get(requireContext())
                 val token = session.token ?: run {
@@ -499,7 +517,8 @@ class GameDetailsFragment : Fragment() {
                     if (response.isSuccessful) {
                         showSnackbar("${game.displayName} removed")
                         inLibrary = false   // so leaving does not save a note for a removed game
-                        requireActivity().supportFragmentManager.popBackStack()
+                        rememberState()     // recreated before the pop: no library actions (MOB-51)
+                        removed = true
                     } else {
                         showSnackbar("Couldn't remove the game. Try again.", SnackbarHelper.Type.ERROR)
                     }
@@ -507,6 +526,11 @@ class GameDetailsFragment : Fragment() {
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) { showSnackbar(ErrorText.action(e, "Couldn't remove the game."), SnackbarHelper.Type.ERROR) }
             }
+            // MOB-49: outside the try, and only once the screen is started again. Popped while
+            // the app was in the background (after the state was saved), the FragmentManager
+            // threw, and the catch above said "Couldn't remove" for a game the server had
+            // already removed.
+            if (removed) viewLifecycle.withStarted { requireActivity().supportFragmentManager.popBackStack() }
         }
     }
 

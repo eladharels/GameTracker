@@ -1221,7 +1221,7 @@ By severity: **Critical 2 · High 7 · Medium 18 · Low 8**.
 - **Guard:** `test/runtime.test.js` fails when the line above any exported `<activity>` is not
   its `nosemgrep` (mutation-checked against the broken layout), so a PR sees it, not `main`.
 
-### [ ] MOB-48 Medium — A password sign-in can hang on "Signing in…" if the user leaves mid-way
+### [x] MOB-48 Medium — A password sign-in can hang on "Signing in…" if the user leaves mid-way
 - **Found by:** the repository review of 2026-12 (root `ROADMAP.md` REV-14). Not built or run.
 - **Where:** `LoginActivity.kt` (the prompt after login, revoke and mint) → `FingerprintUnlock.kt`.
 - **Cause:** androidx.biometric 1.1.0's `authenticate` does nothing once the activity's state
@@ -1230,27 +1230,47 @@ By severity: **Critical 2 · High 7 · Medium 18 · Low 8**.
   token sits in memory unsealed.
 - **Fix:** start the prompt from a resumed state (`lifecycle.withResumed { }` or the existing
   first-resume path); the same for `sealThen`.
+- **Fixed (2026-12-13):** `afterPasswordSignIn` waits for `lifecycle.withResumed { }` after the
+  mint and before anything else, so every prompt after it (the seal of the minted token and
+  `sealThen`) starts in front. Nothing is adopted while it waits: the session is still the JWT
+  and the minted id is already recorded, so a screen that never comes back leaves the next
+  sign-in to revoke it. Kotlin-parsed here; not built locally (no Android SDK in that session), CI builds it.
 
-### [ ] MOB-49 Medium — Removing a game while the app is in the background reports a false failure
+### [x] MOB-49 Medium — Removing a game while the app is in the background reports a false failure
 - **Where:** `GameDetailsFragment.kt`, `popBackStack()` after a successful DELETE.
 - **Cause:** it runs after the activity saved its state, throws `IllegalStateException`, and
   the outer `catch` shows "Couldn't remove the game" for a game the server already removed.
 - **Fix:** pop once started again (`withStarted { }`), or skip the pop when `isStateSaved`.
+- **Fixed (2026-12-13):** the pop moved out of the `try` and waits for
+  `viewLifecycle.withStarted { }`. If the screen is recreated first, MOB-51 brings it back
+  without the library actions. Kotlin-parsed here; not built locally (no Android SDK in that session), CI builds it.
 
-### [ ] MOB-50 Medium — Rotating during Profile's "Turn on fingerprint unlock" prompt loses the result
+### [x] MOB-50 Medium — Rotating during Profile's "Turn on fingerprint unlock" prompt loses the result
 - **Where:** `ProfileFragment.kt`. MainActivity is recreated on rotation (LoginActivity is not,
   MOB-41); the surviving prompt reports to a fresh `CryptoPrompt` with empty callbacks.
 - **Fix:** re-issue or cancel the pending request on recreation, as MOB-41 did for login.
+- **Fixed (2026-12-13), by cancelling:** Profile saves whether its "Turn on" prompt is up; a
+  recreated Profile cancels the surviving prompt (`CryptoPrompt.cancel()`), says "Fingerprint
+  unlock wasn't turned on. Try again." and shows the switch as it is. Re-issuing was rejected:
+  the cancel's `ERROR_CANCELED` could reach the new request and turn it off again. Kotlin-parsed here; not built locally (no Android SDK in that session), CI builds it.
 
-### [ ] MOB-51 Low — Game Details shows stale state after rotation or a theme change
+### [x] MOB-51 Low — Game Details shows stale state after rotation or a theme change
 - **Where:** `GameDetailsFragment.kt`: `currentGame` and `inLibrary` come only from
   `arguments`, so an add, status change or refresh made on screen is lost on recreation.
 - **Fix:** write them back into `arguments` when they change.
+- **Fixed (2026-12-13):** `rememberState()` writes `currentGame` and `inLibrary` back after an
+  add, a status change, a refresh and a removal. Kotlin-parsed here; not built locally (no Android SDK in that session), CI builds it.
 
-### [ ] MOB-52 Low — Signing out can say "Your session expired"
+### [x] MOB-52 Low — Signing out can say "Your session expired"
 - **Where:** `SignOut.kt` → `SessionExpiryInterceptor`. The self-revoke answering 401 (the token
   was revoked on the web) ends the session first, so login shows the expired notice.
 - **Fix:** let the self-revoke skip the interceptor's session ending (a request tag).
+- **Fixed (2026-12-13), without a tag** (a tag would change `GameTrackerApi.kt` and so the
+  contract the backend gates): `SessionStore.whileSigningOut(bearer)` marks that one bearer
+  while the self-revoke runs, and `clearIfCurrent` ignores its 401s then; `SignOut.leave()`
+  ends the session as before. Two JVM tests in `SessionExpiryInterceptorTest`: the
+  self-revoke's 401 ends nothing, the mark is lifted afterwards, and another token's 401 still
+  ends its session. Kotlin-parsed here; not built locally (no Android SDK in that session), CI builds it.
 
 ## Operational notes
 
@@ -1320,3 +1340,8 @@ By severity: **Critical 2 · High 7 · Medium 18 · Low 8**.
 | MOB-45 | — | 2026-11-29 | Search crash: `(?U)` regex rejected by Android's ICU; spelled-out whitespace class (ICU-checked) and a source pin against Java-only regex flags |
 | MOB-46 | — | 2026-11-29 | Download link keyed by the APK's ETag (`?v=`), so Cloudflare's 4-hour browser cache can never hand a phone an old build |
 | MOB-47 | — | 2026-11-29 | `nosemgrep` back directly above the exported launcher (Semgrep-checked); pinned in runtime.test.js. Unblocks the website deploy |
+| MOB-48 | — | 2026-12-13 | The post-sign-in fingerprint prompt waits for the screen to be resumed (`withResumed`), so leaving mid-mint no longer strands "Signing in…" |
+| MOB-49 | — | 2026-12-13 | Details' pop after a removal waits for `withStarted`, outside the `try`: no false "Couldn't remove" for a game the server removed |
+| MOB-50 | — | 2026-12-13 | A Profile recreated mid "Turn on" cancels the orphaned prompt and says so (`CryptoPrompt.cancel`) |
+| MOB-51 | — | 2026-12-13 | Details writes its game and library state back into `arguments` (`rememberState`), so rotation keeps on-screen changes |
+| MOB-52 | — | 2026-12-13 | The sign-out's self-revoke 401 is not an expiry (`SessionStore.whileSigningOut`, JVM-tested) |

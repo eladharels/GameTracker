@@ -114,7 +114,10 @@ object SignOut {
             return
         }
         activity.lifecycleScope.launch {
-            val gone = withContext(Dispatchers.IO) { MobileTokenApi.revoke(bearer, id, self = true) }
+            // MOB-52: a 401 here means "already revoked", not "expired"; leave() ends it.
+            val gone = session.whileSigningOut(bearer) {
+                withContext(Dispatchers.IO) { MobileTokenApi.revoke(bearer, id, self = true) }
+            }
             if (gone) {
                 session.forgetPatId(id)
             } else {
