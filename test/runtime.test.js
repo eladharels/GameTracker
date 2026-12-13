@@ -424,6 +424,9 @@ check('android.yml: path-filtered, containerised, pinned, and never a deploy dep
   assert.ok(!/--write-verification-metadata|--dependency-verification (lenient|off)|-M\s/.test(runs),
     'the workflow regenerates or relaxes the dependency verification metadata');
   assert.ok(!/org\.gradle\.dependency\.verification/.test(gprops), 'gradle.properties overrides dependency verification');
+  // The build container is --memory 4g: one capped JVM, or the kernel kills Gradle mid-build.
+  assert.ok(/^kotlin\.compiler\.execution\.strategy=in-process$/m.test(gprops), 'the Kotlin compiler runs as a second JVM again: two 2 GiB heaps do not fit the 4 GiB build container');
+  assert.ok(/^org\.gradle\.jvmargs=.*-XX:MaxMetaspaceSize=\d+m/m.test(gprops), 'Gradle metaspace is uncapped: the 4 GiB build container kills it');
   // Nothing executable is trusted from a writable cache volume (CISO review, PR #6): the Gradle
   // home is pruned BEFORE gradlew (a killed build never reaches the prune after it, and an
   // init.d script would run next time), the whole SDK is reinstalled, and the wrapper
