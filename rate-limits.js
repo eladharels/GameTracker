@@ -161,7 +161,7 @@ function perUserLimit({ name, prefix, max, windowMs, what, logWhat = what }) {
   return limiter;
 }
 
-// --- The three budgets -------------------------------------------------------------
+// --- The per-user budgets -------------------------------------------------------------
 
 // Library writes. Every status write appends a row to user_game_status_events, which has
 // no UNIQUE to bound it — done -> playing -> done must produce two rows, so duplicates
@@ -192,9 +192,25 @@ const crackCheckLimit = perUserLimit({
   what: 'crack-status checks',
 });
 
+// A paired computer's reports (ROADMAP AG-2b): the heartbeat every 30 s and the
+// installed-games list after each scan. Per OWNER, so ten computers share one budget:
+// ten beating every 30 s is 100 in five minutes, and this leaves room for their scans.
+// A computer in a tight loop is the thing being bounded.
+const agentReportLimit = perUserLimit({
+  name: 'agentReportLimit', prefix: 'agentreport', max: 240, windowMs: 5 * 60 * 1000,
+  what: 'agent reports',
+});
+
+// The installed-games report separately and tighter: it is the one route that parses up
+// to 1 MB of JSON, and an agent sends one after each scan -- a few an hour, not a stream.
+const agentGamesLimit = perUserLimit({
+  name: 'agentGamesLimit', prefix: 'agentgames', max: 20, windowMs: 5 * 60 * 1000,
+  what: 'installed-games reports',
+});
+
 module.exports = {
   MAX_LOGIN_ATTEMPTS, IP_MAX_LOGIN_ATTEMPTS, LOCKOUT_DURATION, loginBudget,
   lockoutMinutes, trackFailures, clearFailures, beginAttempt, perUserLimit,
-  libraryWriteLimit, testNotificationLimit, crackCheckLimit,
+  libraryWriteLimit, testNotificationLimit, crackCheckLimit, agentReportLimit, agentGamesLimit,
   _store: store,
 };

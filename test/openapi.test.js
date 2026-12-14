@@ -647,8 +647,16 @@ check('every operation declares a scope, and absence is a failure not a default'
   // CLAUDE.md describes for route authorization.
   for (const { path: p, method, op } of operations()) {
     const scope = op['x-required-scope'];
-    assert.ok(scope === 'admin' || scope === 'library' || scope === 'as-started',
+    assert.ok(scope === 'admin' || scope === 'library' || scope === 'agent' || scope === 'as-started',
       `${method.toUpperCase()} ${p} declares x-required-scope '${scope}'`);
+  }
+  // `agent` is the paired computer's scope (ROADMAP AG-2b) and lives under /agent alone,
+  // both ways round: an agent operation elsewhere, or a non-agent one under /agent, would
+  // put a computer's token on the library or a library token on a computer's API.
+  for (const { path: p, method, op } of operations()) {
+    const underAgent = p === '/agent' || p.startsWith('/agent/');
+    assert.strictEqual(op['x-required-scope'] === 'agent', underAgent,
+      `${method.toUpperCase()} ${p}: x-required-scope 'agent' and the /agent path prefix must go together`);
   }
   assert.strictEqual(spec.paths['/shares/incoming/{username}/games'].get['x-admin-bypass'], false,
     'the no-admin-bypass rule on the shared-library read is no longer expressed where CI can see it');
@@ -667,6 +675,7 @@ check('the operation inventory is pinned', () => {
     'DELETE /users/{userId} deleteUser',
     'DELETE /users/{userId}/tokens revokeAllUserTokens',
     'DELETE /users/{userId}/tokens/{tokenId} revokeUserToken',
+    'GET /agent/me getAgentSelf',
     'GET /catalog/prices/{steamAppId} getGamePrice',
     'GET /catalog/search searchCatalog',
     'GET /jobs/{jobId} getJob',
@@ -688,12 +697,14 @@ check('the operation inventory is pinned', () => {
     'PATCH /me/notifications updateMyNotificationSettings',
     'PATCH /settings updateSettings',
     'PATCH /users/{userId} updateUser',
+    'POST /agent/heartbeat agentHeartbeat',
     'POST /jobs startJob',
     'POST /library/games addLibraryGame',
     'POST /library/refresh refreshMyLibrary',
     'POST /shares/outgoing addOutgoingShare',
     'POST /tokens createToken',
     'POST /users createUser',
+    'PUT /agent/games reportAgentGames',
     'PUT /library/backlog replaceBacklogOrder',
     'PUT /shares/outgoing replaceOutgoingShares',
   ], 'the operation inventory changed — update this list deliberately, not to make CI pass');
@@ -847,6 +858,16 @@ check('bounds agree with the constants the services enforce', () => {
   assert.strictEqual(spec.components.schemas.GameRef.maxLength, library.MAX_GAME_ID);
   assert.strictEqual(spec.components.schemas.LibraryGameCreate.properties.name.maxLength, library.MAX_GAME_NAME);
   assert.strictEqual(spec.components.schemas.TokenCreate.properties.name.maxLength, authService.MAX_NAME_LENGTH);
+  // The paired computer's reports (AG-2b): the service REFUSES past these, so they must be
+  // the numbers an agent author reads.
+  const agentsSvc = require('../services/agents');
+  const sch = spec.components.schemas;
+  assert.strictEqual(sch.AgentGamesReport.properties.games.maxItems, agentsSvc.MAX_GAMES);
+  assert.strictEqual(sch.AgentGame.properties.key.maxLength, agentsSvc.MAX_GAME_KEY);
+  assert.strictEqual(sch.AgentGame.properties.name.maxLength, agentsSvc.MAX_GAME_NAME);
+  assert.strictEqual(sch.AgentGame.properties.ludusaviTitle.maxLength, agentsSvc.MAX_GAME_NAME);
+  assert.strictEqual(sch.AgentHeartbeat.properties.osVersion.maxLength, agentsSvc.MAX_OS_VERSION);
+  assert.deepStrictEqual([...sch.AgentGameSource.enum].sort(), [...agentsSvc.SOURCES].sort());
   assert.strictEqual(spec.paths['/catalog/search'].get.parameters.find((p) => p.name === 'limit').schema.maximum,
     catalog.LIMIT_SEARCH);
   assert.strictEqual(spec.components.schemas.JobResult.properties.failures.maxItems,

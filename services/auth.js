@@ -38,8 +38,13 @@ const TOKEN_PREFIX = 'gt_pat_';
 // is what justifies a fast hash on the request path — see migrations/003.
 const TOKEN_BYTES = 32;
 
-const SCOPES = Object.freeze({ LIBRARY: 'library', ADMIN: 'admin' });
+const SCOPES = Object.freeze({ LIBRARY: 'library', ADMIN: 'admin', AGENT: 'agent' });
 const ALL_SCOPES = Object.freeze(Object.values(SCOPES));
+// What a password session holds (index.js#sessionUser), and what the browser mint route
+// may grant. NOT `agent`: an agent token belongs to a paired computer and is created only
+// by services/agents.js#pair, together with its `agents` row. A session that "held" agent
+// would pass requireAgentScope the day anything read the session's scopes there.
+const SESSION_SCOPES = Object.freeze([SCOPES.LIBRARY, SCOPES.ADMIN]);
 
 const MAX_NAME_LENGTH = 60;
 
@@ -81,6 +86,14 @@ function normaliseScopes(requested, { strict = false } = {}) {
   if (kept.length === 0) {
     throw serviceError(CODES.VALIDATION,
       `scopes must include at least one of: ${ALL_SCOPES.join(', ')}`, { field: 'scopes' });
+  }
+  // An agent token is exactly ["agent"] (agent/PLAN.md R2). Combined with library it
+  // would put a whole library's write access on a file-copying program's disk; and
+  // migration 007's CHECK allows no combination, so refusing here is the readable error
+  // instead of a constraint violation.
+  if (kept.includes(SCOPES.AGENT) && kept.length > 1) {
+    throw serviceError(CODES.VALIDATION,
+      'the agent scope cannot be combined with another scope', { field: 'scopes' });
   }
   return kept;
 }
@@ -128,6 +141,14 @@ async function createToken({ userId, name, scopes, expiresAt = null, grantedScop
     throw serviceError(CODES.VALIDATION, 'a token name is required', { field: 'name' });
   }
   const kept = normaliseScopes(scopes, { strict: true });
+  // Agent tokens are minted ONLY by pairing a computer (mintAgentToken, from
+  // services/agents.js#pair), in the same transaction as their `agents` row. One minted
+  // here -- by the CLI, v1's browser route or v2's POST /tokens -- would be a credential
+  // for a computer that does not exist: every agent route would refuse it.
+  if (kept.includes(SCOPES.AGENT)) {
+    throw serviceError(CODES.VALIDATION,
+      'agent tokens are created by pairing a computer, not here', { field: 'scopes' });
+  }
 
   if (expiresAt !== null) {
     // A STRING, checked before Date.parse rather than trusting it. `Date.parse` takes
@@ -180,12 +201,7 @@ async function createToken({ userId, name, scopes, expiresAt = null, grantedScop
       + 'nothing — scopes narrow privilege, they never add it', { field: 'scopes' });
   }
 
-  // base64url so the token is safe in a header, a URL and a shell argument without
-  // quoting — the places an operator will actually paste it.
-  const secret = crypto.randomBytes(TOKEN_BYTES).toString('base64url');
-  const token = TOKEN_PREFIX + secret;
-
-  const hint = secret.slice(-4);
+  const { token, hint } = newSecret();
   let ctx;
   try {
     ctx = await db.promises.run(
@@ -209,6 +225,42 @@ async function createToken({ userId, name, scopes, expiresAt = null, grantedScop
   }
 
   return { id: ctx.lastID, token, hint, name: cleanName, scopes: kept, expiresAt };
+}
+
+// base64url so the token is safe in a header, a URL and a shell argument without
+// quoting — the places an operator will actually paste it.
+function newSecret() {
+  const secret = crypto.randomBytes(TOKEN_BYTES).toString('base64url');
+  return { token: TOKEN_PREFIX + secret, hint: secret.slice(-4) };
+}
+
+// Mint an agent token INSIDE the caller's transaction (`tx` from db.withTransaction).
+// Only services/agents.js#pair calls this, so a token and its `agents` row commit or
+// roll back together: there is never an agent token without a computer, or a computer
+// without a token. No expiry: unpairing is the revocation (agent/PLAN.md R2).
+// Returns the plaintext ONCE, like createToken.
+async function mintAgentToken(tx, { userId, name }) {
+  const cleanName = sanitizeText(name, MAX_NAME_LENGTH);
+  if (!cleanName) {
+    throw serviceError(CODES.VALIDATION, 'a token name is required', { field: 'name' });
+  }
+  const { token, hint } = newSecret();
+  const scopes = [SCOPES.AGENT];
+  let result;
+  try {
+    result = await tx.query(
+      `INSERT INTO api_tokens (user_id, name, hint, token_hash, scopes, created_at, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, NULL) RETURNING id`,
+      [userId, cleanName, hint, hashToken(token), JSON.stringify(scopes), new Date().toISOString()]
+    );
+  } catch (err) {
+    if (err && err.code === '23505') {
+      throw serviceError(CODES.CONFLICT,
+        `you already have a token named '${cleanName}'`, { field: 'name' });
+    }
+    throw err;
+  }
+  return { id: result.rows[0].id, token, hint, name: cleanName, scopes, expiresAt: null };
 }
 
 // Verify a presented token and return the identity AND the privilege it may use.
@@ -325,10 +377,15 @@ function authorize(identity) {
 //             was "the absence of admin", so an admin-only token read and wrote every
 //             library route while the spec said those routes required `library`.
 //
-// A session JWT arrives with ALL_SCOPES (see authRequired), so this never narrows one.
+// A session JWT arrives with SESSION_SCOPES (see sessionUser), so library and admin never
+// narrow one, and agent is never held by one.
+//   agent   — the token's scope alone, like library. Only a token minted by pairing a
+//             computer holds it; a session never does (SESSION_SCOPES), and an agent token
+//             holds nothing else, so it passes neither of the two checks above.
 function holdsScope(user, scopes, scope) {
   if (scope === SCOPES.ADMIN) return !!(user && user.can_manage_users);
   if (scope === SCOPES.LIBRARY) return Array.isArray(scopes) && scopes.includes(SCOPES.LIBRARY);
+  if (scope === SCOPES.AGENT) return Array.isArray(scopes) && scopes.includes(SCOPES.AGENT);
   return false;
 }
 
@@ -441,8 +498,8 @@ async function revokeTokenForUser(tokenId, userId) {
 }
 
 module.exports = {
-  TOKEN_PREFIX, SCOPES, ALL_SCOPES, MAX_NAME_LENGTH,
+  TOKEN_PREFIX, SCOPES, ALL_SCOPES, SESSION_SCOPES, MAX_NAME_LENGTH,
   hashToken, looksLikePat, normaliseScopes, parseScopes, authorize, holdsScope, scopeForJob,
-  createToken, verifyToken, listTokens, revokeToken,
+  createToken, mintAgentToken, verifyToken, listTokens, revokeToken,
   listTokensForUser, revokeAllTokensForUser, revokeTokenForUser,
 };

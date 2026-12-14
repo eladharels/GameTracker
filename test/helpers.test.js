@@ -3825,6 +3825,124 @@ check('holdsScope: admin and library are INDEPENDENT, and admin needs the accoun
     'an unknown scope name must be refused, never granted');
 });
 
+check('the agent scope: held by an agent token alone, never by a session or another token (AG-2b)', () => {
+  const admin = { can_manage_users: true };
+  assert.strictEqual(authService.holdsScope(admin, ['agent'], 'agent'), true);
+  assert.strictEqual(authService.holdsScope(admin, ['admin', 'library'], 'agent'), false,
+    'an admin+library token was treated as a paired computer');
+  // An agent token holds neither of the other two, and authorize() takes the admin flag away.
+  const narrowed = authService.authorize({ user: admin, scopes: ['agent'] });
+  assert.strictEqual(narrowed.can_manage_users, false, 'an agent token on an admin account kept the admin flag');
+  assert.strictEqual(authService.holdsScope(narrowed, ['agent'], 'library'), false);
+  assert.strictEqual(authService.holdsScope(narrowed, ['agent'], 'admin'), false);
+  // A password session never holds it (index.js#sessionUser uses SESSION_SCOPES).
+  assert.ok(!authService.SESSION_SCOPES.includes('agent'));
+  assert.strictEqual(authService.holdsScope(admin, authService.SESSION_SCOPES, 'agent'), false);
+});
+
+check('normaliseScopes: agent is never combined with another scope (AG-2b, R2)', () => {
+  assert.deepStrictEqual(authService.normaliseScopes(['agent'], { strict: true }), ['agent']);
+  for (const mix of [['agent', 'library'], ['admin', 'agent'], ['agent', 'admin', 'library']]) {
+    assert.throws(() => authService.normaliseScopes(mix, { strict: true }), (err) => err.code === 'validation',
+      `[${mix}] was accepted`);
+  }
+});
+
+checkAsync('createToken refuses the agent scope: pairing is the only way to mint one (AG-2b)', async () => {
+  const realGet = dbModule.promises.get;
+  const realRun = dbModule.promises.run;
+  let touched = 0;
+  dbModule.promises.get = async () => { touched++; return { id: 1, can_manage_users: 1 }; };
+  dbModule.promises.run = async () => { touched++; return { lastID: 1, changes: 1 }; };
+  try {
+    for (const granted of [null, ['agent'], ['library', 'admin', 'agent']]) {
+      await assert.rejects(
+        authService.createToken({ userId: 1, name: 'x', scopes: ['agent'], grantedScopes: granted }),
+        (err) => err.code === 'validation');
+    }
+  } finally {
+    dbModule.promises.get = realGet;
+    dbModule.promises.run = realRun;
+  }
+  assert.strictEqual(touched, 0, 'createToken reached the database for an agent token');
+});
+
+const agentsService = require('../services/agents');
+
+check('agents: the heartbeat summary is validated in shape and bounded (R8)', () => {
+  assert.strictEqual(agentsService.normaliseSummary(undefined), null);
+  assert.deepStrictEqual(
+    agentsService.normaliseSummary({ discovered: 3, withSaves: 2, bySource: { steam: 2, folder: 1 } }),
+    { discovered: 3, withSaves: 2, bySource: { steam: 2, folder: 1 } });
+  const refused = [
+    [], 'x', { discovered: -1 }, { discovered: 1.5 }, { discovered: '3' }, { discovered: 1e7 },
+    { evil: 1 }, { bySource: [] }, { bySource: { xbox: 1 } }, { bySource: { steam: -2 } },
+    { __proto__: { discovered: 1 }, constructor: 1 },
+  ];
+  for (const bad of refused) {
+    assert.throws(() => agentsService.normaliseSummary(bad), (err) => err.code === 'validation',
+      `summary ${JSON.stringify(bad)} was accepted`);
+  }
+});
+
+check('agents: an installed-game entry is validated; names are sanitised, keys are refused', () => {
+  const ok = agentsService.normaliseGame({ key: 'steam:620', name: 'Portal\u00002', source: 'steam', steamAppId: '620', hasSaves: true, saveBytes: 10 }, 0);
+  assert.deepStrictEqual(ok, { key: 'steam:620', name: 'Portal 2', source: 'steam', steamAppId: '620', ludusaviTitle: null, hasSaves: true, saveBytes: 10 });
+  const refused = [
+    null, [], { name: 'x', source: 'steam' }, { key: 'a\nb', name: 'x', source: 'steam' },
+    { key: 'x'.repeat(201), name: 'x', source: 'steam' }, { key: 'k', name: '', source: 'steam' },
+    { key: 'k', name: 'x', source: 'xbox' }, { key: 'k', name: 'x', source: 'steam', steamAppId: '62a' },
+    { key: 'k', name: 'x', source: 'steam', hasSaves: 'yes' }, { key: 'k', name: 'x', source: 'steam', saveBytes: -1 },
+    // Over-long text is refused, not truncated: the spec's maxLength is what happens.
+    { key: 'k', name: 'x'.repeat(201), source: 'steam' }, { key: 'k', name: 'x', source: 'steam', ludusaviTitle: 'x'.repeat(201) },
+  ];
+  for (const bad of refused) {
+    assert.throws(() => agentsService.normaliseGame(bad, 0), (err) => err.code === 'validation',
+      `game ${JSON.stringify(bad)} was accepted`);
+  }
+});
+
+check('agents: online means seen within 90 seconds, decided by the server', () => {
+  const now = Date.parse('2026-12-14T12:00:00Z');
+  const view = (seen) => agentsService.ownerView({ id: 1, name: 'pc', created_at: now, last_seen_at: seen }, now);
+  assert.strictEqual(view(null).online, false);
+  assert.strictEqual(view(new Date(now - 89 * 1000)).online, true);
+  assert.strictEqual(view(new Date(now - 91 * 1000)).online, false);
+});
+
+checkAsync('agents: unpair deletes the TOKEN, owner-scoped in the statement', async () => {
+  const realRun = dbModule.promises.run;
+  const issued = [];
+  dbModule.promises.run = async (sql, params) => { issued.push([sql, params]); return { changes: 0 }; };
+  try {
+    await assert.rejects(agentsService.unpair(7, 3), (err) => err.code === 'not_found');
+  } finally { dbModule.promises.run = realRun; }
+  const [sql, params] = issued[0];
+  assert.match(sql, /DELETE FROM api_tokens/);
+  assert.match(sql, /SELECT token_id FROM agents WHERE id = \? AND user_id = \?/);
+  assert.match(sql, /AND user_id = \?\s*$/);
+  assert.deepStrictEqual(params, [3, 7, 7]);
+});
+
+checkAsync('agents: the heartbeat refuses a malformed body before touching the database', async () => {
+  const realGet = dbModule.promises.get;
+  let touched = 0;
+  dbModule.promises.get = async () => { touched++; return { id: 1 }; };
+  try {
+    for (const body of [{ agentVersion: '1.0; rm -rf' }, { ludusaviVersion: 'x'.repeat(40) }, { summary: { nope: 1 } }, { osVersion: 'x'.repeat(65) }]) {
+      await assert.rejects(agentsService.heartbeat(5, body), (err) => err.code === 'validation');
+    }
+    // A well-formed beat updates the row found BY TOKEN.
+    const issued = [];
+    dbModule.promises.get = async (sql, params) => { issued.push([sql, params]); return { id: 1 }; };
+    const out = await agentsService.heartbeat(5, { agentVersion: '0.1.0', summary: { discovered: 2 } });
+    assert.deepStrictEqual(out.commands, []);
+    assert.match(issued[0][0], /WHERE token_id = \?/);
+    assert.strictEqual(issued[0][1][issued[0][1].length - 1], 5);
+  } finally { dbModule.promises.get = realGet; }
+  assert.strictEqual(touched, 0);
+});
+
 check('scopeForJob: a job needs the scope that started it, and an unknown one needs admin', () => {
   assert.strictEqual(authService.scopeForJob({ scope: 'self' }), 'library');
   assert.strictEqual(authService.scopeForJob({ scope: 'instance' }), 'admin');
@@ -3867,7 +3985,7 @@ check('a malformed or unknown scopes column grants NOTHING (AG-2a)', () => {
   // Read on every authenticated request. It used to fall back to ["library"]: a grant,
   // which a rollback past a release that stores a newer scope would hand to every such
   // token. Unknown, empty and malformed values now parse to no scopes at all.
-  for (const bad of ['', 'not json', '{}', 'null', '[]', '["nonsense"]', '["ADMIN"]', '["agent"]', '"library"']) {
+  for (const bad of ['', 'not json', '{}', 'null', '[]', '["nonsense"]', '["ADMIN"]', '["robot"]', '"library"']) {
     assert.deepStrictEqual(authService.parseScopes(bad), [],
       `parseScopes(${JSON.stringify(bad)}) granted a scope`);
   }
@@ -3882,7 +4000,9 @@ checkAsync('a token whose stored scope this release does not know is refused (AG
   let touched = 0;
   dbModule.promises.run = async () => { touched += 1; return { changes: 1 }; };
   try {
-    for (const scopes of ['["agent"]', '[]', 'garbage', '["agent","nonsense"]']) {
+    // `robot` stands for a scope added by a release AFTER this one -- exactly what
+    // `agent` was to the release before AG-2b, which is the rollback this protects.
+    for (const scopes of ['["robot"]', '[]', 'garbage', '["robot","nonsense"]']) {
       dbModule.promises.get = async () => ({
         id: 1, user_id: 1, scopes, expires_at: null, last_used_at: null,
         username: 'jane', can_manage_users: 1, origin: 'local', display_name: 'Jane',
@@ -3893,7 +4013,7 @@ checkAsync('a token whose stored scope this release does not know is refused (AG
     assert.strictEqual(touched, 0, 'a refused token had its last_used_at updated');
     // The control: a known scope still verifies, and only the known part is kept.
     dbModule.promises.get = async () => ({
-      id: 1, user_id: 1, scopes: '["agent","library"]', expires_at: null, last_used_at: null,
+      id: 1, user_id: 1, scopes: '["robot","library"]', expires_at: null, last_used_at: null,
       username: 'jane', can_manage_users: 1, origin: 'local', display_name: 'Jane',
     });
     const ok = await authService.verifyToken('gt_pat_whatever');

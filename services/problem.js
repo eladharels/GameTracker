@@ -41,6 +41,7 @@ const PROBLEMS = Object.freeze({
   // expose:true, unlike most. The message is "try again in N minutes" — it names no
   // internal detail, and withholding it would leave a caller retrying blind against a
   // window it cannot see. v1's login lockout has always said this in plain text.
+  [CODES.PAYLOAD_TOO_LARGE]: Object.freeze({ status: 413, title: 'Request body too large', expose: true }),
   [CODES.RATE_LIMITED]:   Object.freeze({ status: 429, title: 'Too many requests',   expose: true }),
 });
 

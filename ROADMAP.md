@@ -2719,7 +2719,23 @@ in the plan.
   describes the old fallback; it stays, because an applied migration is never edited.
 
 ### [ ] AG-2b Backend: `agent` scope, migrations, services, v2 + v1 routes, storage, chunked upload
-- Against `agent/PLAN.md` R2, R3, R4, R7 and R8.
+- Against `agent/PLAN.md` R2, R3, R4, R7 and R8. Shipped in three reviewed parts, so each is
+  small enough to review properly:
+  - [x] **Part 1 (2026-12-14): the scope, pairing, heartbeat and installed games.**
+    - Migration 007 widens the scopes CHECK by `'["agent"]'` alone.
+    - Migration 008 adds `agents` and `agent_games`.
+    - `services/agents.js`, three v2 routes (`/agent/me`, `/agent/heartbeat`,
+      `/agent/games`, tier `pat-agent`) and three browser-session v1 routes
+      (`/api/user/me/agents`).
+    - **One deviation from R2, stricter:** the v1 mint route does NOT gain `agent`.
+      `createToken` refuses it everywhere. Pairing is the only way to mint one, in the same
+      transaction as its `agents` row, so there is never an agent token without a computer.
+    - Tests: the agent token refused on every v1 route and every non-agent v2 guard, the
+      reverse, a session never holding `agent`, the adapters acting as the token's computer,
+      pairing's password gate, R8 validation, and `test/integration/agents.test.js`
+      (CASCADE unpair, the CHECK, the cap). The smoke stage pairs a computer through nginx.
+  - [ ] Part 2: save storage and chunked upload (R3, R7).
+  - [ ] Part 3: remote commands and the restore rules (R4).
 
 ### [ ] AG-3 Agent MVP: pairing, heartbeat, installed-games scan, backup + upload, the window
 
@@ -2829,5 +2845,6 @@ review was needed. **Not yet validated on GameTracker-stg.**
 | SEC-17 | this batch | 2026-09-26 | Gitleaks/Trivy installs: private mktemp dir + pinned SHA-256 checked before `sudo install` |
 | REV-1 to REV-8 | PR (this branch) | 2026-12-11 | Login IP counter no longer reset by a success; concurrent login/sudo attempts reserve a slot; stored name in notifications; stale-deploy chunks 404 with a reload prompt; library undo/refetch races; npm advisories cleared |
 | REV-9 to REV-14 | PR (this branch) | 2026-12-13 | Address login budget 20 (account 5); deploy and rollback wait for every service, Postgres pulled; APK publish waits for the hash recompute; gitleaks allowlist anchored; migrations have no statement timeout; Android MOB-48 to MOB-52 |
-| AG-1 | PR (this branch) | 2026-12-14 | Ludusavi 0.31.0 spike: CLI/JSON, zip layout, redirects for another PC, and a tampered backup restores anywhere unless the preview is checked (`agent/SPIKE.md`) |
-| AG-2a | PR (this branch) | 2026-12-14 | An unknown, empty or malformed stored token scope grants nothing and the token is refused, so rolling back past AG-2b cannot turn an `agent` token into a `library` one |
+| AG-1 | PR #35 | 2026-12-14 | Ludusavi 0.31.0 spike: CLI/JSON, zip layout, redirects for another PC, and a tampered backup restores anywhere unless the preview is checked (`agent/SPIKE.md`) |
+| AG-2a | PR #35 | 2026-12-14 | An unknown, empty or malformed stored token scope grants nothing and the token is refused, so rolling back past AG-2b cannot turn an `agent` token into a `library` one |
+| AG-2b (part 1) | PR (this branch) | 2026-12-14 | The `agent` scope, pairing a computer (browser session + password, token and computer in one transaction), heartbeat, installed-games report; the agent token reaches `/api/v2/agent/*` and nothing else |

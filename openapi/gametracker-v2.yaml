@@ -71,7 +71,7 @@ info:
 
     ## Scopes
 
-    Two, and a scope may only ever **narrow** the privilege the account already has —
+    Three, and a scope may only ever **narrow** the privilege the account already has —
     it can never grant. An `admin`-scoped token held by a non-admin is not an admin; a
     `library`-scoped token held by an administrator is not one either, for that request.
 
@@ -79,8 +79,9 @@ info:
     |---|---|
     | `library` | Everything that is not administration: the caller's own library, backlog, catalog search, sharing, notification settings, and their own tokens. |
     | `admin` | User management and server settings, including API keys. |
+    | `agent` | A paired computer's own operations under `/agent`, and nothing else. Created only by pairing a computer in the web app; never combined with another scope. |
 
-    The two are **independent**: `admin` does not imply `library`. A token minted with
+    `library` and `admin` are **independent**: `admin` does not imply `library`. A token minted with
     `admin` alone reaches exactly the `admin` operations below and gets `403` from every
     other one — including `GET /me` and its own `/tokens`. (v1 applies the same rule: such
     a token reaches only its admin-gated routes.) Mint `library,admin` for a token that
@@ -140,6 +141,8 @@ tags:
     description: User management and server settings. Requires the `admin` scope.
   - name: jobs
     description: Long-running work, accepted with 202 and polled.
+  - name: agent
+    description: A paired Windows computer's own API. Requires the `agent` scope, which only a token created by pairing a computer holds.
 
 paths:
 
@@ -1424,6 +1427,86 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
 
+  # ------------------------------------------------------------------- agent --
+  # The Windows game-save agent (agent/PLAN.md). Every operation acts as the computer the
+  # presenting token was paired as; none takes an agent id. An agent token gets 403 from
+  # every other operation in this API, and every other token gets 403 here.
+  /agent/me:
+    get:
+      tags: [agent]
+      operationId: getAgentSelf
+      x-implemented: true
+      x-required-scope: agent
+      summary: Which computer and account this token is
+      responses:
+        '200':
+          description: The paired computer.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentSelf' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /agent/heartbeat:
+    post:
+      tags: [agent]
+      operationId: agentHeartbeat
+      x-implemented: true
+      x-required-scope: agent
+      summary: Report that this computer is running
+      description: |
+        Sent every 30 seconds. The computer counts as online for 90 seconds after the last
+        one; the web app offers a restore only while it is. The response carries any work
+        the web app has queued for this computer.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AgentHeartbeat' }
+      responses:
+        '200':
+          description: Recorded.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentHeartbeatResult' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+
+  /agent/games:
+    put:
+      tags: [agent]
+      operationId: reportAgentGames
+      x-implemented: true
+      x-required-scope: agent
+      summary: Replace this computer's installed-games list
+      description: |
+        The whole list, after each scan; it replaces the previous one. At most 5000 games,
+        and the body at most 1 MB (`413` past it). Limited separately from the heartbeat, to
+        20 reports per account per 5 minutes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AgentGamesReport' }
+      responses:
+        '200':
+          description: Stored.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [stored]
+                properties:
+                  stored: { type: integer, minimum: 0 }
+                additionalProperties: false
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+
 components:
 
   securitySchemes:
@@ -1492,6 +1575,12 @@ components:
         application/problem+json:
           schema: { $ref: '#/components/schemas/Problem' }
 
+    PayloadTooLarge:
+      description: The request body is larger than this operation accepts.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+
     BadRequest:
       description: The request was malformed or failed validation. `code` says which class of problem; `errors` names the fields.
       content:
@@ -1544,7 +1633,7 @@ components:
           description: |
             The machine-readable class. v1 had no equivalent, so a client could not tell
             a validation failure from an unknown user without matching on English.
-          enum: [validation, unauthenticated, forbidden, not_found, unknown_users, not_shared, not_in_backlog, conflict, rate_limited, provider_unavailable, settings_unreadable, internal]
+          enum: [validation, unauthenticated, forbidden, not_found, unknown_users, not_shared, not_in_backlog, conflict, rate_limited, payload_too_large, provider_unavailable, settings_unreadable, internal]
           x-expose:
             # Must agree with PROBLEMS[code].expose in services/problem.js for every code
             # that exists there; the CI gate asserts it. The four codes with no v1
@@ -1564,6 +1653,8 @@ components:
             # minutes", which names nothing internal and is the one piece of information
             # a rate-limited caller actually needs. v1's login lockout has always said it.
             rate_limited: true
+            # The limit is the operation's own, published in its description.
+            payload_too_large: true
             provider_unavailable: false
             settings_unreadable: false
             internal: false
@@ -1943,7 +2034,7 @@ components:
             the correct answer for what this credential can do.
         scopes:
           type: array
-          items: { type: string, enum: [library, admin] }
+          items: { type: string, enum: [library, admin, agent] }
         tokenExpiresAt: { type: [string, 'null'], format: date-time, description: Null when the token has no expiry. Revocation, not expiry, is the safety mechanism. }
       additionalProperties: false
 
@@ -2031,7 +2122,7 @@ components:
         hint: { type: [string, 'null'], description: Last four characters of the secret, so a token in a config file can be matched to its row. }
         scopes:
           type: array
-          items: { type: string, enum: [library, admin] }
+          items: { type: string, enum: [library, admin, agent] }
         createdAt: { type: string, format: date-time }
         lastUsedAt: { type: [string, 'null'], format: date-time, description: Advisory, and updated at most once a minute. }
         expiresAt: { type: [string, 'null'], format: date-time }
@@ -2288,6 +2379,93 @@ components:
             rawgApiKey: { type: string, maxLength: 500 }
             thegamesdbApiKey: { type: string, maxLength: 500 }
           additionalProperties: false
+      additionalProperties: false
+
+    AgentSelf:
+      type: object
+      required: [id, name, username, pairedAt, lastSeenAt]
+      properties:
+        id: { type: integer }
+        name: { type: string, description: What the owner called the computer when pairing it. }
+        username: { type: string, description: The account the computer is paired with. }
+        pairedAt: { type: string, format: date-time }
+        lastSeenAt: { type: [string, 'null'], format: date-time }
+      additionalProperties: false
+
+    AgentHeartbeat:
+      type: object
+      description: Every field is optional. An omitted or null field keeps its last reported value.
+      properties:
+        agentVersion: { type: [string, 'null'], pattern: '^[0-9A-Za-z][0-9A-Za-z.+_-]{0,31}$' }
+        ludusaviVersion: { type: [string, 'null'], pattern: '^[0-9A-Za-z][0-9A-Za-z.+_-]{0,31}$' }
+        osVersion: { type: [string, 'null'], maxLength: 64 }
+        summary:
+          type: [object, 'null']
+          description: The computer's own counts.
+          properties:
+            discovered: { type: integer, minimum: 0, maximum: 1000000 }
+            withSaves: { type: integer, minimum: 0, maximum: 1000000 }
+            changed: { type: integer, minimum: 0, maximum: 1000000 }
+            neverBackedUp: { type: integer, minimum: 0, maximum: 1000000 }
+            failed: { type: integer, minimum: 0, maximum: 1000000 }
+            bySource:
+              type: object
+              propertyNames: { $ref: '#/components/schemas/AgentGameSource' }
+              additionalProperties: { type: integer, minimum: 0, maximum: 1000000 }
+          additionalProperties: false
+      additionalProperties: false
+
+    AgentHeartbeatResult:
+      type: object
+      required: [serverTime, commands]
+      properties:
+        serverTime: { type: string, format: date-time }
+        commands:
+          type: array
+          description: Work queued by the web app for this computer. Always empty until remote commands ship.
+          items: { $ref: '#/components/schemas/AgentCommand' }
+      additionalProperties: false
+
+    AgentCommand:
+      type: object
+      description: |
+        PROVISIONAL until remote commands ship (AG-2b part 3): fields and kinds may be added,
+        so an agent MUST ignore a command whose `kind` it does not know. One piece of work
+        for this computer. It names a backup by id and nothing else -- never a path and never
+        a program, so the server cannot direct the agent beyond "restore this backup of yours".
+      required: [id, kind]
+      properties:
+        id: { type: integer }
+        kind: { type: string, enum: [backup, restore, rescan] }
+        backupId: { type: [integer, 'null'] }
+        gameKey: { type: [string, 'null'] }
+      additionalProperties: false
+
+    AgentGameSource:
+      type: string
+      enum: [steam, epic, gog, ea, ubisoft, folder, custom]
+
+    AgentGamesReport:
+      type: object
+      required: [games]
+      properties:
+        games:
+          type: array
+          maxItems: 5000
+          items: { $ref: '#/components/schemas/AgentGame' }
+      additionalProperties: false
+
+    AgentGame:
+      type: object
+      required: [key, name, source]
+      properties:
+        key: { type: string, minLength: 1, maxLength: 200, description: "The agent's own key, unique within one report: steam:<appid>, epic:<id>, folder:<name> ..." }
+        name: { type: string, minLength: 1, maxLength: 200 }
+        source: { $ref: '#/components/schemas/AgentGameSource' }
+        steamAppId: { type: [string, 'null'], pattern: '^[0-9]{1,10}$' }
+        ludusaviTitle: { type: [string, 'null'], maxLength: 200 }
+        hasSaves: { type: boolean, default: false }
+        saveBytes: { type: [integer, 'null'], minimum: 0 }
       additionalProperties: false
 
     Job:
