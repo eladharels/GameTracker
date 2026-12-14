@@ -227,6 +227,23 @@ check('the status enum matches the five the database allows', () => {
   );
 });
 
+check('no schema carries a key that is really a cut-off description', () => {
+  // YAML flow mappings end a value at a comma: `{ description: Made by X, as named }` is a
+  // description "Made by X" PLUS a property-schema key "as named". Nine descriptions in this
+  // file were truncated that way, each leaving a phantom keyword a generated client sees.
+  const bad = [];
+  const walk = (node, where) => {
+    if (Array.isArray(node)) { node.forEach((v, i) => walk(v, `${where}[${i}]`)); return; }
+    if (!node || typeof node !== 'object') return;
+    for (const [k, v] of Object.entries(node)) {
+      if (/\s/.test(k) && !where.startsWith('/paths')) bad.push(`${where}/${k}`);
+      walk(v, `${where}/${k}`);
+    }
+  };
+  walk(spec.components, '/components');
+  assert.deepStrictEqual(bad, [], 'quote these descriptions');
+});
+
 check('the agent command enums match services/commands.js (AG-2b part 3)', () => {
   // The agent is built from this spec. An error code the spec offers and the service refuses
   // turns a failure report into a 400; one the service accepts and the spec omits is an

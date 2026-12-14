@@ -1,0 +1,218 @@
+using System.Diagnostics;
+using System.Text.Json;
+
+namespace GameTracker.Agent.Ludusavi;
+
+/// <summary>One game in a Ludusavi `--api` answer.</summary>
+public sealed record LudusaviGame(string Title, string Decision, string Change, long Bytes, int Files, bool Failed);
+
+/// <summary>A parsed `--api` answer.</summary>
+public sealed record LudusaviResult(IReadOnlyDictionary<string, LudusaviGame> Games, bool SomeGamesFailed, IReadOnlyList<string> UnknownGames);
+
+/// <summary>Ludusavi could not be run, or did not answer as documented.</summary>
+public sealed class LudusaviException : Exception
+{
+    public LudusaviException(string message) : base(message) { }
+    public LudusaviException() : this("Ludusavi failed.") { }
+    public LudusaviException(string message, Exception inner) : base(message, inner) { }
+}
+
+/// <summary>
+/// Runs the bundled Ludusavi, and nothing else (PLAN: the agent never runs any other program).
+/// SPIKE finding 1: started with stdin CLOSED (with a pipe attached it waits forever), stdout
+/// read in full and parsed as JSON, stderr kept for the log, and a timeout that kills the
+/// whole process tree. Arguments go through ArgumentList, never a command line, so a game
+/// name cannot become a flag or a second command; game names also follow a `--`.
+/// </summary>
+public sealed class LudusaviRunner
+{
+    private readonly string _exe;
+    private readonly string _configDir;
+    private readonly string? _expectedSha256;
+
+    /// <param name="exe">The ludusavi executable.</param>
+    /// <param name="configDir">The agent's own Ludusavi config folder (--config).</param>
+    /// <param name="expectedSha256">The pinned hash; null only for a development build
+    /// pointed at an unpinned binary on purpose (the CLI's --ludusavi-unpinned).</param>
+    public LudusaviRunner(string exe, string configDir, string? expectedSha256)
+    {
+        _exe = exe;
+        _configDir = configDir;
+        _expectedSha256 = expectedSha256;
+    }
+
+    public string ConfigDir => _configDir;
+
+    public static TimeSpan DefaultTimeout { get; } = TimeSpan.FromMinutes(10);
+
+    public async Task<string> VersionAsync(CancellationToken ct = default)
+    {
+        var (stdout, _) = await RunAsync(["--version"], TimeSpan.FromSeconds(30), ct).ConfigureAwait(false);
+        // "ludusavi 0.31.0"
+        var parts = stdout.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        return parts.Length == 2 ? parts[1] : stdout.Trim();
+    }
+
+    /// <summary>Downloads the manifest (the only command allowed to touch the network).</summary>
+    public Task ManifestUpdateAsync(CancellationToken ct = default) =>
+        RunAsync(["--config", _configDir, "manifest", "update"], TimeSpan.FromMinutes(5), ct);
+
+    /// <summary>What a backup of every game would contain: titles, sizes, New/Different/Same.</summary>
+    public async Task<LudusaviResult> PreviewBackupAsync(CancellationToken ct = default)
+    {
+        var (stdout, _) = await RunAsync(
+            ["--config", _configDir, "backup", "--preview", "--api", "--no-manifest-update"], DefaultTimeout, ct).ConfigureAwait(false);
+        return Parse(stdout);
+    }
+
+    /// <summary>Backs up the named games into <paramref name="backupPath"/>.</summary>
+    public async Task<LudusaviResult> BackupAsync(string backupPath, IReadOnlyList<string> titles, CancellationToken ct = default)
+    {
+        if (titles.Count == 0) throw new ArgumentException("Name at least one game.", nameof(titles));
+        var args = new List<string>
+        {
+            "--config", _configDir, "backup", "--force", "--api", "--no-manifest-update", "--path", backupPath, "--",
+        };
+        args.AddRange(titles);
+        var (stdout, _) = await RunAsync(args, DefaultTimeout, ct).ConfigureAwait(false);
+        return Parse(stdout);
+    }
+
+    /// <summary>The manifest title for a Steam app id, or null.</summary>
+    public async Task<string?> FindBySteamIdAsync(string steamAppId, CancellationToken ct = default)
+    {
+        if (steamAppId.Length is 0 or > 10 || !steamAppId.All(char.IsAsciiDigit)) return null;
+        try
+        {
+            var (stdout, _) = await RunAsync(
+                ["--config", _configDir, "find", "--api", "--no-manifest-update", "--steam-id", steamAppId],
+                TimeSpan.FromSeconds(60), ct).ConfigureAwait(false);
+            var result = Parse(stdout);
+            return result.Games.Keys.FirstOrDefault();
+        }
+        catch (LudusaviException)
+        {
+            // `find` exits non-zero when nothing matches.
+            return null;
+        }
+    }
+
+    internal static LudusaviResult Parse(string stdout)
+    {
+        if (string.IsNullOrWhiteSpace(stdout))
+        {
+            // Ludusavi documents an empty stdout on some errors (SPIKE finding 1).
+            throw new LudusaviException("Ludusavi gave no answer.");
+        }
+        try
+        {
+            using var doc = JsonDocument.Parse(stdout);
+            var root = doc.RootElement;
+            var games = new Dictionary<string, LudusaviGame>(StringComparer.Ordinal);
+            if (root.TryGetProperty("games", out var gamesEl) && gamesEl.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var g in gamesEl.EnumerateObject())
+                {
+                    long bytes = 0;
+                    int files = 0;
+                    var failed = false;
+                    if (g.Value.TryGetProperty("files", out var filesEl) && filesEl.ValueKind == JsonValueKind.Object)
+                    {
+                        foreach (var f in filesEl.EnumerateObject())
+                        {
+                            files++;
+                            if (f.Value.TryGetProperty("bytes", out var b) && b.TryGetInt64(out var n)) bytes += n;
+                            if (f.Value.TryGetProperty("failed", out var fl) && fl.ValueKind == JsonValueKind.True) failed = true;
+                        }
+                    }
+                    games[g.Name] = new LudusaviGame(
+                        g.Name, Str(g.Value, "decision") ?? "", Str(g.Value, "change") ?? "", bytes, files, failed);
+                }
+            }
+            var someFailed = false;
+            var unknown = new List<string>();
+            if (root.TryGetProperty("errors", out var errors) && errors.ValueKind == JsonValueKind.Object)
+            {
+                someFailed = errors.TryGetProperty("someGamesFailed", out var sf) && sf.ValueKind == JsonValueKind.True;
+                if (errors.TryGetProperty("unknownGames", out var ug) && ug.ValueKind == JsonValueKind.Array)
+                {
+                    unknown.AddRange(ug.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!));
+                }
+            }
+            return new LudusaviResult(games, someFailed, unknown);
+        }
+        catch (JsonException e)
+        {
+            throw new LudusaviException("Ludusavi's answer was not the JSON it documents.", e);
+        }
+    }
+
+    private static string? Str(JsonElement e, string name) =>
+        e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+
+    private void VerifyBinary()
+    {
+        if (!File.Exists(_exe))
+        {
+            throw new LudusaviException($"Ludusavi is missing: {_exe}");
+        }
+        if (_expectedSha256 is null) return;
+        var actual = LudusaviPin.Sha256OfFile(_exe);
+        if (!string.Equals(actual, _expectedSha256, StringComparison.Ordinal))
+        {
+            throw new LudusaviException("The Ludusavi program next to the agent is not the version this agent was built with. Reinstall the agent.");
+        }
+    }
+
+    private async Task<(string Stdout, string Stderr)> RunAsync(IReadOnlyList<string> args, TimeSpan timeout, CancellationToken ct)
+    {
+        VerifyBinary();
+        var psi = new ProcessStartInfo(_exe)
+        {
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            WorkingDirectory = _configDir,
+        };
+        // Every command passes --config, so Ludusavi never reads the user's own config, and
+        // that config turns off its update check (release.check: false).
+        foreach (var a in args) psi.ArgumentList.Add(a);
+
+        using var process = new Process { StartInfo = psi };
+        try
+        {
+            process.Start();
+        }
+        catch (System.ComponentModel.Win32Exception e)
+        {
+            throw new LudusaviException($"Ludusavi could not be started: {e.Message}", e);
+        }
+        process.StandardInput.Close();
+        var stdoutTask = process.StandardOutput.ReadToEndAsync(ct);
+        var stderrTask = process.StandardError.ReadToEndAsync(ct);
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(timeout);
+        try
+        {
+            await process.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            try { process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
+            if (ct.IsCancellationRequested) throw;
+            throw new LudusaviException($"Ludusavi did not finish within {timeout.TotalMinutes:0} minutes and was stopped.");
+        }
+        var stdout = await stdoutTask.ConfigureAwait(false);
+        var stderr = await stderrTask.ConfigureAwait(false);
+        // Exit codes: 0 ok; 1 a game failed (the JSON says which); anything else is a failure
+        // to run at all. A non-zero exit with JSON is still parsed by the caller.
+        if (process.ExitCode != 0 && string.IsNullOrWhiteSpace(stdout))
+        {
+            var detail = new string(stderr.Where(c => !char.IsControl(c) || c == ' ').Take(300).ToArray()).Trim();
+            throw new LudusaviException($"Ludusavi exited with code {process.ExitCode}{(detail.Length > 0 ? ": " + detail : ".")}");
+        }
+        return (stdout, stderr);
+    }
+}

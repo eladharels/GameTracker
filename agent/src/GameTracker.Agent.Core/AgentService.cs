@@ -1,0 +1,511 @@
+using System.Globalization;
+using System.Text;
+using System.Threading.Channels;
+using GameTracker.Agent.Api;
+using GameTracker.Agent.Backup;
+using GameTracker.Agent.Games;
+using GameTracker.Agent.Ludusavi;
+using GameTracker.Agent.Storage;
+
+namespace GameTracker.Agent;
+
+/// <summary>The connection as the window's top bar shows it (PLAN: the agent window).</summary>
+public enum ConnectionState
+{
+    NotPaired,
+    Connecting,
+    Connected,
+    CannotReachServer,
+    TokenRevoked,
+}
+
+/// <summary>The outcome of backing up one game.</summary>
+public enum BackupOutcome
+{
+    Uploaded,
+    Unchanged,
+    NoSaves,
+}
+
+public sealed record BackupReport(string GameKey, BackupOutcome Outcome, SaveBackup? Backup);
+
+/// <summary>A game the last scan found, as reported to the server.</summary>
+public sealed record DiscoveredGame(InstalledGame Game, string? LudusaviTitle, bool HasSaves, long SaveBytes, string? Change);
+
+/// <summary>
+/// Everything the agent does, with no UI: scan, back up, and the heartbeat loop that
+/// carries the web app's commands. The CLI and the window (AG-3 part 2) are two hosts over
+/// this one class.
+/// </summary>
+public sealed class AgentService : IDisposable
+{
+    public static readonly TimeSpan HeartbeatInterval = TimeSpan.FromSeconds(30);
+    public static readonly TimeSpan ScanInterval = TimeSpan.FromHours(6);
+
+    private readonly AgentFiles _files;
+    private readonly LudusaviRunner _ludusavi;
+    private readonly IRegistryReader? _registry;
+    private readonly string? _epicManifests;
+    private readonly Action<string> _log;
+    private readonly SemaphoreSlim _work = new(1, 1);
+    private string? _ludusaviVersion;
+
+    public ConnectionState Connection { get; private set; } = ConnectionState.NotPaired;
+    public DateTimeOffset? LastHeartbeatAt { get; private set; }
+    public TimeSpan? LastLatency { get; private set; }
+    public string? LastError { get; private set; }
+
+    public event Action? Changed;
+
+    public AgentService(AgentFiles files, LudusaviRunner ludusavi, IRegistryReader? registry, string? epicManifests, Action<string>? log = null)
+    {
+        _files = files;
+        _ludusavi = ludusavi;
+        _registry = registry;
+        _epicManifests = epicManifests;
+        _log = log ?? (_ => { });
+    }
+
+    public void Dispose() => _work.Dispose();
+
+    // ---------------------------------------------------------------- scanning
+
+    /// <summary>Every installed game the launchers and the user's folders know, plus the
+    /// custom games. One key once: the first source to name it wins.</summary>
+    public IReadOnlyList<InstalledGame> FindInstalledGames(AgentSettings settings, List<string> problems)
+    {
+        var found = new List<InstalledGame>();
+        if (_registry is not null)
+        {
+            var steam = Launchers.SteamRoot(_registry);
+            if (steam is not null) found.AddRange(Launchers.SteamGames(Launchers.SteamLibraries(steam, problems), problems));
+            found.AddRange(Launchers.GogGames(_registry));
+            found.AddRange(Launchers.UbisoftGames(_registry));
+        }
+        if (_epicManifests is not null) found.AddRange(Launchers.EpicGames(_epicManifests, problems));
+        found.AddRange(Launchers.FolderGames(settings.GameFolders, problems));
+        foreach (var custom in settings.CustomGames)
+        {
+            var g = InstalledGame.Create(GameSources.Custom, custom.Name, custom.Name, null, custom.SaveFolder);
+            if (g is not null) found.Add(g);
+        }
+        return found.GroupBy(g => g.Key, StringComparer.Ordinal).Select(g => g.First()).ToList();
+    }
+
+    /// <summary>The roots Ludusavi looks for installed games under.</summary>
+    private List<LudusaviRoot> Roots(AgentSettings settings)
+    {
+        var roots = new List<LudusaviRoot>();
+        var steam = _registry is null ? null : Launchers.SteamRoot(_registry);
+        if (steam is not null && Directory.Exists(steam)) roots.Add(new LudusaviRoot(steam, "steam"));
+        roots.AddRange(settings.GameFolders.Where(Directory.Exists).Select(f => new LudusaviRoot(f, "other")));
+        return roots;
+    }
+
+    public void WriteLudusaviConfig(AgentSettings settings) =>
+        LudusaviConfig.Write(_files.LudusaviConfigDir, _files.BackupWorkDir, Roots(settings),
+            settings.CustomGames.Select(c => new LudusaviCustomGame(c.Name, c.SaveFolder)));
+
+    /// <summary>Scans, records the result in state.json, and (when paired) reports it.</summary>
+    public async Task<IReadOnlyList<DiscoveredGame>> ScanAsync(AgentApi? api, CancellationToken ct = default)
+    {
+        await _work.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            return await ScanLockedAsync(api, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _work.Release();
+        }
+    }
+
+    private async Task<IReadOnlyList<DiscoveredGame>> ScanLockedAsync(AgentApi? api, CancellationToken ct)
+    {
+        var settings = _files.LoadSettings();
+        var problems = new List<string>();
+        var installed = FindInstalledGames(settings, problems);
+        WriteLudusaviConfig(settings);
+        await EnsureManifestAsync(ct).ConfigureAwait(false);
+        var preview = await _ludusavi.PreviewBackupAsync(ct).ConfigureAwait(false);
+
+        var byNormalised = new Dictionary<string, LudusaviGame>(StringComparer.Ordinal);
+        foreach (var g in preview.Games.Values) byNormalised.TryAdd(Normalise(g.Title), g);
+
+        var discovered = new List<DiscoveredGame>();
+        foreach (var game in installed)
+        {
+            LudusaviGame? match = null;
+            if (game.Source == GameSources.Custom)
+            {
+                preview.Games.TryGetValue(game.Name, out match);
+            }
+            else
+            {
+                byNormalised.TryGetValue(Normalise(game.Name), out match);
+                if (match is null && game.SteamAppId is not null)
+                {
+                    var title = await _ludusavi.FindBySteamIdAsync(game.SteamAppId, ct).ConfigureAwait(false);
+                    if (title is not null) preview.Games.TryGetValue(title, out match);
+                }
+            }
+            discovered.Add(new DiscoveredGame(game, match?.Title, match is { Files: > 0 }, match?.Bytes ?? 0, match?.Change));
+        }
+
+        var state = _files.LoadState();
+        var keep = new Dictionary<string, GameState>(StringComparer.Ordinal);
+        foreach (var d in discovered)
+        {
+            var s = state.Games.GetValueOrDefault(d.Game.Key) ?? new GameState();
+            s.Name = d.Game.Name;
+            s.Source = d.Game.Source;
+            s.LudusaviTitle = d.LudusaviTitle;
+            s.HasSaves = d.HasSaves;
+            s.SaveBytes = d.SaveBytes;
+            s.Change = d.Change;
+            keep[d.Game.Key] = s;
+        }
+        state.Games = keep;
+        state.LastScanAt = DateTimeOffset.UtcNow;
+        state.LastScanProblems = problems.Take(50).ToList();
+        _files.SaveState(state);
+        _log($"Scan: {discovered.Count} games, {discovered.Count(d => d.HasSaves)} with saves" +
+             (problems.Count > 0 ? $", {problems.Count} problem(s)" : "") + ".");
+
+        if (api is not null)
+        {
+            await api.ReportGamesAsync(discovered.Select(d => new ReportedGame(
+                d.Game.Key, d.Game.Name, d.Game.Source, d.Game.SteamAppId, Truncate(d.LudusaviTitle, 200), d.HasSaves,
+                d.HasSaves ? d.SaveBytes : null)).ToList(), ct).ConfigureAwait(false);
+        }
+        Changed?.Invoke();
+        return discovered;
+    }
+
+    private async Task EnsureManifestAsync(CancellationToken ct)
+    {
+        // Ludusavi's own manifest: fetched when missing, then refreshed by the scan schedule.
+        var manifest = Path.Combine(_files.LudusaviConfigDir, "manifest.yaml");
+        var stale = !File.Exists(manifest) || File.GetLastWriteTimeUtc(manifest) < DateTime.UtcNow.AddDays(-7);
+        if (!stale) return;
+        try
+        {
+            await _ludusavi.ManifestUpdateAsync(ct).ConfigureAwait(false);
+        }
+        catch (LudusaviException e) when (File.Exists(manifest))
+        {
+            _log($"The game list could not be refreshed; using the copy from {File.GetLastWriteTimeUtc(manifest):d}: {e.Message}");
+        }
+    }
+
+    /// <summary>Lowercase letters and digits only: "DOOM Eternal™" and "Doom Eternal" match.</summary>
+    internal static string Normalise(string name)
+    {
+        var sb = new StringBuilder(name.Length);
+        foreach (var c in name.Normalize(NormalizationForm.FormKD))
+        {
+            if (char.IsLetterOrDigit(c)) sb.Append(char.ToLowerInvariant(c));
+        }
+        return sb.ToString();
+    }
+
+    private static string? Truncate(string? s, int max) => s is null || s.Length <= max ? s : s[..max];
+
+    // ---------------------------------------------------------------- backing up
+
+    /// <summary>Backs up one game (by this agent's key) and uploads it when it changed.</summary>
+    public async Task<BackupReport> BackupAsync(AgentApi api, string gameKey, string trigger, CancellationToken ct = default)
+    {
+        await _work.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            return await BackupLockedAsync(api, gameKey, trigger, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _work.Release();
+        }
+    }
+
+    private async Task<BackupReport> BackupLockedAsync(AgentApi api, string gameKey, string trigger, CancellationToken ct)
+    {
+        var state = _files.LoadState();
+        if (!state.Games.TryGetValue(gameKey, out var game) || game.Name is null)
+        {
+            throw new UnknownGameException(gameKey);
+        }
+        if (game.LudusaviTitle is null)
+        {
+            return new BackupReport(gameKey, BackupOutcome.NoSaves, null);
+        }
+        try
+        {
+            WriteLudusaviConfig(_files.LoadSettings());
+            var result = await _ludusavi.BackupAsync(_files.BackupWorkDir, [game.LudusaviTitle], ct).ConfigureAwait(false);
+            if (!result.Games.TryGetValue(game.LudusaviTitle, out var g) || g.Files == 0)
+            {
+                return Record(state, gameKey, game, new BackupReport(gameKey, BackupOutcome.NoSaves, null), null);
+            }
+            if (g.Failed || result.SomeGamesFailed)
+            {
+                throw new LudusaviException("Ludusavi could not read some of this game's save files. Is the game running?");
+            }
+            var folder = BackupPacker.FindGameFolder(_files.BackupWorkDir, game.LudusaviTitle)
+                ?? throw new LudusaviException("Ludusavi's backup folder for this game was not found.");
+            var zip = BackupPacker.NewestZip(folder) ?? throw new LudusaviException("Ludusavi made no backup file.");
+            var zipSha = BackupPacker.Sha256(zip);
+            if (zipSha == game.LastUploadedZipSha256)
+            {
+                return Record(state, gameKey, game, new BackupReport(gameKey, BackupOutcome.Unchanged, null), null);
+            }
+            var packed = BackupPacker.Pack(folder, Path.Combine(_files.PackDir, Guid.NewGuid().ToString("N") + ".gtsave"));
+            try
+            {
+                var saved = await new Uploader(api).UploadAsync(packed, gameKey, game.Name, trigger,
+                    Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), null, ct).ConfigureAwait(false);
+                game.LastUploadedZipSha256 = zipSha;
+                game.LastBackupId = saved.Id;
+                game.LastBackupAt = saved.CreatedAt;
+                _log($"Backed up {game.Name} ({FormatBytes(saved.SizeBytes)}).");
+                return Record(state, gameKey, game, new BackupReport(gameKey, BackupOutcome.Uploaded, saved), null);
+            }
+            finally
+            {
+                File.Delete(packed.Path);
+            }
+        }
+        catch (Exception e) when (e is LudusaviException or ApiException or IOException or InvalidOperationException
+                                       && e is not TokenRejectedException)
+        {
+            Record(state, gameKey, game, null, e.Message);
+            _log($"Backup of {game.Name} failed: {e.Message}");
+            throw;
+        }
+    }
+
+    private BackupReport Record(AgentState state, string key, GameState game, BackupReport? report, string? error)
+    {
+        game.LastError = error;
+        state.Games[key] = game;
+        _files.SaveState(state);
+        Changed?.Invoke();
+        return report!;
+    }
+
+    public static string FormatBytes(long bytes) => bytes switch
+    {
+        < 1024 => $"{bytes} B",
+        < 1024 * 1024 => string.Create(CultureInfo.InvariantCulture, $"{bytes / 1024.0:0.#} KB"),
+        < 1024L * 1024 * 1024 => string.Create(CultureInfo.InvariantCulture, $"{bytes / 1024.0 / 1024:0.#} MB"),
+        _ => string.Create(CultureInfo.InvariantCulture, $"{bytes / 1024.0 / 1024 / 1024:0.##} GB"),
+    };
+
+    // ---------------------------------------------------------------- heartbeat and commands
+
+    /// <summary>The counts the heartbeat carries: ONE source for the numbers the window and
+    /// the web app's Computers page both show (PLAN).</summary>
+    public HeartbeatSummary Summary()
+    {
+        var games = _files.LoadState().Games.Values.ToList();
+        var bySource = games.Where(g => g.Source is not null && GameSources.All.Contains(g.Source))
+            .GroupBy(g => g.Source!).ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal);
+        return new HeartbeatSummary(
+            Discovered: games.Count,
+            WithSaves: games.Count(g => g.HasSaves),
+            Changed: games.Count(g => g.HasSaves && g.LastUploadedZipSha256 is not null && g.Change == "Different"),
+            NeverBackedUp: games.Count(g => g.HasSaves && g.LastUploadedZipSha256 is null),
+            Failed: games.Count(g => g.LastError is not null),
+            BySource: bySource);
+    }
+
+    public async Task<HeartbeatResult> HeartbeatAsync(AgentApi api, CancellationToken ct = default)
+    {
+        _ludusaviVersion ??= await SafeVersionAsync(ct).ConfigureAwait(false);
+        var started = DateTimeOffset.UtcNow;
+        try
+        {
+            var result = await api.HeartbeatAsync(new HeartbeatRequest(
+                AgentHttp.Version, _ludusaviVersion, Truncate(Environment.OSVersion.VersionString, 64), Summary()), ct).ConfigureAwait(false);
+            LastHeartbeatAt = DateTimeOffset.UtcNow;
+            LastLatency = LastHeartbeatAt - started;
+            SetConnection(ConnectionState.Connected, null);
+            return result;
+        }
+        catch (TokenRejectedException e)
+        {
+            SetConnection(ConnectionState.TokenRevoked, e.Message);
+            throw;
+        }
+        catch (Exception e) when (e is HttpRequestException or ApiException or TaskCanceledException && !ct.IsCancellationRequested)
+        {
+            SetConnection(ConnectionState.CannotReachServer, e.Message);
+            throw;
+        }
+    }
+
+    private async Task<string?> SafeVersionAsync(CancellationToken ct)
+    {
+        try
+        {
+            var v = await _ludusavi.VersionAsync(ct).ConfigureAwait(false);
+            return v.Length is > 0 and <= 32 && v.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '+' or '_' or '-') ? v : null;
+        }
+        catch (LudusaviException)
+        {
+            return null;
+        }
+    }
+
+    private void SetConnection(ConnectionState state, string? error)
+    {
+        var changed = Connection != state || LastError != error;
+        Connection = state;
+        LastError = error;
+        if (changed) Changed?.Invoke();
+    }
+
+    /// <summary>Carries out one command from the web app and reports how it ended. A kind
+    /// this agent does not know, or cannot do yet, is reported as failed/other, never
+    /// guessed at (the spec's rule for AgentCommand).</summary>
+    public async Task<CommandResult> ExecuteAsync(AgentApi api, AgentCommand command, CancellationToken ct = default)
+    {
+        CommandResult result;
+        try
+        {
+            switch (command.Kind)
+            {
+                case "rescan":
+                    await ScanAsync(api, ct).ConfigureAwait(false);
+                    result = new CommandResult("succeeded", null);
+                    break;
+                case "backup" when command.GameKey is not null:
+                    await BackupAsync(api, command.GameKey, SaveTriggers.Manual, ct).ConfigureAwait(false);
+                    result = new CommandResult("succeeded", null);
+                    break;
+                default:
+                    // `restore` arrives in AG-5, with its own checks (PLAN R5).
+                    _log($"The web app asked for '{command.Kind}', which this agent version does not do.");
+                    result = new CommandResult("failed", CommandErrors.Other);
+                    break;
+            }
+        }
+        catch (UnknownGameException)
+        {
+            result = new CommandResult("failed", CommandErrors.UnknownGame);
+        }
+        catch (LudusaviException e) when (e.Message.StartsWith("Ludusavi is missing", StringComparison.Ordinal)
+                                          || e.Message.Contains("not the version", StringComparison.Ordinal))
+        {
+            result = new CommandResult("failed", CommandErrors.LudusaviMissing);
+        }
+        catch (Exception e) when (e is LudusaviException or ApiException or IOException or InvalidOperationException
+                                       && e is not TokenRejectedException)
+        {
+            result = new CommandResult("failed", command.Kind == "backup" ? CommandErrors.BackupFailed : CommandErrors.Other);
+        }
+        await ReportAsync(api, command.Id, result, ct).ConfigureAwait(false);
+        return result;
+    }
+
+    private static async Task ReportAsync(AgentApi api, long commandId, CommandResult result, CancellationToken ct)
+    {
+        // The server answers a repeated identical report with the stored row, so a retry
+        // after a lost answer is safe.
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                await api.ReportCommandResultAsync(commandId, result, ct).ConfigureAwait(false);
+                return;
+            }
+            catch (Exception e) when (attempt < 3 && Uploader.IsTransient(e))
+            {
+                await Task.Delay(TimeSpan.FromSeconds(5 * attempt), ct).ConfigureAwait(false);
+            }
+        }
+    }
+
+    /// <summary>
+    /// The agent's life while paired: a heartbeat every 30 s, a scan every 6 h, and the web
+    /// app's commands on a worker so a long backup never stops the heartbeat (the web app
+    /// shows a computer offline after 90 s without one). Returns when the token is revoked
+    /// (<see cref="ConnectionState.TokenRevoked"/>) or <paramref name="ct"/> is cancelled.
+    /// </summary>
+    public async Task RunAsync(AgentApi api, CancellationToken ct)
+    {
+        var commands = Channel.CreateUnbounded<AgentCommand>(new UnboundedChannelOptions { SingleReader = true });
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var worker = Task.Run(() => WorkAsync(api, commands.Reader, stop.Token), CancellationToken.None);
+        try
+        {
+            var nextScan = DateTimeOffset.MinValue;
+            while (!stop.IsCancellationRequested)
+            {
+                try
+                {
+                    var beat = await HeartbeatAsync(api, stop.Token).ConfigureAwait(false);
+                    foreach (var c in beat.Commands) await commands.Writer.WriteAsync(c, stop.Token).ConfigureAwait(false);
+                    if (DateTimeOffset.UtcNow >= nextScan)
+                    {
+                        nextScan = DateTimeOffset.UtcNow + ScanInterval;
+                        await commands.Writer.WriteAsync(new AgentCommand(0, "scheduled-scan", null, null), stop.Token).ConfigureAwait(false);
+                    }
+                }
+                catch (TokenRejectedException)
+                {
+                    _log("The server no longer accepts this computer's token: it was unpaired or revoked.");
+                    return;
+                }
+                catch (Exception e) when (e is HttpRequestException or ApiException or TaskCanceledException && !stop.IsCancellationRequested)
+                {
+                    _log($"Could not reach the server: {e.Message}");
+                }
+                await Task.Delay(HeartbeatInterval, stop.Token).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            commands.Writer.TryComplete();
+            await stop.CancelAsync().ConfigureAwait(false);
+            try { await worker.ConfigureAwait(false); } catch (OperationCanceledException) { }
+        }
+    }
+
+    private async Task WorkAsync(AgentApi api, ChannelReader<AgentCommand> reader, CancellationToken ct)
+    {
+        await foreach (var command in reader.ReadAllAsync(ct).ConfigureAwait(false))
+        {
+            try
+            {
+                if (command.Kind == "scheduled-scan")
+                {
+                    await ScanAsync(api, ct).ConfigureAwait(false);
+                }
+                else
+                {
+                    _log($"The web app asked for: {command.Kind}{(command.GameKey is null ? "" : " " + command.GameKey)}.");
+                    await ExecuteAsync(api, command, ct).ConfigureAwait(false);
+                }
+            }
+            catch (TokenRejectedException)
+            {
+                SetConnection(ConnectionState.TokenRevoked, "This computer is no longer paired.");
+                return;
+            }
+            catch (Exception e) when (e is LudusaviException or ApiException or HttpRequestException or IOException or InvalidOperationException)
+            {
+                _log($"{command.Kind} failed: {e.Message}");
+            }
+        }
+    }
+}
+
+public sealed class UnknownGameException : Exception
+{
+    public UnknownGameException(string key) : base($"No game with the key '{key}' was found by the last scan. Scan again.") { }
+    public UnknownGameException() : this("?") { }
+    public UnknownGameException(string message, Exception inner) : base(message, inner) { }
+}
