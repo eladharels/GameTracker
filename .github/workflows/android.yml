@@ -78,7 +78,9 @@ env:
   # phase 1 would run it with a network. Dependabot never edits this file.
   GRADLE_DISTRIBUTION_SHA256: 9c0f7faeeb306cb14e4279a3e084ca6b596894089a0638e68a07c945a32c9e14
   ANDROID_PLATFORM: 'platforms;android-36'
-  ANDROID_BUILD_TOOLS: 'build-tools;35.0.0'
+  # AGP's DEFAULT build-tools version: AGP 9.4 asks for 36.0.0 and sdkDownload=false cannot fetch
+  # it. The regeneration workflow passed on a hosted runner that ships it preinstalled; this did not.
+  ANDROID_BUILD_TOOLS: 'build-tools;36.0.0'
   # One set of cache volumes per partition. Never shared between PRs and main.
   VOLUME_PARTITION: ${{ github.event_name == 'push' && 'main' || 'pr' }}
   # The uid Gradle runs as. NOT the runner's: the self-hosted runner runs as root, and
