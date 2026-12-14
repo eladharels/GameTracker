@@ -151,7 +151,9 @@ public class ReviewFixTests
         t.Write("g/mapping.yaml", "name: x\n");
         t.Write("g/backup-1.zip", "zip");
         Directory.CreateDirectory(t.Combine("out", "o.gtsave"));   // the final rename cannot replace a folder
-        Assert.ThrowsAny<IOException>(() => BackupPacker.Pack(t.Combine("g"), t.Combine("out", "o.gtsave")));
+        // Linux says IOException, Windows UnauthorizedAccessException: either is the failure.
+        var e = Record.Exception(() => BackupPacker.Pack(t.Combine("g"), t.Combine("out", "o.gtsave")));
+        Assert.True(e is IOException or UnauthorizedAccessException, e?.GetType().Name);
         Assert.False(File.Exists(t.Combine("out", "o.gtsave.tmp")));
     }
 
