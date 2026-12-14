@@ -9,10 +9,21 @@ public sealed record LudusaviGame(string Title, string Decision, string Change, 
 /// <summary>A parsed `--api` answer.</summary>
 public sealed record LudusaviResult(IReadOnlyDictionary<string, LudusaviGame> Games, bool SomeGamesFailed, IReadOnlyList<string> UnknownGames);
 
+/// <summary>Why Ludusavi failed, so callers never decide by the message text.</summary>
+public enum LudusaviFailure
+{
+    Failed,
+    /// <summary>The program is not there, or is not the pinned build.</summary>
+    Missing,
+}
+
 /// <summary>Ludusavi could not be run, or did not answer as documented.</summary>
 public sealed class LudusaviException : Exception
 {
-    public LudusaviException(string message) : base(message) { }
+    public LudusaviFailure Reason { get; }
+
+    public LudusaviException(string message, LudusaviFailure reason) : base(message) => Reason = reason;
+    public LudusaviException(string message) : this(message, LudusaviFailure.Failed) { }
     public LudusaviException() : this("Ludusavi failed.") { }
     public LudusaviException(string message, Exception inner) : base(message, inner) { }
 }
@@ -157,23 +168,38 @@ public sealed class LudusaviRunner
     private static string? Str(JsonElement e, string name) =>
         e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
 
-    private void VerifyBinary()
+    /// <summary>Opens the exe so it cannot be replaced or deleted while it is open (Windows
+    /// honours the sharing mode), hashes it from that handle, and returns the handle: the
+    /// caller keeps it open until the process has started, so the file that was checked is
+    /// the file that runs.</summary>
+    private FileStream? OpenVerified()
     {
         if (!File.Exists(_exe))
         {
-            throw new LudusaviException($"Ludusavi is missing: {_exe}");
+            throw new LudusaviException($"Ludusavi is missing: {_exe}", LudusaviFailure.Missing);
         }
-        if (_expectedSha256 is null) return;
-        var actual = LudusaviPin.Sha256OfFile(_exe);
-        if (!string.Equals(actual, _expectedSha256, StringComparison.Ordinal))
+        if (_expectedSha256 is null) return null;
+        var handle = new FileStream(_exe, FileMode.Open, FileAccess.Read, FileShare.Read);
+        try
         {
-            throw new LudusaviException("The Ludusavi program next to the agent is not the version this agent was built with. Reinstall the agent.");
+            if (!string.Equals(LudusaviPin.Sha256Of(handle), _expectedSha256, StringComparison.Ordinal))
+            {
+                throw new LudusaviException(
+                    "The Ludusavi program next to the agent is not the version this agent was built with. Reinstall the agent.",
+                    LudusaviFailure.Missing);
+            }
+            return handle;
+        }
+        catch
+        {
+            handle.Dispose();
+            throw;
         }
     }
 
     private async Task<(string Stdout, string Stderr)> RunAsync(IReadOnlyList<string> args, TimeSpan timeout, CancellationToken ct)
     {
-        VerifyBinary();
+        using var verified = OpenVerified();
         var psi = new ProcessStartInfo(_exe)
         {
             RedirectStandardInput = true,
@@ -196,6 +222,7 @@ public sealed class LudusaviRunner
         {
             throw new LudusaviException($"Ludusavi could not be started: {e.Message}", e);
         }
+        verified?.Dispose();
         process.StandardInput.Close();
         var stdoutTask = process.StandardOutput.ReadToEndAsync(ct);
         var stderrTask = process.StandardError.ReadToEndAsync(ct);

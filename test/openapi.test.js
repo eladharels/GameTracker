@@ -236,11 +236,13 @@ check('no schema carries a key that is really a cut-off description', () => {
     if (Array.isArray(node)) { node.forEach((v, i) => walk(v, `${where}[${i}]`)); return; }
     if (!node || typeof node !== 'object') return;
     for (const [k, v] of Object.entries(node)) {
-      if (/\s/.test(k) && !where.startsWith('/paths')) bad.push(`${where}/${k}`);
+      if (/\s/.test(k)) bad.push(`${where}/${k}`);
       walk(v, `${where}/${k}`);
     }
   };
-  walk(spec.components, '/components');
+  // The WHOLE document: operations carry descriptions too. No legitimate key in it has
+  // whitespace (paths, status codes, header and media-type names never do).
+  walk(spec, '');
   assert.deepStrictEqual(bad, [], 'quote these descriptions');
 });
 

@@ -81,13 +81,20 @@ public static class BackupPacker
 
         Directory.CreateDirectory(System.IO.Path.GetDirectoryName(outputPath)!);
         var temp = outputPath + ".tmp";
-        using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
-        using (var archive = new ZipArchive(stream, ZipArchiveMode.Create))
+        try
         {
-            Add(archive, mapping, "mapping.yaml");
-            Add(archive, zip, System.IO.Path.GetFileName(zip));
+            using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
+            using (var archive = new ZipArchive(stream, ZipArchiveMode.Create))
+            {
+                Add(archive, mapping, "mapping.yaml");
+                Add(archive, zip, System.IO.Path.GetFileName(zip));
+            }
+            File.Move(temp, outputPath, overwrite: true);
         }
-        File.Move(temp, outputPath, overwrite: true);
+        finally
+        {
+            File.Delete(temp);
+        }
         var size = new FileInfo(outputPath).Length;
         if (size > MaxUploadBytes)
         {

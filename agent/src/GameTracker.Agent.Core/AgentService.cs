@@ -42,6 +42,14 @@ public sealed class AgentService : IDisposable
     public static readonly TimeSpan HeartbeatInterval = TimeSpan.FromSeconds(30);
     public static readonly TimeSpan ScanInterval = TimeSpan.FromHours(6);
 
+    /// <summary>One heartbeat may take this long. With the 30 s interval it keeps a slow
+    /// server from pushing the computer past the web app's 90 s online window.</summary>
+    public static readonly TimeSpan HeartbeatTimeout = TimeSpan.FromSeconds(20);
+
+    // The server delivers at most one open command per computer; the margin is for the
+    // scheduled scans queued beside it. A full queue drops, and the server times it out.
+    private const int QueueCapacity = 16;
+
     private readonly AgentFiles _files;
     private readonly LudusaviRunner _ludusavi;
     private readonly IRegistryReader? _registry;
@@ -49,6 +57,13 @@ public sealed class AgentService : IDisposable
     private readonly Action<string> _log;
     private readonly SemaphoreSlim _work = new(1, 1);
     private string? _ludusaviVersion;
+
+    // The counts the heartbeat and the window show, recomputed whenever state.json is
+    // written, so neither ever reads the file while a scan or backup is replacing it.
+    private volatile HeartbeatSummary? _summary;
+
+    /// <summary>How often <see cref="RunAsync"/> sends a heartbeat (tests shorten it).</summary>
+    public TimeSpan HeartbeatEvery { get; init; } = HeartbeatInterval;
 
     public ConnectionState Connection { get; private set; } = ConnectionState.NotPaired;
     public DateTimeOffset? LastHeartbeatAt { get; private set; }
@@ -129,6 +144,15 @@ public sealed class AgentService : IDisposable
         await EnsureManifestAsync(ct).ConfigureAwait(false);
         var preview = await _ludusavi.PreviewBackupAsync(ct).ConfigureAwait(false);
 
+        var state = _files.LoadState();
+        var manifestStamp = ManifestStamp();
+        if (state.SteamTitlesManifest != manifestStamp)
+        {
+            state.SteamTitles = new Dictionary<string, string?>(StringComparer.Ordinal);
+            state.SteamTitlesManifest = manifestStamp;
+        }
+        var steamTitles = state.SteamTitles;
+
         var byNormalised = new Dictionary<string, LudusaviGame>(StringComparer.Ordinal);
         foreach (var g in preview.Games.Values) byNormalised.TryAdd(Normalise(g.Title), g);
 
@@ -143,16 +167,21 @@ public sealed class AgentService : IDisposable
             else
             {
                 byNormalised.TryGetValue(Normalise(game.Name), out match);
-                if (match is null && game.SteamAppId is not null)
+                if (match is null && game.SteamAppId is not null && preview.Games.Count > 0)
                 {
-                    var title = await _ludusavi.FindBySteamIdAsync(game.SteamAppId, ct).ConfigureAwait(false);
+                    // One Ludusavi run per lookup, so the answer is kept until the manifest
+                    // changes: a large library is not re-asked every six hours.
+                    if (!steamTitles.TryGetValue(game.SteamAppId, out var title))
+                    {
+                        title = await _ludusavi.FindBySteamIdAsync(game.SteamAppId, ct).ConfigureAwait(false);
+                        steamTitles[game.SteamAppId] = title;
+                    }
                     if (title is not null) preview.Games.TryGetValue(title, out match);
                 }
             }
             discovered.Add(new DiscoveredGame(game, match?.Title, match is { Files: > 0 }, match?.Bytes ?? 0, match?.Change));
         }
 
-        var state = _files.LoadState();
         var keep = new Dictionary<string, GameState>(StringComparer.Ordinal);
         foreach (var d in discovered)
         {
@@ -168,7 +197,7 @@ public sealed class AgentService : IDisposable
         state.Games = keep;
         state.LastScanAt = DateTimeOffset.UtcNow;
         state.LastScanProblems = problems.Take(50).ToList();
-        _files.SaveState(state);
+        SaveState(state);
         _log($"Scan: {discovered.Count} games, {discovered.Count(d => d.HasSaves)} with saves" +
              (problems.Count > 0 ? $", {problems.Count} problem(s)" : "") + ".");
 
@@ -180,6 +209,14 @@ public sealed class AgentService : IDisposable
         }
         Changed?.Invoke();
         return discovered;
+    }
+
+    private string? ManifestStamp()
+    {
+        var manifest = Path.Combine(_files.LudusaviConfigDir, "manifest.yaml");
+        return File.Exists(manifest)
+            ? File.GetLastWriteTimeUtc(manifest).Ticks.ToString(CultureInfo.InvariantCulture) + ":" + new FileInfo(manifest).Length.ToString(CultureInfo.InvariantCulture)
+            : null;
     }
 
     private async Task EnsureManifestAsync(CancellationToken ct)
@@ -246,6 +283,10 @@ public sealed class AgentService : IDisposable
             {
                 return Record(state, gameKey, game, new BackupReport(gameKey, BackupOutcome.NoSaves, null), null);
             }
+            if (g.Bytes > BackupPacker.MaxUploadBytes)
+            {
+                throw new InvalidOperationException("This game's saves are larger than the 1 GB a backup may be.");
+            }
             if (g.Failed || result.SomeGamesFailed)
             {
                 throw new LudusaviException("Ludusavi could not read some of this game's save files. Is the game running?");
@@ -278,10 +319,9 @@ public sealed class AgentService : IDisposable
                 File.Delete(packed.Path);
             }
         }
-        catch (Exception e) when (e is LudusaviException or ApiException or IOException or InvalidOperationException
-                                       && e is not TokenRejectedException)
+        catch (Exception e) when (e is not TokenRejectedException and not OperationCanceledException and not OutOfMemoryException)
         {
-            Record(state, gameKey, game, null, e.Message);
+            Record(state, gameKey, game, null, ApiException.Sanitize(e.Message));
             _log($"Backup of {game.Name} failed: {e.Message}");
             throw;
         }
@@ -291,9 +331,15 @@ public sealed class AgentService : IDisposable
     {
         game.LastError = error;
         state.Games[key] = game;
-        _files.SaveState(state);
-        Changed?.Invoke();
+        SaveState(state);
         return report!;
+    }
+
+    private void SaveState(AgentState state)
+    {
+        _files.SaveState(state);
+        _summary = ComputeSummary(state);
+        Changed?.Invoke();
     }
 
     public static string FormatBytes(long bytes) => bytes switch
@@ -310,7 +356,23 @@ public sealed class AgentService : IDisposable
     /// the web app's Computers page both show (PLAN).</summary>
     public HeartbeatSummary Summary()
     {
-        var games = _files.LoadState().Games.Values.ToList();
+        var summary = _summary;
+        if (summary is not null) return summary;
+        try
+        {
+            summary = ComputeSummary(_files.LoadState());
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return ComputeSummary(new AgentState());
+        }
+        _summary = summary;
+        return summary;
+    }
+
+    private static HeartbeatSummary ComputeSummary(AgentState state)
+    {
+        var games = state.Games.Values.ToList();
         var bySource = games.Where(g => g.Source is not null && GameSources.All.Contains(g.Source))
             .GroupBy(g => g.Source!).ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal);
         return new HeartbeatSummary(
@@ -326,23 +388,26 @@ public sealed class AgentService : IDisposable
     {
         _ludusaviVersion ??= await SafeVersionAsync(ct).ConfigureAwait(false);
         var started = DateTimeOffset.UtcNow;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(HeartbeatTimeout);
         try
         {
             var result = await api.HeartbeatAsync(new HeartbeatRequest(
-                AgentHttp.Version, _ludusaviVersion, Truncate(Environment.OSVersion.VersionString, 64), Summary()), ct).ConfigureAwait(false);
+                AgentHttp.Version, _ludusaviVersion, Truncate(Environment.OSVersion.VersionString, 64), Summary()), timeout.Token).ConfigureAwait(false);
             LastHeartbeatAt = DateTimeOffset.UtcNow;
             LastLatency = LastHeartbeatAt - started;
             SetConnection(ConnectionState.Connected, null);
-            return result;
+            return result with { Commands = result.Commands ?? [] };
         }
         catch (TokenRejectedException e)
         {
             SetConnection(ConnectionState.TokenRevoked, e.Message);
             throw;
         }
-        catch (Exception e) when (e is HttpRequestException or ApiException or TaskCanceledException && !ct.IsCancellationRequested)
+        catch (Exception e) when (e is HttpRequestException or ApiException or OperationCanceledException && !ct.IsCancellationRequested)
         {
-            SetConnection(ConnectionState.CannotReachServer, e.Message);
+            SetConnection(ConnectionState.CannotReachServer,
+                e is OperationCanceledException ? "The server did not answer in time." : e.Message);
             throw;
         }
     }
@@ -360,11 +425,18 @@ public sealed class AgentService : IDisposable
         }
     }
 
+    private readonly Lock _connectionLock = new();
+
+    // Called from the heartbeat loop and the command worker: one update at a time.
     private void SetConnection(ConnectionState state, string? error)
     {
-        var changed = Connection != state || LastError != error;
-        Connection = state;
-        LastError = error;
+        bool changed;
+        lock (_connectionLock)
+        {
+            changed = Connection != state || LastError != error;
+            Connection = state;
+            LastError = error;
+        }
         if (changed) Changed?.Invoke();
     }
 
@@ -383,12 +455,16 @@ public sealed class AgentService : IDisposable
                     result = new CommandResult("succeeded", null);
                     break;
                 case "backup" when command.GameKey is not null:
-                    await BackupAsync(api, command.GameKey, SaveTriggers.Manual, ct).ConfigureAwait(false);
-                    result = new CommandResult("succeeded", null);
+                    var report = await BackupAsync(api, command.GameKey, SaveTriggers.Manual, ct).ConfigureAwait(false);
+                    // "Succeeded" would tell the web app a backup exists. With no saves found
+                    // there is none, so it is a failure the user can see.
+                    result = report.Outcome == BackupOutcome.NoSaves
+                        ? new CommandResult("failed", CommandErrors.BackupFailed)
+                        : new CommandResult("succeeded", null);
                     break;
                 default:
                     // `restore` arrives in AG-5, with its own checks (PLAN R5).
-                    _log($"The web app asked for '{command.Kind}', which this agent version does not do.");
+                    _log($"The web app asked for '{ApiException.Sanitize(command.Kind)}', which this agent version does not do.");
                     result = new CommandResult("failed", CommandErrors.Other);
                     break;
             }
@@ -397,14 +473,29 @@ public sealed class AgentService : IDisposable
         {
             result = new CommandResult("failed", CommandErrors.UnknownGame);
         }
-        catch (LudusaviException e) when (e.Message.StartsWith("Ludusavi is missing", StringComparison.Ordinal)
-                                          || e.Message.Contains("not the version", StringComparison.Ordinal))
+        catch (LudusaviException e) when (e.Reason == LudusaviFailure.Missing)
         {
             result = new CommandResult("failed", CommandErrors.LudusaviMissing);
         }
-        catch (Exception e) when (e is LudusaviException or ApiException or IOException or InvalidOperationException
-                                       && e is not TokenRejectedException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
+            // Shutting down mid-command: say so now rather than leave the web app waiting
+            // 30 minutes for a timeout. Best effort, on a short clock of its own.
+            using var shortClock = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            try
+            {
+                await api.ReportCommandResultAsync(command.Id, new CommandResult("failed", CommandErrors.Other), shortClock.Token).ConfigureAwait(false);
+            }
+            catch (Exception e) when (e is not OutOfMemoryException)
+            {
+                // Nothing more to do: the server will time it out.
+            }
+            throw;
+        }
+        catch (Exception e) when (e is not TokenRejectedException and not OperationCanceledException and not OutOfMemoryException)
+        {
+            // EVERY other failure is reported: a claimed command must never go unanswered.
+            _log($"{ApiException.Sanitize(command.Kind)} failed: {ApiException.Sanitize(e.Message)}");
             result = new CommandResult("failed", command.Kind == "backup" ? CommandErrors.BackupFailed : CommandErrors.Other);
         }
         await ReportAsync(api, command.Id, result, ct).ConfigureAwait(false);
@@ -437,22 +528,38 @@ public sealed class AgentService : IDisposable
     /// </summary>
     public async Task RunAsync(AgentApi api, CancellationToken ct)
     {
-        var commands = Channel.CreateUnbounded<AgentCommand>(new UnboundedChannelOptions { SingleReader = true });
+        var queue = Channel.CreateBounded<WorkItem>(new BoundedChannelOptions(QueueCapacity)
+        {
+            SingleReader = true,
+            FullMode = BoundedChannelFullMode.DropWrite,
+        });
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var worker = Task.Run(() => WorkAsync(api, commands.Reader, stop.Token), CancellationToken.None);
+        Task StartWorker() => Task.Run(() => WorkAsync(api, queue.Reader, stop.Token), CancellationToken.None);
+        var worker = StartWorker();
         try
         {
             var nextScan = DateTimeOffset.MinValue;
             while (!stop.IsCancellationRequested)
             {
+                if (Connection == ConnectionState.TokenRevoked) return;
+                if (worker.IsCompleted)
+                {
+                    // WorkAsync catches everything it can survive, so this is a defect: say so
+                    // and start a new worker rather than keep claiming commands nobody runs.
+                    _log($"The command worker stopped unexpectedly ({worker.Exception?.GetBaseException().Message}); restarting it.");
+                    worker = StartWorker();
+                }
                 try
                 {
                     var beat = await HeartbeatAsync(api, stop.Token).ConfigureAwait(false);
-                    foreach (var c in beat.Commands) await commands.Writer.WriteAsync(c, stop.Token).ConfigureAwait(false);
+                    foreach (var c in beat.Commands)
+                    {
+                        if (!queue.Writer.TryWrite(new WorkItem(c))) _log("Too many requests are waiting; one was dropped.");
+                    }
                     if (DateTimeOffset.UtcNow >= nextScan)
                     {
                         nextScan = DateTimeOffset.UtcNow + ScanInterval;
-                        await commands.Writer.WriteAsync(new AgentCommand(0, "scheduled-scan", null, null), stop.Token).ConfigureAwait(false);
+                        queue.Writer.TryWrite(new WorkItem(null));
                     }
                 }
                 catch (TokenRejectedException)
@@ -460,11 +567,12 @@ public sealed class AgentService : IDisposable
                     _log("The server no longer accepts this computer's token: it was unpaired or revoked.");
                     return;
                 }
-                catch (Exception e) when (e is HttpRequestException or ApiException or TaskCanceledException && !stop.IsCancellationRequested)
+                catch (Exception e) when (!stop.IsCancellationRequested && e is not OutOfMemoryException)
                 {
-                    _log($"Could not reach the server: {e.Message}");
+                    // HeartbeatAsync has already set the connection state the window shows.
+                    _log($"Could not reach the server: {ApiException.Sanitize(e.Message)}");
                 }
-                await Task.Delay(HeartbeatInterval, stop.Token).ConfigureAwait(false);
+                await Task.Delay(HeartbeatEvery, stop.Token).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -472,26 +580,38 @@ public sealed class AgentService : IDisposable
         }
         finally
         {
-            commands.Writer.TryComplete();
+            queue.Writer.TryComplete();
             await stop.CancelAsync().ConfigureAwait(false);
-            try { await worker.ConfigureAwait(false); } catch (OperationCanceledException) { }
+            try
+            {
+                await worker.ConfigureAwait(false);
+            }
+            catch (Exception e) when (e is not OutOfMemoryException)
+            {
+                // Logged where it happened; shutting down regardless.
+            }
         }
     }
 
-    private async Task WorkAsync(AgentApi api, ChannelReader<AgentCommand> reader, CancellationToken ct)
+    /// <summary>One unit of queued work: a command from the web app, or (null) the agent's
+    /// own scheduled scan. Kept apart so no server-sent kind can pose as the internal one.</summary>
+    private sealed record WorkItem(AgentCommand? Command);
+
+    private async Task WorkAsync(AgentApi api, ChannelReader<WorkItem> reader, CancellationToken ct)
     {
-        await foreach (var command in reader.ReadAllAsync(ct).ConfigureAwait(false))
+        await foreach (var item in reader.ReadAllAsync(ct).ConfigureAwait(false))
         {
             try
             {
-                if (command.Kind == "scheduled-scan")
+                if (item.Command is null)
                 {
                     await ScanAsync(api, ct).ConfigureAwait(false);
                 }
                 else
                 {
-                    _log($"The web app asked for: {command.Kind}{(command.GameKey is null ? "" : " " + command.GameKey)}.");
-                    await ExecuteAsync(api, command, ct).ConfigureAwait(false);
+                    var c = item.Command;
+                    _log($"The web app asked for: {ApiException.Sanitize(c.Kind)}{(c.GameKey is null ? "" : " " + ApiException.Sanitize(c.GameKey))}.");
+                    await ExecuteAsync(api, c, ct).ConfigureAwait(false);
                 }
             }
             catch (TokenRejectedException)
@@ -499,9 +619,14 @@ public sealed class AgentService : IDisposable
                 SetConnection(ConnectionState.TokenRevoked, "This computer is no longer paired.");
                 return;
             }
-            catch (Exception e) when (e is LudusaviException or ApiException or HttpRequestException or IOException or InvalidOperationException)
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
-                _log($"{command.Kind} failed: {e.Message}");
+                return;
+            }
+            catch (Exception e) when (e is not OutOfMemoryException)
+            {
+                // Never let one failure end the worker: the next command must still run.
+                _log($"{(item.Command is null ? "The scheduled scan" : ApiException.Sanitize(item.Command.Kind))} failed: {ApiException.Sanitize(e.Message)}");
             }
         }
     }

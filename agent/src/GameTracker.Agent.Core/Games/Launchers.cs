@@ -65,6 +65,13 @@ public static class Launchers
                 if (key.Length == 0 || !key.All(char.IsAsciiDigit)) continue;
                 // New format: { "path" "D:\\SteamLibrary" ... }; old format: "1" "D:\\SteamLibrary".
                 var path = entry.Value ?? entry.Str("path");
+                // A network or device path would make every scan reach out over SMB with the
+                // user's Windows credentials: Steam's folder is often writable by all users.
+                if (path is not null && (path.StartsWith(@"\\", StringComparison.Ordinal) || path.StartsWith("//", StringComparison.Ordinal)))
+                {
+                    problems?.Add($"A Steam library on a network path was skipped: {path}");
+                    continue;
+                }
                 if (!string.IsNullOrWhiteSpace(path) && !libraries.Contains(path, StringComparer.OrdinalIgnoreCase))
                 {
                     libraries.Add(path);

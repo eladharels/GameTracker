@@ -56,7 +56,9 @@ internal static class Cli
             return 3;
         }
         catch (Exception e) when (e is ApiException or LudusaviException or ArgumentException or IOException
-                                       or InvalidDataException or UnknownGameException or HttpRequestException or InvalidOperationException)
+                                       or InvalidDataException or UnknownGameException or HttpRequestException or InvalidOperationException
+                                       or UnauthorizedAccessException or System.Text.Json.JsonException
+                                       or System.Security.Cryptography.CryptographicException)
         {
             Console.Error.WriteLine(e.Message);
             return 1;
@@ -81,36 +83,27 @@ internal static class Cli
                 var server = ServerAddress.Parse(o.Get("server") ?? settings.Server);
                 var user = o.Get("user") ?? throw new ArgumentException("--user is required.");
                 var name = o.Get("name") ?? Environment.MachineName;
-                var password = Environment.GetEnvironmentVariable("GT_AGENT_PASSWORD") ?? ReadPassword();
-                var paired = await Pairing.PairAsync(http, server, user, password, name, ct).ConfigureAwait(false);
-                tokens.Save(paired.Token);
-                settings.Server = server.ToString();
-                settings.ComputerName = paired.AgentName;
-                settings.AgentId = paired.AgentId;
-                settings.Username = user.Trim().ToLowerInvariant();
-                files.SaveSettings(settings);
+                // For CI and automation. Cleared at once, so no child process (Ludusavi) and no
+                // later step of this process inherits it.
+                var password = Environment.GetEnvironmentVariable("GT_AGENT_PASSWORD");
+                Environment.SetEnvironmentVariable("GT_AGENT_PASSWORD", null);
+                password ??= ReadPassword();
+                var paired = await AgentSetup.PairAsync(files, tokens, http, server, user, password, name, ct).ConfigureAwait(false);
                 Console.WriteLine($"Paired as \"{paired.AgentName}\" with {server}.");
                 return 0;
             }
             case "add-folder":
             {
-                var folder = Path.GetFullPath(o.Positional(0) ?? throw new ArgumentException("Name a folder."));
-                if (!Directory.Exists(folder)) throw new ArgumentException($"{folder} does not exist.");
-                if (!settings.GameFolders.Contains(folder, StringComparer.OrdinalIgnoreCase)) settings.GameFolders.Add(folder);
-                files.SaveSettings(settings);
+                var folder = AgentSetup.AddGameFolder(files, o.Positional(0) ?? throw new ArgumentException("Name a folder."));
                 Console.WriteLine($"Added {folder}. Run `scan` to find its games.");
                 return 0;
             }
             case "add-custom":
             {
-                var name = o.Positional(0) ?? throw new ArgumentException("Name the game.");
-                var folder = Path.GetFullPath(o.Positional(1) ?? throw new ArgumentException("Name its save folder."));
-                if (InstalledGame.Create(GameSources.Custom, name, name) is null) throw new ArgumentException("That name cannot be used.");
-                if (!Directory.Exists(folder)) throw new ArgumentException($"{folder} does not exist.");
-                settings.CustomGames.RemoveAll(c => string.Equals(c.Name, name.Trim(), StringComparison.Ordinal));
-                settings.CustomGames.Add(new CustomGame(name.Trim(), folder));
-                files.SaveSettings(settings);
-                Console.WriteLine($"Added custom game \"{name.Trim()}\" (key custom:{name.Trim()}).");
+                var game = AgentSetup.AddCustomGame(files,
+                    o.Positional(0) ?? throw new ArgumentException("Name the game."),
+                    o.Positional(1) ?? throw new ArgumentException("Name its save folder."));
+                Console.WriteLine($"Added custom game \"{game.Name}\" (key custom:{game.Name}).");
                 return 0;
             }
             case "forget":

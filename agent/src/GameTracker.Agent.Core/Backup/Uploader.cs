@@ -14,6 +14,8 @@ public sealed class Uploader
     private readonly int _attempts;
     private readonly Func<TimeSpan, CancellationToken, Task> _delay;
 
+    public const int MaxChunkSize = 8 * 1024 * 1024;
+
     public Uploader(AgentApi api, int attempts = 3, Func<TimeSpan, CancellationToken, Task>? delay = null)
     {
         _api = api;
@@ -26,8 +28,11 @@ public sealed class Uploader
     {
         var upload = await _api.CreateUploadAsync(
             new SaveUploadCreate(gameKey, gameName, packed.SizeBytes, packed.Sha256, trigger, sourceRoot), ct).ConfigureAwait(false);
-        var expected = (int)((packed.SizeBytes + upload.ChunkSize - 1) / upload.ChunkSize);
-        if (upload.ChunkSize <= 0 || upload.ChunkCount != expected)
+        // The server's numbers decide an allocation and a loop, so they are bounded before
+        // either is used (services/saves.js CHUNK_SIZE is 8 MiB).
+        var plausible = upload.ChunkSize is > 0 and <= MaxChunkSize
+            && upload.ChunkCount == (int)((packed.SizeBytes + upload.ChunkSize - 1) / upload.ChunkSize);
+        if (!plausible)
         {
             await AbortQuietly(upload.UploadId).ConfigureAwait(false);
             throw new ApiException("The server's upload plan does not match the file.");

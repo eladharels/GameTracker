@@ -22,6 +22,12 @@ on:
       - 'index.js'
       - 'services/**'
       - 'migrations/**'
+      - 'openapi/**'
+      - 'db.js'
+      - 'rate-limits.js'
+      - 'settings-store.js'
+      - 'user-rules.js'
+      - 'schema-migrate.js'
       - 'package.json'
       - 'package-lock.json'
   pull_request:
@@ -32,6 +38,12 @@ on:
       - 'index.js'
       - 'services/**'
       - 'migrations/**'
+      - 'openapi/**'
+      - 'db.js'
+      - 'rate-limits.js'
+      - 'settings-store.js'
+      - 'user-rules.js'
+      - 'schema-migrate.js'
       - 'package.json'
       - 'package-lock.json'
   workflow_dispatch:
@@ -69,13 +81,18 @@ jobs:
         working-directory: agent
         run: |
           set -euo pipefail
-          dotnet --info | head -n 20
+          # The image's own SDK; global.json takes any 10.0 feature band. If the image ever
+          # lacks one, this fails here, by name, rather than building with another major.
+          dotnet --list-sdks
+          dotnet --list-sdks | grep -q '^10\.0\.' || { echo "no .NET 10 SDK on this runner image"; exit 1; }
           # CI=true turns on RestoreLockedMode: packages must match packages.lock.json.
           dotnet restore GameTracker.Agent.sln
           dotnet build GameTracker.Agent.sln -c Release --no-restore
           dotnet test GameTracker.Agent.sln -c Release --no-build
 
       - name: Download Ludusavi and check both pins
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           LUDUSAVI_DIR="${RUNNER_TEMP}/ludusavi"
@@ -87,6 +104,19 @@ jobs:
           # Hashes are read from stdin: Git Bash prefixes "\\" to the hash of a Windows path.
           echo "downloaded zip sha256: $(sha256sum < "${ZIP}" | cut -d' ' -f1)"
           echo "${LUDUSAVI_ZIP_SHA256}  ${ZIP}" | sha256sum -c -
+          # Cross-check with the digest GitHub computed when the asset was uploaded: it is
+          # independent of this download, so a pin taken from a tampered transfer would differ.
+          TAG="v$(node -e "process.stdout.write(require('./agent/ludusavi.json').version)")"
+          ASSET="$(basename "${URL}")"
+          gh api "repos/mtkennerly/ludusavi/releases/tags/${TAG}" \
+            --jq ".assets[] | select(.name == \"${ASSET}\") | \"\\(.digest // \"none\") \\(.updated_at)\"" > "${LUDUSAVI_DIR}/asset.txt"
+          read -r DIGEST UPDATED < "${LUDUSAVI_DIR}/asset.txt"
+          echo "GitHub asset digest: ${DIGEST} (uploaded ${UPDATED})"
+          if [ "${DIGEST}" = "none" ]; then
+            echo "::warning::GitHub records no digest for ${ASSET}; the pin rests on the first download alone."
+          else
+            test "${DIGEST}" = "sha256:${LUDUSAVI_ZIP_SHA256}" || { echo "the pinned zip hash is not GitHub's digest of the asset"; exit 1; }
+          fi
           # Git Bash has no unzip; Windows' own bsdtar reads zip archives.
           mkdir -p "${LUDUSAVI_DIR}/bin"
           /c/Windows/System32/tar.exe -x -f "${ZIP}" -C "${LUDUSAVI_DIR}/bin" ludusavi.exe
@@ -130,7 +160,8 @@ jobs:
           cd agent
           dotnet publish src/GameTracker.Agent.Cli -c Release --no-restore -o "${W}/bin" > /dev/null
           A=("${W}/bin/gt-agent.exe" --data-dir "${W}/agent" --ludusavi "${LUDUSAVI_EXE}")
-          psqlq() { "${PGBIN}/psql" -Atqc "$1"; }
+          # Native psql prints CRLF; strip the CR so `test "$(psqlq ...)" = "8"` compares text.
+          psqlq() { "${PGBIN}/psql" -Atqc "$1" | tr -d '\r'; }
 
           # A custom game whose folder name holds glob characters, next to a DECOY file that
           # the unescaped glob would also match. Only the real save may be backed up.
@@ -149,10 +180,13 @@ jobs:
           test "$(psqlq "select save_bytes from agent_games where game_key = '${KEY}'")" = "8"
 
           "${A[@]}" backup "${KEY}"
-          "${A[@]}" backup "${KEY}" | grep -q 'Unchanged'
+          OUT="$("${A[@]}" backup "${KEY}")"
+          case "${OUT}" in *Unchanged*) ;; *) echo "a second backup uploaded again: ${OUT}"; exit 1 ;; esac
           test "$(psqlq "select count(*) from save_backups where game_key = '${KEY}'")" = "1"
 
           printf 'level 4\n' > "${GAME}/slot1/save.dat"
+          # Incompressible and over one 8 MiB chunk, so the next upload is sent in two.
+          head -c 9437184 /dev/urandom > "${GAME}/slot1/big.bin"
           "${A[@]}" scan
           "${A[@]}" backup "${KEY}"
           test "$(psqlq "select count(*) from save_backups where game_key = '${KEY}'")" = "2"
@@ -161,6 +195,7 @@ jobs:
           SHA="$(psqlq "select sha256 from save_backups where game_key = '${KEY}' order by id desc limit 1")"
           UID_="$(psqlq "select user_id from save_backups where game_key = '${KEY}' order by id desc limit 1")"
           node ci/check-backup.js "${W}/saves/${UID_}/${SHA}" 'level 4' 'decoy!'
+          test "$(psqlq "select size_bytes > 8388608 from save_backups where sha256 = '${SHA}'")" = "t"
 
           # A web-app command: a rescan is done and reported; a restore (AG-5) is refused.
           AID="$(psqlq "select id from agents where name = 'CI Windows'")"

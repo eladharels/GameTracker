@@ -32,10 +32,13 @@ gt-agent run                                         # stay connected (heartbeat
 gt-agent forget                                      # delete the token here
 ```
 
-- **Password.** `pair` reads it from `GT_AGENT_PASSWORD`, or asks for it. It is used for the
-  sign-in and the pairing call, and never stored.
+- **Password.** `pair` asks for it. It is used for the sign-in and the pairing call, and never
+  stored. `GT_AGENT_PASSWORD` is for CI and automation only: the agent clears it from its own
+  environment as soon as it is read, so Ludusavi never inherits it.
 - **Exit codes.** 0 means OK, 1 failed, 2 a usage error, 3 not paired or the token was revoked.
-- **Data folder.** Default `%APPDATA%\GameTracker Agent`; override with `--data-dir`. It holds:
+- **Data folder.** Default `%LOCALAPPDATA%\GameTracker Agent`; override with `--data-dir`. It is
+  never the roaming profile: with roaming profiles the DPAPI token would decrypt on every PC
+  the user signs in to, and the backup copies would sync to the profile server. It holds:
   - `settings.json` (no secrets) and `state.json`;
   - `token.bin`, the agent token, DPAPI-protected for the current Windows user;
   - Ludusavi's config and its local copy of the latest backup.
@@ -60,14 +63,20 @@ gt-agent forget                                      # delete the token here
   - Registry saves are not backed up (PLAN R5).
 - **What is uploaded.** Exactly two files: Ludusavi's `mapping.yaml` and its zip for the game,
   packed deterministically. An unchanged game is not uploaded again.
+- **Privacy.** Each backup records `sourceRoot`, the Windows profile folder it came from
+  (for example `C:\Users\<name>`), because a restore to another PC must re-map it (SPIKE
+  finding 6). The server shows it only to the backup's owner.
+- **Save folders.** A drive, the whole profile, or a system folder is refused as a game or
+  save folder. A Steam library on a network path is skipped.
 
 ## Building and testing
 
-Install the .NET 8 SDK; `global.json` accepts any 8.0 feature band.
+Install the .NET 10 SDK (LTS, supported to November 2028); `global.json` accepts any 10.0
+feature band.
 
 ```bash
 cd agent
-dotnet test                      # restore, build, 78 unit tests
+dotnet test                      # restore, build, unit tests
 ```
 
 Restores are locked to `packages.lock.json` when `CI=true`. After changing a package
@@ -86,15 +95,20 @@ third-party binary; `test/runtime.test.js` pins that. The job:
 
 ## The Ludusavi pin
 
-Ludusavi's releases publish no checksums, so the pin was taken by trust on first use: the
-GitHub-hosted runner downloaded the release from `github.com/mtkennerly/ludusavi` over HTTPS,
-and the hashes it printed went into `ludusavi.json`.
+Ludusavi's releases publish no checksum files, so the pin was taken by trust on first use:
+the GitHub-hosted runner downloaded `ludusavi-v0.31.0-win64.zip` from
+`github.com/mtkennerly/ludusavi` over HTTPS on 2026-12-14, and the hashes it printed went into
+`ludusavi.json`. On every run since, CI also compares the zip pin with the SHA-256 digest
+GitHub itself recorded when the asset was uploaded. That digest is independent of any
+download, so it would catch a pin taken from a tampered transfer, and a replaced asset shows
+up as a new upload date in the log.
 
-To upgrade Ludusavi:
+To upgrade Ludusavi, on a branch:
 
 1. Change `version` and `zipUrl`.
-2. Set both hashes to 64 zeros.
-3. Push. The job prints the new zip hash and stops.
+2. Set both hashes to 64 zeros. `test/runtime.test.js` and the agent itself refuse the zero
+   placeholder, so the branch stays red and cannot merge in this state.
+3. Push. The job prints the new zip hash (and GitHub's digest) and stops.
 4. Pin the zip hash and push again. The job prints the exe hash and stops.
 5. Pin the exe hash.
 

@@ -85,7 +85,15 @@ public sealed class AgentApi
             throw await ApiException.FromResponseAsync(response, ct).ConfigureAwait(false);
         }
         if (expected == HttpStatusCode.NoContent) return default!;
-        var value = await response.Content.ReadFromJsonAsync<T>(Wire.Options, ct).ConfigureAwait(false);
-        return value ?? throw new ApiException(response.StatusCode, null, "The server sent an empty answer.");
+        try
+        {
+            var value = await response.Content.ReadFromJsonAsync<T>(Wire.Options, ct).ConfigureAwait(false);
+            return value ?? throw new ApiException(response.StatusCode, null, "The server sent an empty answer.");
+        }
+        catch (Exception e) when (e is JsonException or NotSupportedException)
+        {
+            // A proxy or captive portal answering 200 with a web page: not the server.
+            throw new ApiException(HttpStatusCode.BadGateway, null, "The server's answer was not what GameTracker sends. Is a proxy in the way?");
+        }
     }
 }

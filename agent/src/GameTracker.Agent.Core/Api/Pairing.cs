@@ -20,6 +20,12 @@ public static class Pairing
     private const string CsrfValue = "GameTracker";
     private static readonly string[] CookieNames = ["__Host-gt_session", "gt_session"];
 
+    /// <summary>The server committed the pairing but its answer could not be used: the token
+    /// it minted is live and never expires, so the user must be told to remove it.</summary>
+    public const string MayBePaired =
+        "The server's answer could not be read, but it may have paired this computer anyway. " +
+        "If it is listed on the web app's Computers page, unpair it there, then pair again.";
+
     public static async Task<PairResult> PairAsync(
         HttpClient http, ServerAddress server, string username, string password, string computerName,
         CancellationToken ct = default)
@@ -45,15 +51,22 @@ public static class Pairing
             {
                 throw await Explain(response, "pair this computer", ct).ConfigureAwait(false);
             }
-            using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
-            var root = doc.RootElement;
-            var token = root.GetProperty("token").GetString();
-            var agent = root.GetProperty("agent");
-            if (string.IsNullOrEmpty(token) || !token.StartsWith("gt_pat_", StringComparison.Ordinal))
+            try
             {
-                throw new ApiException("The server's pairing answer did not contain a token.");
+                using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+                var root = doc.RootElement;
+                var token = root.GetProperty("token").GetString();
+                var agent = root.GetProperty("agent");
+                if (string.IsNullOrEmpty(token) || !token.StartsWith("gt_pat_", StringComparison.Ordinal))
+                {
+                    throw new ApiException(MayBePaired);
+                }
+                return new PairResult(agent.GetProperty("id").GetInt64(), agent.GetProperty("name").GetString() ?? computerName, token);
             }
-            return new PairResult(agent.GetProperty("id").GetInt64(), agent.GetProperty("name").GetString() ?? computerName, token);
+            catch (Exception e) when (e is JsonException or KeyNotFoundException or InvalidOperationException or FormatException)
+            {
+                throw new ApiException(MayBePaired, e);
+            }
         }
         finally
         {

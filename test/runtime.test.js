@@ -395,7 +395,11 @@ check('the Windows agent workflow is GitHub-hosted and checks the Ludusavi pins 
     assert.strictEqual(job['runs-on'], 'windows-latest', `${f} / ${name} does not run on GitHub-hosted Windows`);
   }
   const pin = JSON.parse(fs.readFileSync(path.join(ROOT, 'agent/ludusavi.json'), 'utf8'));
-  assert.ok(/^[0-9a-f]{64}$/.test(pin.zipSha256) && /^[0-9a-f]{64}$/.test(pin.exeSha256), 'agent/ludusavi.json pins are not SHA-256s');
+  // Not the all-zero placeholder an upgrade uses on its branch: that must never merge
+  // (CISO review, AG-3 part 1). The agent refuses it too (LudusaviPin.IsSha256).
+  for (const k of ['zipSha256', 'exeSha256']) {
+    assert.ok(/^[0-9a-f]{64}$/.test(pin[k]) && /[1-9a-f]/.test(pin[k]), `agent/ludusavi.json ${k} is not a real SHA-256`);
+  }
   const job = wf.jobs['windows-agent'];
   assert.strictEqual(job.env.LUDUSAVI_ZIP_SHA256, pin.zipSha256, `${f}'s LUDUSAVI_ZIP_SHA256 is not agent/ludusavi.json's zipSha256`);
   const run = job.steps.map(stepRun).join('\n');

@@ -3,11 +3,11 @@
        so it builds and is tested on Linux as well as on the Windows runner. Windows-only
        pieces (DPAPI, the registry) are behind interfaces and marked [SupportedOSPlatform]. -->
   <PropertyGroup>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <RootNamespace>GameTracker.Agent</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.0" />
   </ItemGroup>
   <ItemGroup>
     <!-- The Ludusavi build this agent is allowed to run: version and SHA-256 (PLAN: bundled,

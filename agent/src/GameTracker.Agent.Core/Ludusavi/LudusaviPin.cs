@@ -11,9 +11,11 @@ namespace GameTracker.Agent.Ludusavi;
 /// </summary>
 public sealed record LudusaviPin(string Version, string ZipUrl, string ZipSha256, string ExeSha256)
 {
-    public static LudusaviPin Embedded { get; } = Load();
-
+    // Declared BEFORE Embedded: static initializers run in text order, and Load() reading a
+    // still-null options field deserialized case-sensitively into an all-null pin.
     private static readonly JsonSerializerOptions ReadOptions = new(JsonSerializerDefaults.Web);
+
+    public static LudusaviPin Embedded { get; } = Load();
 
     private static LudusaviPin Load()
     {
@@ -27,12 +29,16 @@ public sealed record LudusaviPin(string Version, string ZipUrl, string ZipSha256
     /// <summary>True when the pin names a hash (a release build must).</summary>
     public bool HasExeHash => IsSha256(ExeSha256);
 
+    /// <summary>64 lowercase hex digits, and not the all-zero placeholder an upgrade uses on
+    /// its branch until CI prints the real value (agent/README.md).</summary>
     public static bool IsSha256(string? s) =>
-        s is { Length: 64 } && s.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
+        s is { Length: 64 } && s.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f') && s.Any(c => c != '0');
 
     public static string Sha256OfFile(string path)
     {
         using var stream = File.OpenRead(path);
-        return Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
+        return Sha256Of(stream);
     }
+
+    public static string Sha256Of(Stream stream) => Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
 }

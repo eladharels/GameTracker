@@ -68,7 +68,9 @@ public class ApiException : Exception
     internal static string? Sanitize(string? text)
     {
         if (string.IsNullOrWhiteSpace(text)) return null;
-        var chars = text.Where(c => !char.IsControl(c)).Take(300).ToArray();
+        // Controls AND format characters (bidi overrides such as U+202E reorder what is shown).
+        var chars = text.Where(c => !char.IsControl(c) && char.GetUnicodeCategory(c) != System.Globalization.UnicodeCategory.Format)
+            .Take(300).ToArray();
         var s = new string(chars).Trim();
         return s.Length == 0 ? null : s;
     }

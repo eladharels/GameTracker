@@ -43,6 +43,9 @@ public sealed class AgentState
     public Dictionary<string, GameState> Games { get; set; } = new(StringComparer.Ordinal);
     public DateTimeOffset? LastScanAt { get; set; }
     public List<string> LastScanProblems { get; set; } = [];
+    /// <summary>Steam app id to Ludusavi title (null = none), valid for one manifest.</summary>
+    public Dictionary<string, string?> SteamTitles { get; set; } = new(StringComparer.Ordinal);
+    public string? SteamTitlesManifest { get; set; }
 }
 
 /// <summary>
@@ -67,12 +70,30 @@ public sealed class AgentFiles
         Directory.CreateDirectory(Root);
     }
 
+    /// <summary>%LOCALAPPDATA%, never the roaming profile: with roaming profiles and DPAPI
+    /// credential roaming the token would decrypt on every PC the user signs in to, and the
+    /// local backup copies would sync to the profile server.</summary>
     public static string DefaultRoot() =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "GameTracker Agent");
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GameTracker Agent");
 
     public AgentSettings LoadSettings() => Load<AgentSettings>(SettingsPath) ?? new AgentSettings();
     public void SaveSettings(AgentSettings settings) => Save(SettingsPath, settings);
-    public AgentState LoadState() => Load<AgentState>(StatePath) ?? new AgentState();
+    /// <summary>The state, or an empty one when state.json is damaged: the next scan rebuilds
+    /// it, and losing it costs one re-upload. The damaged file is kept beside it, renamed.
+    /// (settings.json is different: it holds what the owner chose, so it is never reset.)</summary>
+    public AgentState LoadState()
+    {
+        try
+        {
+            return Load<AgentState>(StatePath) ?? new AgentState();
+        }
+        catch (InvalidDataException)
+        {
+            var aside = StatePath + ".damaged-" + DateTime.UtcNow.ToString("yyyyMMddHHmmss", System.Globalization.CultureInfo.InvariantCulture);
+            File.Move(StatePath, aside, overwrite: true);
+            return new AgentState();
+        }
+    }
     public void SaveState(AgentState state) => Save(StatePath, state);
 
     private static T? Load<T>(string path) where T : class
@@ -80,7 +101,9 @@ public sealed class AgentFiles
         if (!File.Exists(path)) return null;
         try
         {
-            return JsonSerializer.Deserialize<T>(File.ReadAllText(path), Json);
+            // Shared for write AND delete, so reading never makes a concurrent atomic replace fail.
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            return JsonSerializer.Deserialize<T>(stream, Json);
         }
         catch (JsonException e)
         {
@@ -89,11 +112,29 @@ public sealed class AgentFiles
         }
     }
 
+    /// <summary>Temp file, flushed to disk, then renamed over the old one (the pattern of
+    /// settings-store.js): a power cut leaves the old file or the new one, never an empty one.
+    /// The rename is retried briefly, because antivirus and indexers hold files on Windows.</summary>
     private static void Save<T>(string path, T value)
     {
         var temp = path + ".tmp";
-        File.WriteAllText(temp, JsonSerializer.Serialize(value, Json), new UTF8Encoding(false));
-        File.Move(temp, path, overwrite: true);
+        using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
+        {
+            stream.Write(new UTF8Encoding(false).GetBytes(JsonSerializer.Serialize(value, Json)));
+            stream.Flush(flushToDisk: true);
+        }
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                File.Move(temp, path, overwrite: true);
+                return;
+            }
+            catch (Exception e) when (attempt < 5 && e is IOException or UnauthorizedAccessException)
+            {
+                Thread.Sleep(50 * attempt);
+            }
+        }
     }
 }
 
