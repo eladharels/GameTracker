@@ -101,7 +101,8 @@ the GitHub-hosted runner downloaded `ludusavi-v0.31.0-win64.zip` from
 `ludusavi.json`. On every run since, CI also compares the zip pin with the SHA-256 digest
 GitHub itself recorded when the asset was uploaded. That digest is independent of any
 download, so it would catch a pin taken from a tampered transfer, and a replaced asset shows
-up as a new upload date in the log.
+up as a new upload date in the log. For 0.31.0 it matched: GitHub's digest is
+`sha256:f47a8ad8…8706`, uploaded 2026-04-04T20:56:00Z, eight months before the pin was taken.
 
 To upgrade Ludusavi, on a branch:
 
