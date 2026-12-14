@@ -2715,7 +2715,8 @@ in the plan.
   an unknown token) before touching `last_used_at`. Known scopes next to unknown ones are kept,
   the unknown ones dropped. Tests: `helpers.test.js` "grants NOTHING (AG-2a)" and "refused
   (AG-2a, rollback safety)"; both fail on the old code. Migration 003's CHECK still allows only
-  the three known values, so no row today is affected.
+  the three known values, so no row today is affected. The comment in `migrations/003` still
+  describes the old fallback; it stays, because an applied migration is never edited.
 
 ### [ ] AG-2b Backend: `agent` scope, migrations, services, v2 + v1 routes, storage, chunked upload
 - Against `agent/PLAN.md` R2, R3, R4, R7 and R8.
