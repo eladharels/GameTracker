@@ -164,6 +164,20 @@
             android:visibility="gone"
             tools:ignore="HardcodedText" />
 
+        <!-- Signing in, or checking a fingerprint-unlocked session (MOB-41): shown while busy. -->
+        <com.google.android.material.progressindicator.CircularProgressIndicator
+            android:id="@+id/progressLogin"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:indeterminate="true"
+            android:visibility="gone"
+            android:contentDescription="Please wait"
+            app:indicatorSize="28dp"
+            app:trackThickness="3dp"
+            app:indicatorColor="?attr/colorPrimary"
+            tools:ignore="HardcodedText" />
+
         <TextView
             android:id="@+id/tvLoginStatus"
             android:accessibilityLiveRegion="polite"

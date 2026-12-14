@@ -7,6 +7,12 @@
     <uses-permission android:name="android.permission.READ_CALENDAR" />
     <uses-permission android:name="android.permission.WRITE_CALENDAR" />
 
+    <!-- MOB-43: ONE named package, the pre-MOB-20 copy of this app, so the new app can say it
+         is still installed (OldAppCheck). Not QUERY_ALL_PACKAGES: nothing else is visible. -->
+    <queries>
+        <package android:name="com.example.gmaetrackermobile" />
+    </queries>
+
     <!-- allowBackup stays true so theme and accent choices restore on a new phone; the auth
          preferences (the session token) are excluded by BOTH rules files (MOB-4). -->
     <application
@@ -20,12 +26,20 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.GameTracker">
+        <!-- configChanges (MOB-41): rotating, folding or resizing while the fingerprint prompt
+             was up recreated this screen, and the prompt's answer reached a new screen that was
+             not waiting for it. The finger was accepted and nothing happened. The layout is one
+             scrolling column with no landscape variant, so nothing needs recreating. -->
         <!-- The launcher MUST be exported: Android starts it from the home screen. It is the
              only exported component (pinned by test/runtime.test.js), holds no session of its
              own, and takes only a boolean extra (never text) from its intent.
+             The suppression line below must stay the LAST line before <activity>: Semgrep only
+             honours it on the line directly above (MOB-47: PR #24 put text between them, and
+             every main pipeline failed SAST and skipped its deploy until it was moved back).
              nosemgrep: java.android.security.exported_activity.exported_activity -->
         <activity
             android:name=".LoginActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
             android:exported="true"
             android:label="@string/app_name"
             android:theme="@style/Theme.GameTracker">

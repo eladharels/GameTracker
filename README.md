@@ -181,7 +181,7 @@ everything, so the backend needs no published port at all:
   > safe default until someone needs it.
 - **JWT**, 12-hour expiry. Privilege is re-read from the database on every request, so revoking admin or
   deleting an account takes effect immediately rather than at token expiry.
-- **Login throttling**: 5 failed attempts per IP *and* per account → 15-minute lockout.
+- **Login throttling**: 20 failed attempts per IP, 5 per account → 15-minute lockout.
 - Every `/api/user/:username/*` route requires authentication **and** ownership (self, or an admin).
 
 ### Personal access tokens

@@ -114,17 +114,33 @@ object SignOut {
             return
         }
         activity.lifecycleScope.launch {
-            val gone = withContext(Dispatchers.IO) { MobileTokenApi.revoke(bearer, id, self = true) }
-            if (gone) {
-                session.forgetPatId(id)
-            } else {
-                Toast.makeText(
-                    activity.applicationContext,
-                    "Couldn't sign this phone out on the server. Remove its \"Android app\" sign-in in My Account on the web.",
-                    Toast.LENGTH_LONG,
-                ).show()
+            try {
+                // MOB-52: a 401 here means "already revoked", not "expired"; leave() ends it.
+                val gone = session.whileSigningOut(bearer) {
+                    withContext(Dispatchers.IO) { MobileTokenApi.revoke(bearer, id, self = true) }
+                }
+                if (gone) {
+                    session.forgetPatId(id)
+                } else {
+                    Toast.makeText(
+                        activity.applicationContext,
+                        "Couldn't sign this phone out on the server. Remove its \"Android app\" sign-in in My Account on the web.",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+                leave(activity)
+            } finally {
+                // The user asked to sign out: that happens on this phone whatever became of the
+                // revoke. If the screen was destroyed mid-revoke (the coroutine is cancelled) or
+                // was already finishing (leave() returns early), the session was still alive
+                // here. Before MOB-52 a 401 at least ended it through the interceptor (CISO
+                // review). The id stays recorded unless the revoke confirmed, so the next
+                // password sign-in revokes it.
+                if (session.bearer() == bearer) {
+                    session.endSession()
+                    LibraryRepository.clear()
+                }
             }
-            leave(activity)
         }
     }
 

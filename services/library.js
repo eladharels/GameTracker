@@ -451,7 +451,9 @@ async function upsertGame(userId, fields) {
       tx
     );
 
-    return { status, requested, coerced: status !== requested, events, created: !prior };
+    // `gameName` is the name AS STORED (capped, controls collapsed). Callers that echo it
+    // onward -- the v1 adapter's notifications -- use this, never their request's value.
+    return { status, requested, coerced: status !== requested, events, created: !prior, gameName };
   });
 }
 

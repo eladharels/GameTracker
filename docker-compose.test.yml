@@ -38,6 +38,10 @@ services:
       start_period: 10s
     security_opt:
       - no-new-privileges:true
+    # Docker's default 10 s can SIGKILL Postgres mid shutdown checkpoint, forcing crash
+    # recovery on the next start. The deploy now recreates this container whenever a new
+    # postgres:16-alpine minor is pulled (REV-10, CISO review).
+    stop_grace_period: 60s
     restart: "no"
 
   backend:
@@ -164,6 +168,14 @@ services:
       - /tmp
       - /var/cache/nginx
       - /var/run
+    healthcheck:
+      # ROADMAP REV-10: the deploy now waits for EVERY service to be healthy, and a service
+      # with no healthcheck can never be. CMD-SHELL + curl, as the backend and MCP use.
+      test: ["CMD-SHELL", "curl -sf -o /dev/null http://127.0.0.1:8080/ || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
     restart: "no"
     depends_on:
       backend:
