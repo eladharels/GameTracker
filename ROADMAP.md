@@ -2827,7 +2827,12 @@ in the plan.
   - [ ] When Ludusavi is missing or fails, the scan reports nothing, though the launcher list
     does not depend on it. Report the games with `hasSaves: false` and the error.
   - [ ] CI uses the runner image's .NET 10 SDK (checked by name). Pin it with
-    `actions/setup-dotnet` by SHA, and add a supported-.NET floor check like the Node one.
+    `actions/setup-dotnet` by SHA. (The supported-.NET floor check is done: runtime.test.js
+    finds every `agent/**/*.csproj`, floor 10.)
+  - [ ] **(Architect)** `CommandTimeoutTests` uses a POSIX stand-in for Ludusavi and returns
+    early on Windows, so the only CI that runs the agent tests (windows-latest) never runs it.
+    Put `LudusaviRunner` behind an interface and stub it (part 2's tests want that too), or
+    add a `.cmd` stand-in.
   - [ ] The installer (AG-6): self-contained single file, code-signed (R6).
 - [ ] **Part 2: the WPF window and tray** (UI/UX review).
 

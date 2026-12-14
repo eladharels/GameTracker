@@ -411,9 +411,16 @@ check('the Windows agent workflow is GitHub-hosted and checks the Ludusavi pins 
 // .NET 10 reaches its end (2028-11-14): no test notices a date by itself.
 check('the Windows agent targets a supported .NET (floor 10)', () => {
   const MIN_DOTNET_MAJOR = 10;
-  const projects = ['agent/src/GameTracker.Agent.Core/GameTracker.Agent.Core.csproj',
-    'agent/src/GameTracker.Agent.Cli/GameTracker.Agent.Cli.csproj',
-    'agent/tests/GameTracker.Agent.Tests/GameTracker.Agent.Tests.csproj'];
+  // Every project under agent/, found rather than listed: a new one (the part-2 window)
+  // must not escape the floor because nobody added it here.
+  const projects = [];
+  (function walk(dir) {
+    for (const e of fs.readdirSync(path.join(ROOT, dir), { withFileTypes: true })) {
+      if (e.isDirectory() && !['bin', 'obj'].includes(e.name)) walk(path.join(dir, e.name));
+      else if (e.isFile() && e.name.endsWith('.csproj')) projects.push(path.join(dir, e.name));
+    }
+  })('agent');
+  assert.ok(projects.length >= 3, `found only ${projects.length} agent projects`);
   for (const p of projects) {
     const tfm = /<TargetFramework>net(\d+)\.0(?:-windows)?<\/TargetFramework>/.exec(fs.readFileSync(path.join(ROOT, p), 'utf8'));
     assert.ok(tfm && Number(tfm[1]) >= MIN_DOTNET_MAJOR, `${p} targets an unsupported .NET`);
