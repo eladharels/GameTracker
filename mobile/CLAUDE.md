@@ -56,7 +56,10 @@ mobile/                                       # inside the GameTracker repo (was
 │   │   │   ├── MobileToken.kt                # The phone's 30-day library token: name, expiry, request
 │   │   │   ├── MobileTokenApi.kt             #   and its mint/revoke calls, the only ones (MOB-9)
 │   │   │   ├── SessionExpiryInterceptor.kt   # A 401 for the CURRENT token ends the session (MOB-5)
-│   │   │   ├── GameTrackerApp.kt             # Application: initialises ApiClient
+│   │   │   ├── IdempotentRetryInterceptor.kt # A failed GET/HEAD is retried ONCE on a fresh connection;
+│   │   │   │                                 #   never a write (MOB-41)
+│   │   │   ├── GameTrackerApp.kt             # Application: initialises ApiClient; drops stale pooled
+│   │   │   │                                 #   connections when the app returns to the foreground (MOB-41)
 │   │   │   ├── GameTrackerApi.kt             # Retrofit API interface (all endpoints)
 │   │   │   ├── models.kt                     # All data classes (Game, LoginRequest, etc.)
 │   │   │   ├── GameAdapter.kt                # RecyclerView adapter for game lists
@@ -71,6 +74,10 @@ mobile/                                       # inside the GameTracker repo (was
 │   │   │   │                                 #   search history; calendar settings in calendar.xml
 │   │   │   │                                 #   (never backed up). Kept at sign-out (owner's call);
 │   │   │   │                                 #   Profile -> "Remove my data from this phone" deletes it
+│   │   │   ├── CrashReport.kt, CrashFormat.kt # A crash's type and code locations, kept on the phone
+│   │   │   │                                 #   until the USER shares it; never exception messages
+│   │   │   │                                 #   but the MESSAGE_SAFE programming errors (MOB-43)
+│   │   │   ├── OldAppCheck.kt                # Is the pre-MOB-20 app still installed? (MOB-43)
 │   │   │   ├── SignOut.kt                    # The ONE sign-out: ends the session, asks whether to
 │   │   │   │                                 #   remove the account's calendar events
 │   │   │   ├── LoginActivity.kt              # Entry point — auth screen
@@ -176,8 +183,9 @@ MainActivity  (single activity host)
     │   ├── In-library search bar
     │   ├── Statistics header (total, playing, completed, backlog counts)
     │   ├── RecyclerView (GameAdapter) with pull-to-refresh
-    │   ├── Long-press game → Bottom Sheet status selector
-    │   ├── Drag-to-reorder (Backlog status only)
+    │   ├── Long-press game → Bottom Sheet status selector (an Unreleased game: no choices,
+    │   │   only the release reminder, MOB-42); a backlog game also gets "Move to top of backlog"
+    │   ├── Drag-to-reorder (Backlog filter only): long-press the card, or the handle (MOB-42)
     │   └── Tap game → GameDetailsFragment (back stack)
     │
     ├── ProfileFragment
@@ -189,7 +197,9 @@ MainActivity  (single activity host)
     └── GameDetailsFragment  (pushed onto back stack)
         ├── Cover image (Glide)
         ├── Title, release date, price
-        ├── Status chips (Wishlist, Backlog, Playing, Done; Unreleased is shown, never picked)
+        ├── Status chips (Wishlist, Backlog, Playing, Done). A game whose release date is absent
+        │   or in the future, or labelled Unreleased, shows ONLY its current status, locked, and
+        │   when it can change: GameStatus.canChange(game) mirrors the server's isReleased (MOB-43)
         ├── Rating and notes (this phone only), Refresh metadata
         ├── Remove from library (asks first)
         └── For a game NOT in the library: only "Add to library" (MOB-16)
@@ -225,7 +235,14 @@ MainActivity  (single activity host)
   `BiometricPrompt` with an ENCRYPT `CryptoObject` and stores only the ciphertext, IV and the
   token's `exp` (`token_sealed_*_v1` in `"auth"` prefs).
 - On `LoginActivity` load: prompt ONLY if fingerprint unlock is on AND a sealed copy exists
-  whose `exp` is still live (60 s skew). The prompt's authorised cipher DECRYPTS the token;
+  whose `exp` is still live (60 s skew). The prompt starts from the first `onResume`, never
+  `onCreate` (MOB-41), is offered again after a SYSTEM cancel, and `LoginActivity` handles
+  rotation/resize itself so a prompt in progress never loses its callback. When no prompt can
+  come (sealed copy expired, no usable fingerprint, signed out) the screen says why.
+- Turned on from Profile it seals the session held NOW: after a sign-in with it off, the 12-hour
+  JWT, and Profile says until when. The 30-day token is minted only at a password sign-in (MOB-9).
+- With fingerprint unlock OFF and a live session still in this process's memory (reopened from
+  the launcher after Back), `LoginActivity` goes straight in, as Recents would. The prompt's authorised cipher DECRYPTS the token;
   nothing else can. Then "Checking session…", `GET /user/me`: 401 means expired, a network
   failure lets the user in with an offline notice.
 - A newly enrolled fingerprint invalidates the key: the sealed copy is dropped, unlock turns
@@ -274,6 +291,11 @@ MainActivity  (single activity host)
   copy in SharedPreferences
 - **Per-account local data**: `UserData` (MOB-7). Never a device-wide key: the next account
   on the phone must not see it. Device-wide prefs (`app_prefs`) hold only display settings
+- **Stale connections** (MOB-41): a read that fails on the network is retried once on a fresh
+  connection, and idle connections are dropped when the app comes back to the foreground. Never
+  retry a write: an add or a removal must not run twice.
+- **A tab loads in `onResume`** (when not hidden) and `onHiddenChanged(false)`, not also in
+  `onViewCreated`: that drew it twice (MOB-41)
 - **Network calls** (MOB-17): `lifecycleScope` in activities; `viewLifecycleOwner.lifecycleScope`
   in fragments for anything that touches a view. The fragment's own `lifecycleScope` only for
   work that must outlive the view, marked `// outlives the view: <why>`. No `CoroutineScope(...)`
@@ -296,7 +318,19 @@ a fixed colour. Status colours are `gt_status_*`, the web's `--color-status-*` (
 - Snackbar for feedback; a dialog only to confirm something that cannot be undone (Remove, sign-out)
 - Loading progress indicators on async operations
 - Empty state messages with guidance
-- Slide animations (200ms) on fragment transitions (`slide_in_right`, `slide_out_left`)
+- Game Details slides in over its tab (250ms, `slide_in_right` / `slide_out_left`). Tabs are
+  siblings, not a stack, so switching tabs is a Material fade-through instead (90ms out, then
+  210ms in from 96% scale: `fade_through_out` / `fade_through_in`). Tapping the current tab
+  scrolls it to the top, or closes Game Details
+- A fingerprint prompt survives rotation only on `LoginActivity` (it handles configuration
+  changes itself, MOB-41). In `MainActivity`'s screens, a prompt orphaned by recreation is
+  CANCELLED and the screen says so ("Fingerprint unlock not turned on. Try again.", MOB-50)
+- A result that lands while the app is in the background (a removal, MOB-49) is confirmed and
+  acted on once the screen is started again (`withStarted`), never where nobody sees it
+- Haptics only where a gesture needs confirming: drag start in the backlog, a status change on
+  Game Details. A long press buzzes by itself (the platform does it); tab taps do not
+- An empty or failed list says which it is and offers one action (`ScreenStates`): Try again,
+  Discover games, Clear search or Show all games. Never "Your library is empty" for a load that failed
 
 ---
 
@@ -351,11 +385,15 @@ diff: a regeneration only ADDS entries. A changed checksum is a stop sign, not a
 
 **Never regenerate it on the self-hosted runner** (it is the production host, and
 `--write-verification-metadata` runs tests, lint and assemble with a network and no verification
-at all). Regenerate it locally or on a GitHub-hosted runner. PR #15 (MOB-21) did it once on the
+at all). Regenerate it locally or on a GitHub-hosted runner: `.github/workflows/android-verification-metadata.yml`
+(Actions -> "Regenerate Android verification metadata" -> Run workflow, with the branch) does exactly
+that from an empty Gradle home, and prints the result to its log (gzip + base64 between
+`GT-METADATA-BEGIN`/`END`) instead of pushing it. Review the diff, then commit it to the branch. PR #15 (MOB-21) did it once on the
 runner, by a temporary step, as a deliberate exception: that is not a precedent.
-`verify-maven-hashes.yml` then recomputes every hash in the file from its public repository, on a
-GitHub-hosted runner, whenever the file changes: a regeneration is checked by a machine that is
-not the one that produced it.
+`android.yml`'s `verify-hashes` job then recomputes every hash in the file from its public
+repository, on a GitHub-hosted runner: a regeneration is checked by a machine that is not the one
+that produced it. The build, and so the signed publish on `main`, `needs:` it (REV-11; it was a
+separate workflow that ran beside the publish).
 
 ---
 

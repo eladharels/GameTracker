@@ -65,6 +65,8 @@ export default function LibraryPage({ user }) {
 
   const { showToast } = useToast()
   const pendingDeleteRef = useRef({}) // { [gameId]: { timers, snapshot } }
+  // Removals whose DELETE has been sent but not answered: past undo, not yet gone.
+  const deletingRef = useRef(new Set())
   const gamesPerPage = 24
 
   // ONE fetch of the library, called by the mount effect and by "Try again".
@@ -73,6 +75,17 @@ export default function LibraryPage({ user }) {
   // replaces a reloadKey counter that was a fourth way of doing the same job. It also
   // gives the response-shape guard a single home: five other places in this component
   // refetch the same URL, and a guard that lives in only one of them protects only one.
+  // Every server copy of the library goes through HERE. A game whose removal is still in
+  // its undo window is gone from the screen but not yet from the server, so a refetch
+  // during those five seconds (a backlog reorder, a metadata refresh) used to put it back
+  // on screen just before its DELETE landed; a status change on that ghost then re-added
+  // it. The shape guard lives here for the same reason: one home for every refetch.
+  const applyServerList = useCallback((data) => {
+    if (!Array.isArray(data)) throw new Error('unexpected library response')
+    const hidden = new Set([...Object.keys(pendingDeleteRef.current), ...deletingRef.current])
+    setUserGames(hidden.size ? data.filter(g => !hidden.has(String(g.game_id))) : data)
+  }, [])
+
   const fetchGames = useCallback(async () => {
     if (!user) { setUserGames([]); setLoadError(null); return }
     setLoadError(null)
@@ -82,8 +95,7 @@ export default function LibraryPage({ user }) {
       // Guard the SHAPE: a reverse proxy answering with an HTML error page yields a
       // string, and setUserGames("<html>...") renders as an empty library rather than
       // as the failure it is.
-      if (!Array.isArray(res.data)) throw new Error('unexpected library response')
-      setUserGames(res.data)
+      applyServerList(res.data)
       return true
     } catch (err) {
       // There was NO catch here at all. A rejected promise left `loading` true forever
@@ -93,7 +105,7 @@ export default function LibraryPage({ user }) {
       setLoadError({ responded: Boolean(err?.response), status: err?.response?.status })
       return false
     }
-  }, [user])
+  }, [user, applyServerList])
 
   useEffect(() => {
     let cancelled = false
@@ -204,16 +216,16 @@ export default function LibraryPage({ user }) {
     }
     if (sortBy === 'name') {
       return sortDir === 'asc'
-        ? a.game_name.localeCompare(b.game_name)
-        : b.game_name.localeCompare(a.game_name)
+        ? (a.game_name || '').localeCompare(b.game_name || '')
+        : (b.game_name || '').localeCompare(a.game_name || '')
     } else if (sortBy === 'release') {
       return sortDir === 'asc'
         ? (a.release_date || '').localeCompare(b.release_date || '')
         : (b.release_date || '').localeCompare(a.release_date || '')
     } else if (sortBy === 'status') {
       return sortDir === 'asc'
-        ? a.status.localeCompare(b.status)
-        : b.status.localeCompare(a.status)
+        ? (a.status || '').localeCompare(b.status || '')
+        : (b.status || '').localeCompare(a.status || '')
     }
     return 0
   })
@@ -350,19 +362,24 @@ export default function LibraryPage({ user }) {
     setRemoveError('')
     const snapshot = userGames.find(g => String(g.game_id) === String(gameId))
     if (!snapshot) return
+    const label = snapshot.game_name ? `"${snapshot.game_name}"` : 'this game'
 
     // Optimistically remove from UI
     setUserGames(prev => prev.filter(g => String(g.game_id) !== String(gameId)))
 
-    showToast('info', `Removed "${snapshot.game_name}"`, {
+    showToast('info', `Removed ${label}`, {
       duration: 5300,
       actionLabel: 'Undo',
       onAction: () => {
-        // Cancel the pending delete
-        if (pendingDeleteRef.current[gameId]) {
-          pendingDeleteRef.current[gameId].forEach(t => clearTimeout(t))
-          delete pendingDeleteRef.current[gameId]
+        // The toast outlives the timer by its exit animation, and a focused Undo still
+        // answers Enter then. Once the DELETE has been sent there is nothing to undo:
+        // restoring the card would show a game the server no longer has.
+        if (!pendingDeleteRef.current[gameId]) {
+          showToast('error', `Too late to undo: ${label} was already removed.`)
+          return
         }
+        pendingDeleteRef.current[gameId].forEach(t => clearTimeout(t))
+        delete pendingDeleteRef.current[gameId]
         // Restore the game to its original position
         setUserGames(prev => {
           const exists = prev.some(g => String(g.game_id) === String(gameId))
@@ -371,17 +388,22 @@ export default function LibraryPage({ user }) {
           // by backlog position here only looked meaningful (Architect review).
           return [...prev, snapshot]
         })
-        showToast('success', `"${snapshot.game_name}" restored.`)
+        showToast('success', `Restored ${label}.`)
       },
     })
 
     // After 5 seconds, execute the actual delete
     const deleteTimer = setTimeout(async () => {
       delete pendingDeleteRef.current[gameId]
+      // Still hidden from refetches until the server has answered (Architect review):
+      // a reorder landing while the DELETE is in flight would otherwise show it again.
+      deletingRef.current.add(String(gameId))
       try {
         await api.delete(`${API_BASE}/user/${user.username}/games/${gameId}`)
+        deletingRef.current.delete(String(gameId))
         refreshTimings()
       } catch (err) {
+        deletingRef.current.delete(String(gameId))
         // Server delete failed — restore the game
         setUserGames(prev => {
           const exists = prev.some(g => String(g.game_id) === String(gameId))
@@ -423,7 +445,7 @@ export default function LibraryPage({ user }) {
     try {
       await api.put(`${API_BASE}/user/${user.username}/backlog-reorder`, { order: newOrder })
       const res = await api.get(`${API_BASE}/user/${user.username}/games?t=${Date.now()}`)
-      setUserGames(res.data)
+      applyServerList(res.data)
       return { name: sorted[fromIdx].game_name, position: toIdx + 1 }
     } catch (err) {
       showToast('error', 'Failed to reorder backlog.')
@@ -440,7 +462,7 @@ export default function LibraryPage({ user }) {
     try {
       await api.put(`${API_BASE}/user/${user.username}/backlog-reorder`, { order: newOrder })
       const res = await api.get(`${API_BASE}/user/${user.username}/games?t=${Date.now()}`)
-      setUserGames(res.data)
+      applyServerList(res.data)
       setCurrentPage(1)
       showToast('success', `Moved to top of backlog.`)
     } catch (err) {
@@ -459,7 +481,7 @@ export default function LibraryPage({ user }) {
       // Refresh the library data after successful metadata refresh for this game
       const timestamp = Date.now()
       const gamesRes = await api.get(`${API_BASE}/user/${user.username}/games?t=${timestamp}`)
-      setUserGames(gamesRes.data)
+      applyServerList(gamesRes.data)
 
       showToast('success', `Metadata refreshed for "${game.game_name}".`)
     } catch (err) {
@@ -493,7 +515,7 @@ export default function LibraryPage({ user }) {
       // Refresh the library data after successful metadata refresh
       const timestamp = Date.now()
       const gamesRes = await api.get(`${API_BASE}/user/${user.username}/games?t=${timestamp}`)
-      setUserGames(gamesRes.data)
+      applyServerList(gamesRes.data)
     } catch (err) {
       const errorMsg =
         err.response?.data?.error ||
@@ -960,6 +982,7 @@ export default function LibraryPage({ user }) {
         onRemove={(g) => removeGame(g.game_id)}
         username={user?.username}
         fallbackFocusRef={gamesListRef}
+        historyVersion={timingsVersion}
       />
     </div>
   )

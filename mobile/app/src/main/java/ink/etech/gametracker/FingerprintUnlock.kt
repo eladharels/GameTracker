@@ -41,6 +41,17 @@ class CryptoPrompt private constructor(build: (BiometricPrompt.AuthenticationCal
         prompt.authenticate(info, BiometricPrompt.CryptoObject(cipher))
     }
 
+    /**
+     * MOB-50: drops a prompt another instance started. A prompt survives its fragment being
+     * recreated (rotation, a theme change) and then reports to the NEW instance, whose
+     * callbacks are empty: the user touched the sensor and nothing happened. The new screen
+     * cancels it instead; its ERROR_CANCELED reaches no callback.
+     */
+    fun cancel() {
+        clear()
+        prompt.cancelAuthentication()
+    }
+
     private fun clear() {
         onSuccess = null
         onFailure = null
@@ -95,6 +106,13 @@ object FingerprintUnlock {
 
             /** Worth offering the prompt again: not after a permanent lockout or a sensor fault. */
             val retryable: Boolean get() = byUser || errorCode == BiometricPrompt.ERROR_LOCKOUT
+
+            /**
+             * The SYSTEM took the prompt down, not the user: the app left the screen, another
+             * app took the sensor, or the prompt came up before the window was ready (MOB-41).
+             * The login screen offers it again when it is next in front.
+             */
+            val bySystem: Boolean get() = errorCode == BiometricPrompt.ERROR_CANCELED
         }
         /** Not possible right now (no session, no biometric, Keystore refused). */
         class Unavailable(val message: String) : Result()

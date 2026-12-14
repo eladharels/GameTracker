@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Recompute every SHA-256 in gradle/verification-metadata.xml from the public repositories.
 
-Run by .github/workflows/verify-maven-hashes.yml on a GITHUB-HOSTED runner, whenever the file
-changes: the metadata is trust-on-first-use, written by whatever machine regenerated it, and
+Run by the `verify-hashes` job of .github/workflows/android.yml on a GITHUB-HOSTED runner, before
+the build and the publish (REV-11): the metadata is trust-on-first-use, written by whatever machine regenerated it, and
 this checks it from a machine that is not that one (CISO review, PR #15). Standard library only.
 
 Exit 1 when any artifact's hash differs from the file, or the artifact is in no repository.

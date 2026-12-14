@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { FaAndroid, FaDownload, FaExclamationCircle, FaSync } from 'react-icons/fa'
 import { api } from './api'
+import { APK_PATH, apkHref, apkVersionKey } from './apkLink'
 
 // My Account -> Android App (MOB-40).
 //
@@ -10,7 +11,6 @@ import { api } from './api'
 // not check" (anything else), so the page never offers a download that would save a 404
 // page as "gametracker.apk". It is not /api/, so api.js adds no CSRF header to it, and a
 // 404 here never touches the session (only a 401 does).
-export const APK_PATH = '/download/gametracker.apk'
 
 const formatSize = (bytes) => {
   const n = Number(bytes)
@@ -27,16 +27,25 @@ const formatDate = (httpDate) => {
 export default function MobileAppSection() {
   // 'checking' | 'available' | 'missing' | 'error'
   const [state, setState] = useState('checking')
-  const [meta, setMeta] = useState({ size: null, updated: null })
+  // Without a version from the server, this page load's own time: still a URL the browser
+  // has not cached (MOB-46).
+  const [loadedAt] = useState(() => String(Date.now()))
+  const [meta, setMeta] = useState({ size: null, updated: null, key: null })
 
   useEffect(() => {
     let live = true
-    api.head(APK_PATH)
+    // The check itself must not be answered from the browser's cache either: a stale 200
+    // would carry the OLD ETag into the link (MOB-46). A no-cache REQUEST header, not a
+    // one-off query: browsers then skip their copy, and Cloudflare only revalidates with
+    // the origin (measured: REVALIDATED), where a new query was a MISS that could fetch
+    // the whole APK from the origin on every visit (Architect review).
+    api.head(APK_PATH, { headers: { 'Cache-Control': 'no-cache' } })
       .then((res) => {
         if (!live) return
         setMeta({
           size: formatSize(res.headers?.['content-length']),
           updated: formatDate(res.headers?.['last-modified']),
+          key: apkVersionKey(res.headers),
         })
         setState('available')
       })
@@ -76,14 +85,14 @@ export default function MobileAppSection() {
           // save that error page as gametracker.apk. Opened normally, the browser shows the
           // real response instead (UI/UX review, PR #10).
           <p className="mobile-app-fallback">
-            <a className="mobile-app-inline-link" href={APK_PATH}>Try the download anyway</a>
+            <a className="mobile-app-inline-link" href={apkHref(loadedAt)}>Try the download anyway</a>
           </p>
         )}
 
         {state === 'available' && (
           <>
             <div className="mobile-app-actions">
-              <a className="ent-save-btn mobile-app-download" href={APK_PATH} download="gametracker.apk">
+              <a className="ent-save-btn mobile-app-download" href={apkHref(meta.key ?? loadedAt)} download="gametracker.apk">
                 <FaDownload aria-hidden="true" /> Download for Android
               </a>
               {details && <span className="mobile-app-meta">{details}</span>}

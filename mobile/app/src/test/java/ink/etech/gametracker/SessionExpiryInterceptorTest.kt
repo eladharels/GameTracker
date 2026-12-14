@@ -11,6 +11,7 @@ import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import java.io.IOException
+import kotlinx.coroutines.runBlocking
 
 class SessionExpiryInterceptorTest {
     private lateinit var server: MockWebServer
@@ -54,6 +55,25 @@ class SessionExpiryInterceptorTest {
         call(500, "Bearer tok-1")
         assertEquals("tok-1", store.token)
         assertEquals(0, ended)
+    }
+
+    // MOB-52: the sign-out's self-revoke answering 401 (revoked on the web) is not an expiry.
+    @Test fun aSignOutRevokingItselfIsNotAnExpiry() {
+        store.save("tok-1", "jane")
+        runBlocking { store.whileSigningOut("Bearer tok-1") { call(401, "Bearer tok-1") } }
+        assertEquals("tok-1", store.token)
+        assertEquals(0, ended)
+        // Lifted afterwards: the same token's next 401 is an expiry again.
+        call(401, "Bearer tok-1")
+        assertNull(store.token)
+        assertEquals(1, ended)
+    }
+
+    @Test fun onlyTheTokenBeingRevokedIsExempt() {
+        store.save("tok-2", "jane")
+        runBlocking { store.whileSigningOut("Bearer tok-1") { call(401, "Bearer tok-2") } }
+        assertNull(store.token)
+        assertEquals(1, ended)
     }
 
     @Test fun beingOfflineIsNotBeingSignedOut() {

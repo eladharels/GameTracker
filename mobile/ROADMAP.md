@@ -43,13 +43,13 @@ release. **Medium**: planned work. **Low**: cleanup or polish.
 
 | Section | Items | Done |
 |---|---|---|
-| SEC — Security | 9 | 0 (5 in PR #6) |
-| COR — Correctness | 9 | 0 |
-| ARC — Architecture & build | 8 | 0 |
-| UX — Design & accessibility | 9 | 0 |
-| **Total** | **35** | **0** |
+| SEC — Security | 9 | 9 |
+| COR — Correctness | 9 | 9 |
+| ARC — Architecture & build | 8 | 8 |
+| UX — Design & accessibility | 26 | 25 |
+| **Total** | **52** | **51** |
 
-By severity: **Critical 2 · High 7 · Medium 18 · Low 8**.
+Severity is stated in each item's heading.
 
 ---
 
@@ -1086,6 +1086,203 @@ By severity: **Critical 2 · High 7 · Medium 18 · Low 8**.
 
 ---
 
+### [x] MOB-41 High — Fingerprint unlock: data stops loading after a while, the prompt misbehaves
+- **Reported:** "after some time no data is loaded", fingerprint unlock "not working well", and
+  the UI "a little off or unresponsive".
+- **Causes found, and fixes:**
+  - **Dead pooled connections (the "no data" report).** After the phone slept, the app sat in
+    the background or the network changed, OkHttp reused a connection whose TCP path had died
+    silently. The read waited out the timeout and failed, and OkHttp does not retry a read
+    timeout, so every tab said "Couldn't load your library" until a manual refresh. Now:
+    `GameTrackerApp` evicts idle connections when the app returns to the foreground;
+    `IdempotentRetryInterceptor` retries a failed GET/HEAD ONCE on a fresh connection (never a
+    write, never on an HTTP status, never a cancelled call); explicit timeouts and HTTP/2 pings
+    in `ApiClient.buildClient`. `IdempotentRetryInterceptorTest` (MockWebServer) fails without it.
+  - **The prompt was started from `onCreate`.** On several phones it was cancelled at once
+    (`ERROR_CANCELED`) because the window was not ready. It now starts from the first `onResume`,
+    and if the system takes it down (the app left the screen mid-prompt) it is offered again on
+    return instead of leaving only a button.
+  - **Rotating, folding or resizing during the prompt** recreated `LoginActivity`; the answer
+    reached a new screen with no handler: the finger was accepted and nothing happened.
+    `LoginActivity` now handles those configuration changes itself (one scrolling column, no
+    landscape layout).
+  - **Silent "no prompt".** Fingerprint unlock turned on in Profile seals the session held then,
+    which after a sign-in with it off is the 12-hour JWT (the 30-day token is minted only at a
+    password sign-in, MOB-9). 12 hours later the prompt simply stopped appearing. The login screen
+    now says why in each case (expired, no usable fingerprint, signed out), and Profile says how
+    long it lasts (`SessionStore.hasSealedExpiredSession`/`sealedExpiry`, `SessionStoreTest`).
+  - **Password asked for a session the process still held.** Reopening from the launcher after
+    Back closed the main screen showed the password form although the in-memory session was live
+    (Recents would have gone straight in). With fingerprint unlock OFF it now goes straight in;
+    with it ON the fingerprint is still asked for.
+  - **Unresponsive feel.** "Signing in…" and "Checking session…" had no progress indicator and
+    the fields stayed editable: a progress indicator now shows and the fields lock while busy.
+    Each tab loaded twice on first show (`onViewCreated` and `onResume`), drawing twice and
+    flashing its failure snackbar twice; `onResume` alone loads now. A `MainActivity` restored
+    after process death with no session no longer restores its tabs just to discard them.
+- **Not done (needs a CISO design change):** minting the 30-day token when fingerprint unlock is
+  turned on from Profile (with a password confirmation). `test/runtime.test.js` pins that only
+  the password sign-in may adopt a token (MOB-9 review condition).
+
+### [x] MOB-42 Medium — Unreleased games offered status changes; backlog reordering was undiscoverable
+- **Asked for:** "games that are yet to be released shouldn't have the ability to change status",
+  and "change backlog game order ... drag it to be the first or second".
+- **Status:** an unreleased game's status is the server's conclusion from its release date
+  (MOB-13), kept until release day, when the 08:00 sweep moves it to Wishlist. Game Details still
+  offered the four choices beside the locked chip, and the long-press sheet offered them for
+  every game, so each tap came back "kept as Unreleased". Now `GameStatus.canChange` (tested)
+  decides: Game Details shows only the Unreleased chip with a line saying when it can change, and
+  the sheet says "Not released yet" with no choices, keeping the release-reminder button.
+- **Reorder:** dragging existed, but only from a small handle, only under the Backlog filter, with
+  nothing saying so, and long press opened the status sheet. Now, in the Backlog view:
+  - a long press on the card picks it up and drags it; a long press released without moving
+    still opens the sheet, so nothing is lost;
+  - a hint line says "Hold a game and drag it to change the order";
+  - the "#" positions update the moment the card is dropped, not after the server answers.
+  - The status sheet of any backlog game not already first, in any filter, has
+    **Move to top of backlog**: the whole order is rebuilt from the library
+    (`BacklogOrder.moveTo`, tested) and sent in one call (MOB-14). The handle and the
+    TalkBack Move up / Move down actions (MOB-30) are unchanged.
+
+### [x] MOB-43 High — A future game's status could be changed; search "crashed"; no crash reports
+- **Reported (with a screenshot):** a 2027 game set to Playing, and the app crashing on search.
+- **The screenshot was the OLD app.** Its "Status: Playing" snackbar was removed in PR #15, which
+  also changed the app id (MOB-20). Android keeps `com.example.gmaetrackermobile` and
+  `ink.etech.gametracker` as two apps with the same name and icon, so the owner was testing the
+  old one. `OldAppCheck` now says so at start and opens that app's settings page to uninstall it.
+  One named package in `<queries>`; no new permission.
+- **The lock now follows the DATE, as the server does.** MOB-42 locked only a row labelled
+  Unreleased. The server's `statusForDate` stores Unreleased for ANY write on a game whose date is
+  absent, unreadable or in the future, and such a row can still carry another status (set before
+  its date was known, or by the old app). `GameStatus.canChange(game)` follows the server's
+  `isReleased`, its leniency included, probed edge case by edge case (tested). Details shows the
+  current status locked with the reason and date; the sheet shows no choices and no "Mark as
+  Done", and neither status write path sends one. This is UX, never a control: the SERVER
+  enforces it, in `statusForDate` (CISO review).
+- **Search:** no deterministic crash found in the current app. One real latent crash fixed:
+  `onHiddenChanged` touched the adapter before its posted setup had run.
+- **Crash reports:** none existed, so a crash could only be guessed at. `CrashReport` saves the
+  type, the code locations and the build to no-backup storage; the next start offers
+  "Send report" (the user picks where, or not at all). Exception MESSAGES are never written,
+  except for `CrashFormat.MESSAGE_SAFE` programming-error types, cut to 200 characters (tested).
+  R8 keeps the app's own class and member NAMES (`-keepnames`), so a report is readable without
+  a mapping file; the source is public, so the obfuscation hid nothing.
+
+### [x] MOB-44 Medium — A crash report was lost if its notice timed out
+- **Reported:** search still crashes; an unreleased game still offers other statuses.
+- **The status report matches build 1.0.80, not 1.0.87.** 1.0.87 shows one locked status for an
+  unreleased game and refuses the write on both paths; its CI run published versionCode 87. The
+  likeliest cause: the browser saves each download as `gametracker (n).apk`, and reopening the
+  first file reinstalls 1.0.80 (Android will not downgrade, so nothing changes). Profile shows
+  the running version ("GameTracker 1.0.N").
+- **The search crash** was not found by a first reading of the whole path; the Architect review
+  found it (MOB-45). 1.0.87's report would have named it, but its start-up
+  notice DELETED the report when its 10 s ran out. Now the notice shows once per report and the
+  report waits in Profile ("Send crash report", "Discard crash report") until discarded or
+  replaced by a newer crash. Sending never deletes it: backing out of the share sheet would lose
+  it (UI/UX review). "Remove my data from this phone" removes it too (CISO review).
+
+### [x] MOB-45 Critical — Every search that found games crashed the app
+- **Cause:** `LibraryMatch`'s whitespace pattern was `(?U)[\s\uFEFF]+`. `(?U)` (Unicode
+  character classes) exists on the desktop JVM, where the unit tests run, but not in Android's
+  regex engine (ICU), which rejects the pattern with `U_REGEX_RULE_SYNTAX`. The object's static
+  initialiser therefore threw `ExceptionInInitializerError` the first time it was touched: by
+  the "In library" badge as the first search result row was drawn. A search with no results
+  did not crash. Present since MOB-10 (2026-09-27); CI was green throughout.
+- **Fix:** JavaScript's `\s` set spelled out, `[\s\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]+`,
+  compiled against ICU 74 (Android 15's) and the JVM; the shared vectors still pass
+  (`LibraryMatchTest`). `test/runtime.test.js` now rejects an inline `(?U)` and the
+  `UNICODE_CHARACTER_CLASS` / `CANON_EQ` flags anywhere in the app (mutation-checked): no JVM
+  test can see this class of bug.
+
+### [x] MOB-46 High — Phones downloaded an old APK for hours after a new one was published
+- **Found by downloading the served file:** the origin served 1.0.92 correctly, but the site is
+  behind Cloudflare, whose Browser Cache TTL rewrites nginx's `Cache-Control: no-cache` to
+  `max-age=14400`. Cloudflare's edge revalidates (`cf-cache-status: REVALIDATED`); the PHONE's
+  browser does not, and handed back its first download (1.0.80) for four hours. The owner
+  installed it three times and reported bugs fixed since (MOB-42, MOB-43, MOB-45).
+- **Fix (web):** My Account's download link is `/download/gametracker.apk?v=<ETag>`
+  (`frontend/src/apkLink.js`, tested): every publish is a URL no browser has cached. The HEAD
+  that reads the ETag carries a one-off `?check=` so it cannot be a cached answer either.
+  nginx's exact-match location ignores the query (checked live).
+- **Operator, recommended:** Cloudflare → Caching → Configuration → Browser Cache TTL →
+  "Respect Existing Headers", so the bare URL (README, a shared link) is fresh too.
+
+### [x] MOB-47 Critical — Every website deploy since PR #24 was skipped (Semgrep)
+- **Cause:** PR #24 (MOB-41) added a `configChanges` paragraph to the comment above
+  `LoginActivity` in `AndroidManifest.xml`, BELOW its `nosemgrep:` line. Semgrep honours the
+  suppression only on the line directly above a finding, so the long-accepted
+  `exported_activity` finding came back as blocking: SAST failed on every push to `main`
+  (#24-#28) and the smoke test and deploy were skipped. Production kept running #22's images.
+  The Android pipeline, which Semgrep does not gate, stayed green, so nothing looked wrong.
+- **Fix:** the paragraph moved to its own comment above; `nosemgrep` is the last line before
+  `<activity>` again. Checked with Semgrep 1.178.0 (CI's pin) and a local rule with the same
+  id: the old layout gives the one blocking finding, the new one none.
+- **Guard:** `test/runtime.test.js` fails when the line above any exported `<activity>` is not
+  its `nosemgrep` (mutation-checked against the broken layout), so a PR sees it, not `main`.
+
+### [x] MOB-48 Medium — A password sign-in can hang on "Signing in…" if the user leaves mid-way
+- **Found by:** the repository review of 2026-12 (root `ROADMAP.md` REV-14). Not built or run.
+- **Where:** `LoginActivity.kt` (the prompt after login, revoke and mint) → `FingerprintUnlock.kt`.
+- **Cause:** androidx.biometric 1.1.0's `authenticate` does nothing once the activity's state
+  is saved (it logs "Called after onSaveInstanceState()" and never calls back). Press Home
+  during the slow token mint: on return the screen is locked on "Signing in…", and the 30-day
+  token sits in memory unsealed.
+- **Fix:** start the prompt from a resumed state (`lifecycle.withResumed { }` or the existing
+  first-resume path); the same for `sealThen`.
+- **Fixed (2026-12-13):** `afterPasswordSignIn` waits for `lifecycle.withResumed { }` after the
+  mint and before anything else, so every prompt after it (the seal of the minted token and
+  `sealThen`) starts in front. Nothing is adopted while it waits: the session is still the JWT
+  and the minted id is already recorded, so a screen that never comes back leaves the next
+  sign-in to revoke it. Kotlin-parsed here; not built locally (no Android SDK in that session), CI builds it.
+
+### [x] MOB-49 Medium — Removing a game while the app is in the background reports a false failure
+- **Where:** `GameDetailsFragment.kt`, `popBackStack()` after a successful DELETE.
+- **Cause:** it runs after the activity saved its state, throws `IllegalStateException`, and
+  the outer `catch` shows "Couldn't remove the game" for a game the server already removed.
+- **Fix:** pop once started again (`withStarted { }`), or skip the pop when `isStateSaved`.
+- **Fixed (2026-12-13):** the pop moved out of the `try` and waits for
+  `viewLifecycle.withStarted { }`. If the screen is recreated first, MOB-51 brings it back
+  without the library actions. Kotlin-parsed here; not built locally (no Android SDK in that session), CI builds it.
+
+### [x] MOB-50 Medium — Rotating during Profile's "Turn on fingerprint unlock" prompt loses the result
+- **Where:** `ProfileFragment.kt`. MainActivity is recreated on rotation (LoginActivity is not,
+  MOB-41); the surviving prompt reports to a fresh `CryptoPrompt` with empty callbacks.
+- **Fix:** re-issue or cancel the pending request on recreation, as MOB-41 did for login.
+- **Fixed (2026-12-13), by cancelling:** Profile saves whether its "Turn on" prompt is up; a
+  recreated Profile cancels the surviving prompt (`CryptoPrompt.cancel()`), says "Fingerprint
+  unlock wasn't turned on. Try again." and shows the switch as it is. Re-issuing was rejected:
+  the cancel's `ERROR_CANCELED` could reach the new request and turn it off again. Kotlin-parsed here; not built locally (no Android SDK in that session), CI builds it.
+
+### [x] MOB-51 Low — Game Details shows stale state after rotation or a theme change
+- **Where:** `GameDetailsFragment.kt`: `currentGame` and `inLibrary` come only from
+  `arguments`, so an add, status change or refresh made on screen is lost on recreation.
+- **Fix:** write them back into `arguments` when they change.
+- **Fixed (2026-12-13):** `rememberState()` writes `currentGame` and `inLibrary` back after an
+  add, a status change, a refresh and a removal. Kotlin-parsed here; not built locally (no Android SDK in that session), CI builds it.
+
+### [x] MOB-52 Low — Signing out can say "Your session expired"
+- **Where:** `SignOut.kt` → `SessionExpiryInterceptor`. The self-revoke answering 401 (the token
+  was revoked on the web) ends the session first, so login shows the expired notice.
+- **Fix:** let the self-revoke skip the interceptor's session ending (a request tag).
+- **Fixed (2026-12-13), without a tag** (a tag would change `GameTrackerApi.kt` and so the
+  contract the backend gates): `SessionStore.whileSigningOut(bearer)` marks that one bearer
+  while the self-revoke runs, and `clearIfCurrent` ignores its 401s then; `SignOut.leave()`
+  ends the session as before. Two JVM tests in `SessionExpiryInterceptorTest`: the
+  self-revoke's 401 ends nothing, the mark is lifted afterwards, and another token's 401 still
+  ends its session. Kotlin-parsed here; not built locally (no Android SDK in that session), CI builds it.
+- **Review follow-ups (2026-12-13):**
+  - CISO: a sign-out abandoned mid-revoke (screen destroyed, or already finishing) left the
+    session alive on the phone. `SignOut.finish` now ends it in a `finally` whenever the
+    session is still the one being signed out.
+  - UI/UX (MOB-49/51): a removal finished in the background is confirmed and closed once the
+    screen is started; a screen recreated before that closes itself (`ARG_REMOVED`); Remove
+    shows "Removing…" and is disabled while it runs; the removed game keeps no status.
+  - UI/UX (MOB-50): the copy is the existing stem, "Fingerprint unlock not turned on. Try
+    again." `mobile/CLAUDE.md` UI Patterns records both rules.
+  - Not changed (CISO, MOB-48): adopting the token inside `withResumed`. Nothing suspends
+    between `withResumed` returning and the prompt, so there is no window to close.
+
 ## Operational notes
 
 - **Android CI runs on the production host.** `.github/workflows/android.yml` (PR #6) runs on
@@ -1147,3 +1344,15 @@ By severity: **Critical 2 · High 7 · Medium 18 · Low 8**.
 | MOB-10 | #8 | 2026-09-27 | `LibraryMatch.kt`, the third copy of the shared rule, run over the same vectors (JSON copy pinned equal to `test/library-match-vectors.js`). Owned search results show "In library · Status" instead of Add; every add re-checks a FRESH library and refuses to post when that check fails |
 | MOB-11 | #8 | 2026-09-27 | Invented hours, progress, genre and default ratings removed. Home shows the wishlist count, Insights games tracked and release years, details the year only. Rating and notes are labelled "this device". Pinned: nothing may be derived from a hash of the id |
 | MOB-12 | #8 | 2026-09-27 | `PendingRemovals`: the undo window and the DELETE run in a process-lifetime scope, never from `Snackbar.onDismissed`; Undo only cancels; a reload keeps pending removals hidden. `PendingRemovalsTest` (JVM, no Robolectric: no new dependency) |
+| MOB-41 | — | 2026-11-29 | Stale pooled connections evicted on foreground and a failed GET retried once (`IdempotentRetryInterceptor`, tested); fingerprint prompt started from `onResume`, re-offered after a system cancel, kept across rotation; the login screen says why no prompt came; progress while signing in; one load per tab show |
+| MOB-42 | — | 2026-11-29 | Unreleased games offer no status change (Details and the sheet say why; `GameStatus.canChange`). Backlog: long-press drag on the card, a hint, positions update on drop, "Move to top of backlog" from any filter (`BacklogOrder.moveTo`) |
+| MOB-43 | — | 2026-11-29 | Status locked by the release DATE like the server (`GameStatus.canChange(game)`); the old pre-MOB-20 app detected and offered for removal; crash reports kept on the phone and shared only by the user (`CrashReport`/`CrashFormat`, messages excluded); a Search lateinit crash fixed |
+| MOB-44 | — | 2026-11-29 | Crash report kept until discarded: notice once per report, then Profile -> Send / Discard; never deleted by sharing |
+| MOB-45 | — | 2026-11-29 | Search crash: `(?U)` regex rejected by Android's ICU; spelled-out whitespace class (ICU-checked) and a source pin against Java-only regex flags |
+| MOB-46 | — | 2026-11-29 | Download link keyed by the APK's ETag (`?v=`), so Cloudflare's 4-hour browser cache can never hand a phone an old build |
+| MOB-47 | — | 2026-11-29 | `nosemgrep` back directly above the exported launcher (Semgrep-checked); pinned in runtime.test.js. Unblocks the website deploy |
+| MOB-48 | — | 2026-12-13 | The post-sign-in fingerprint prompt waits for the screen to be resumed (`withResumed`), so leaving mid-mint no longer strands "Signing in…" |
+| MOB-49 | — | 2026-12-13 | Details' pop after a removal waits for `withStarted`, outside the `try`: no false "Couldn't remove" for a game the server removed |
+| MOB-50 | — | 2026-12-13 | A Profile recreated mid "Turn on" cancels the orphaned prompt and says so (`CryptoPrompt.cancel`) |
+| MOB-51 | — | 2026-12-13 | Details writes its game and library state back into `arguments` (`rememberState`), so rotation keeps on-screen changes |
+| MOB-52 | — | 2026-12-13 | The sign-out's self-revoke 401 is not an expiry (`SessionStore.whileSigningOut`, JVM-tested) |

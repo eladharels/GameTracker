@@ -488,6 +488,66 @@ checkAsync('five wrong passwords lock the gate, and bcrypt stops being reachable
     'verifyPassword still ran while locked out — the bcrypt DoS is not actually bounded');
 });
 
+// A CONCURRENT burst, not a sequence. The check is slow (bcrypt, an LDAP bind) and the
+// counter used to move only after it, so every request already in flight passed a counter
+// that still read 0: 30 parallel mints were 30 password guesses against a budget of 5.
+checkAsync('a burst of concurrent password checks gets no more guesses than the budget', async () => {
+  const usersService = require('../services/users');
+  const authService = require('../services/auth');
+  const realVerify = usersService.verifyPassword;
+  const realCreate = authService.createToken;
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  let verified = 0;
+  usersService.verifyPassword = async () => { verified++; await gate; return { ok: false, reason: 'wrong_password' }; };
+  authService.createToken = async () => { throw new Error('must not be reached'); };
+  const quiet = console.log; console.log = () => {};
+  try {
+    const responses = [];
+    for (let i = 0; i < 30; i++) {
+      const res = recordingRes();
+      responses.push(res);
+      handlerFor('post', '/api/user/me/tokens')(
+        { body: { name: 'x', password: `guess-${i}` }, user: { id: 4343, username: 'burst', can_manage_users: false } }, res);
+    }
+    await new Promise((r) => setImmediate(r));
+    assert.strictEqual(verified, 5, `${verified} concurrent password checks ran; the budget is 5`);
+    assert.strictEqual(responses.filter((r) => r.statusCode === 429).length, 25, 'the rest were not refused');
+    release();
+    for (let i = 0; i < 4; i++) await new Promise((r) => setImmediate(r));
+    assert.strictEqual(responses.filter((r) => r.statusCode === 403).length, 5);
+  } finally {
+    usersService.verifyPassword = realVerify; authService.createToken = realCreate; console.log = quiet;
+  }
+
+  // The same for the login route: the service is the slow part there.
+  const loginService = require('../services/login');
+  const realAuth = loginService.authenticate;
+  let release2;
+  const gate2 = new Promise((r) => { release2 = r; });
+  let checked = 0;
+  loginService.authenticate = async (args, { limits }) => {
+    checked++; await gate2; limits.fail(); return { status: loginService.OUTCOMES.INVALID };
+  };
+  console.log = () => {};
+  try {
+    const pending = [];
+    const responses = [];
+    for (let i = 0; i < 30; i++) {
+      const res = recordingRes();
+      responses.push(res);
+      pending.push(handlerFor('post', '/api/auth/login')(
+        { body: { username: `burst-${i}`, password: 'wrong' }, headers: {}, ip: '203.0.113.120', connection: {} }, res));
+    }
+    await new Promise((r) => setImmediate(r));
+    // 30 accounts, so the ADDRESS budget is what binds here: 20 (REV-9).
+    assert.strictEqual(checked, 20, `${checked} concurrent logins reached the password check from one IP; the budget is 20`);
+    release2();
+    await Promise.all(pending);
+    assert.strictEqual(responses.filter((r) => r.statusCode === 429).length, 10);
+  } finally { loginService.authenticate = realAuth; console.log = quiet; }
+});
+
 checkAsync('the token gate and the LOGIN limiter do not share a budget', async () => {
   // Keyed on user id, in its own namespace. If they shared keys, five fat-fingered
   // attempts on the token form would lock the account out of signing in — and an
@@ -766,6 +826,43 @@ checkAsync('the 11th test notification in the window is 429, keyed per user', as
   assert.ok(call(91002).passed, "one user's budget throttled another user");
 });
 
+checkAsync('a failed test notification answers 500 with fixed text, never the exception', async () => {
+  const notifications = require('../services/notifications');
+  const real = notifications.channelsForId;
+  notifications.channelsForId = async () => { throw new Error('relation "users" does not exist (secret detail)'); };
+  const quiet = console.error; console.error = () => {};
+  try {
+    const res = recordingRes();
+    await handlerFor('post', '/api/admin/test-notification')(
+      { body: { service: 'both', gameId: 'igdb_1', gameName: 'Hades' }, user: { id: 91003, username: 'jane', can_manage_users: false } }, res);
+    assert.strictEqual(res.statusCode, 500, 'the status moved (v1 is frozen)');
+    assertKeys(res.body, ['error'], 'test-notification 500');
+    assert.ok(!/relation|secret detail/.test(res.body.error), `the 500 echoed the exception: ${res.body.error}`);
+  } finally { notifications.channelsForId = real; console.error = quiet; }
+});
+
+checkAsync('library notifications carry the name AS STORED, never the raw request value', async () => {
+  const dbMod = require('../db');
+  const libraryService = require('../services/library');
+  const notifications = require('../services/notifications');
+  const realGet = dbMod.get; const realUpsert = libraryService.upsertGame; const realNotify = notifications.notifyLibraryEvent;
+  dbMod.get = (sql, params, cb) => cb(null, { id: 77, username: params[0] });
+  // What upsertGame stored (its own test pins that this is the sanitised name).
+  libraryService.upsertGame = async () => ({ status: 'wishlist', coerced: false, events: ['added'], gameName: 'Line one line two' });
+  const sent = [];
+  notifications.notifyLibraryEvent = async (type, game) => { sent.push(game.gameName); };
+  try {
+    const raw = `Line one\nline two${'x'.repeat(90 * 1024)}`;
+    const res = recordingRes();
+    handlerFor('post', '/api/user/:username/games')(
+      { params: { username: 'jane' }, body: { gameId: 'igdb_1', gameName: raw, status: 'wishlist' }, user: { id: 77, username: 'jane' } }, res);
+    for (let i = 0; i < 6; i++) await new Promise((r) => setImmediate(r));
+    assert.strictEqual(res.statusCode, 200);
+    assert.strictEqual(sent.length, 1, 'no notification was sent');
+    assert.strictEqual(sent[0], 'Line one line two', `the adapter notified the request's name (${sent[0].length} characters), not the stored one`);
+  } finally { dbMod.get = realGet; libraryService.upsertGame = realUpsert; notifications.notifyLibraryEvent = realNotify; }
+});
+
 checkAsync('the 61st crack-status check in the window is 429 {error}, keyed per user (SEC-15)', async () => {
   const { app } = require('../index.js');
   const layer = (app.router || app._router).stack.find((l) => l.route
@@ -972,7 +1069,7 @@ checkAsync('outage retries never lock the ACCOUNT out, but still count against t
   }
   // Many accounts from ONE address: the IP budget still applies, so an outage is no spray window.
   let throttled = false;
-  for (let i = 0; i < 8 && !throttled; i++) {
+  for (let i = 0; i < 25 && !throttled; i++) {
     const { res } = await ldapLoginAs(`spray${i}`, undefined, '198.51.100.99', { verify: UNREACHABLE });
     throttled = res.statusCode === 429;
   }
@@ -1676,13 +1773,37 @@ checkAsync('five wrong passwords lock the account out (429 + Retry-After); a suc
     assert.strictEqual(locked.statusCode, 429, 'five failures did not lock the account -- the limiter is not wired');
     assert.ok(Number(locked.headers['retry-after']) > 0, 'the lockout carries no Retry-After');
     assertKeys(locked.body, ['error'], 'lockout');
-    // Four failures, a success, four more: the success must have cleared the first four.
+    // Four failures, a success, four more FROM ANOTHER ADDRESS: the success must have
+    // cleared the ACCOUNT's first four (a fresh IP has none of its own to spend).
     for (let i = 0; i < 4; i++) await attempt('lockout-b', 'wrong', '203.0.113.91');
     assert.strictEqual((await attempt('lockout-b', 'right-pw', '203.0.113.91')).statusCode, 200);
     for (let i = 0; i < 4; i++) {
-      assert.strictEqual((await attempt('lockout-b', 'wrong', '203.0.113.91')).statusCode, 401,
-        'a success did not clear the failure count');
+      assert.strictEqual((await attempt('lockout-b', 'wrong', '203.0.113.92')).statusCode, 401,
+        'a success did not clear the account\'s failure count');
     }
+    // ...and it must NOT have cleared the IP's. Four guesses at four accounts, then a
+    // login to the attacker's own: that reset the IP counter, so one address could spray
+    // passwords without limit while each victim saw too few failures to lock.
+    // The address budget is 20 (REV-9): 19 guesses at 19 accounts, a login to the
+    // attacker's own, the 20th guess, and then the address is refused.
+    for (let i = 1; i <= 19; i++) {
+      assert.strictEqual((await attempt(`spray-${i}`, 'wrong', '203.0.113.93')).statusCode, 401, `spray guess ${i}`);
+    }
+    assert.strictEqual((await attempt('spray-own', 'right-pw', '203.0.113.93')).statusCode, 200);
+    assert.strictEqual((await attempt('spray-20', 'wrong', '203.0.113.93')).statusCode, 401, 'the 20th failure');
+    assert.strictEqual((await attempt('spray-21', 'right-pw', '203.0.113.93')).statusCode, 429,
+      'a success on one account cleared the IP\'s failures on the others (password spraying)');
+    // A shared NAT (REV-9): five people behind one address each mistype once; a sixth
+    // still signs in. At an address budget of 5 the whole office was locked out.
+    for (const person of ['nat-1', 'nat-2', 'nat-3', 'nat-4', 'nat-5']) {
+      assert.strictEqual((await attempt(person, 'wrong', '203.0.113.94')).statusCode, 401);
+    }
+    assert.strictEqual((await attempt('nat-6', 'right-pw', '203.0.113.94')).statusCode, 200,
+      'five typos by five people behind one address locked everyone out');
+    // ...and one ACCOUNT still locks at 5 from that same address.
+    for (let i = 0; i < 5; i++) await attempt('nat-1', 'wrong', '203.0.113.94');
+    assert.strictEqual((await attempt('nat-1', 'right-pw', '203.0.113.94')).statusCode, 429,
+      'the account budget no longer binds behind a shared address');
   } finally { dbMod.get = realGet; settingsStore.loadSettings = realLoad; console.log = quiet; }
 });
 

@@ -119,7 +119,9 @@ class SearchFragment : Fragment() {
             }
             return
         }
-        if (view == null) return
+        // Set up in a posted runnable (onViewCreated): a tab shown again before it ran had no
+        // adapter yet, and touching it crashed (MOB-43). The badges load with the first search.
+        if (view == null || !::gameAdapter.isInitialized) return
         if (::searchHistoryScroll.isInitialized && currentQuery.isEmpty()) renderHistoryChips()
         viewLifecycleOwner.lifecycleScope.launch {
             fetchLibrary()?.let { library = it; if (view != null) gameAdapter.notifyDataSetChanged() }
@@ -282,6 +284,7 @@ class SearchFragment : Fragment() {
 
     private fun clearSearch() {
         searchJob?.cancel()
+        view?.findViewById<View>(R.id.searchProgress)?.visibility = View.GONE
         currentQuery = ""
         searchResultsHeader.visibility = View.GONE
         errorState.visibility = View.GONE
@@ -308,6 +311,8 @@ class SearchFragment : Fragment() {
             tvStateBody.text = ""
             btnRetry.isEnabled = false
         }
+        val progress = view?.findViewById<View>(R.id.searchProgress)
+        progress?.visibility = View.VISIBLE
         searchJob?.cancel()
         searchJob = viewLifecycleOwner.lifecycleScope.launch {
             // The badges' library copy is read IN PARALLEL with the search (MOB-39), not after.
@@ -316,6 +321,7 @@ class SearchFragment : Fragment() {
             // On failure keep the last copy.
             if (result is SearchResult.Found) freshLibrary.await()?.let { library = it } else freshLibrary.cancel()
             if (!isAdded || view == null || query != currentQuery) return@launch   // superseded
+            progress?.visibility = View.GONE
             showResult(result, query)
         }
     }

@@ -45,7 +45,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
+        // MOB-41: restored from Recents after Android killed the process, the session (held in
+        // memory, MOB-6) is gone. The old tabs are then NOT restored: they would be created
+        // against no session only to be thrown away on the way to the login screen.
+        val live = Session.get(this).hasLiveToken(skewSeconds = 0)
+        super.onCreate(if (live) savedInstanceState else null)
         // No live session, no main screen (MOB-2). This also covers a process restored from
         // Recents after the session was ended elsewhere.
         if (!ensureLiveSession()) return
@@ -95,6 +99,9 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+        // MOB-43: once per fresh start, the one notice that matters most. A crash report first
+        // (the user chooses whether to send it); otherwise an old copy of the app still installed.
+        if (savedInstanceState == null && !intent.getBooleanExtra(EXTRA_OFFLINE, false)) showStartupNotice()
         if (intent.getBooleanExtra(EXTRA_OFFLINE, false)) {
             // A snackbar over the nav, like every other notice in the app (MOB-36; was a Toast).
             val nav = findViewById<View>(R.id.bottom_navigation)
@@ -109,6 +116,48 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         ensureLiveSession()
+        // Back from uninstalling the old app: its notice goes too (UI/UX review, MOB-43).
+        if (oldAppNotice?.isShown == true && !OldAppCheck.isInstalled(this)) oldAppNotice?.dismiss()
+    }
+
+    private var oldAppNotice: com.google.android.material.snackbar.Snackbar? = null
+
+    private fun showStartupNotice() {
+        val nav = findViewById<View>(R.id.bottom_navigation)
+        val report = CrashReport.pending(this)
+        if (report != null && !CrashReport.wasOffered(this)) {
+            com.google.android.material.snackbar.Snackbar.make(nav, "GameTracker closed unexpectedly. Send a report now, or later from Profile.",
+                com.google.android.material.snackbar.Snackbar.LENGTH_INDEFINITE)
+                // Timed, not indefinite: TalkBack users cannot swipe it away. Material lengthens
+                // it for accessibility timeouts (UI/UX review).
+                .setDuration(10_000)
+                .setAnchorView(nav)
+                .setAction("Send report") { startActivity(CrashReport.shareIntent(report)) }
+                .also { SnackbarHelper.applyStyle(it) }
+                // MOB-44: the notice is shown once per report; the report itself stays, in
+                // Profile -> "Send crash report", until discarded or replaced by a newer crash.
+                .addCallback(object : com.google.android.material.snackbar.BaseTransientBottomBar.BaseCallback<com.google.android.material.snackbar.Snackbar>() {
+                    override fun onDismissed(bar: com.google.android.material.snackbar.Snackbar?, event: Int) {
+                        // Never deleted here, even when sent: backing out of the share sheet would
+                        // lose it. It waits in Profile until discarded (UI/UX review, MOB-44).
+                        if (event != DISMISS_EVENT_CONSECUTIVE) CrashReport.markOffered(this@MainActivity)
+                    }
+                })
+                .show()
+            return
+        }
+        if (OldAppCheck.isInstalled(this)) {
+            com.google.android.material.snackbar.Snackbar.make(nav,
+                "An old copy of GameTracker is still installed. Remove it so you don't open it by mistake.",
+                com.google.android.material.snackbar.Snackbar.LENGTH_INDEFINITE)
+                .setAnchorView(nav)
+                .setAction("Remove") {
+                    try { startActivity(OldAppCheck.settingsIntent()) } catch (e: android.content.ActivityNotFoundException) { }
+                }
+                .also { SnackbarHelper.applyStyle(it) }
+                .also { oldAppNotice = it }
+                .show()
+        }
     }
 
     /** False (and on the way to the login screen) when there is no live session. */
@@ -147,8 +196,21 @@ class MainActivity : AppCompatActivity() {
         bottomNav.setOnItemSelectedListener { item ->
             when (item.itemId) {
                 R.id.navigation_home, R.id.navigation_search, R.id.navigation_library,
-                R.id.navigation_insights, R.id.navigation_profile -> { loadFragmentForTab(item.itemId); true }
+                R.id.navigation_insights, R.id.navigation_profile -> {
+                    loadFragmentForTab(item.itemId); true
+                }
                 else -> false
+            }
+        }
+        // Tapping the tab you are on takes you to its top, as in every Google app. It did nothing.
+        bottomNav.setOnItemReselectedListener {
+            val fm = supportFragmentManager
+            if (fm.backStackEntryCount > 0) {
+                // On Game Details: the tab is underneath, so go back to it.
+                fm.popBackStack()
+            } else {
+                fm.fragments.firstOrNull { it.isVisible && it.tag?.startsWith(TAB_PREFIX) == true }
+                    ?.view?.let(::scrollToTop)
             }
         }
     }
@@ -202,6 +264,7 @@ class MainActivity : AppCompatActivity() {
         val tag = TAB_PREFIX + tabId
         try {
             val tx = fm.beginTransaction().setReorderingAllowed(true)
+                .setCustomAnimations(R.anim.fade_through_in, R.anim.fade_through_out)
             val target = fm.findFragmentByTag(tag)
             fm.fragments.filter { it.tag?.startsWith(TAB_PREFIX) == true && it !== target && !it.isHidden }
                 .forEach { tx.hide(it) }
@@ -211,6 +274,26 @@ class MainActivity : AppCompatActivity() {
             android.util.Log.e("MainActivity", "Error showing tab: ${e.message}", e)
             loadFragment(newTab(tabId))
         }
+    }
+
+    /** The first scrolling container in [root], smooth-scrolled to its top. */
+    private fun scrollToTop(root: View) {
+        when (root) {
+            is androidx.recyclerview.widget.RecyclerView -> { root.smoothScrollToPosition(0); return }
+            is androidx.core.widget.NestedScrollView -> { root.smoothScrollTo(0, 0); return }
+            is android.widget.ScrollView -> { root.smoothScrollTo(0, 0); return }
+            is ViewGroup -> for (i in 0 until root.childCount) {
+                val child = root.getChildAt(i)
+                if (child.visibility == View.VISIBLE && containsScroller(child)) { scrollToTop(child); return }
+            }
+        }
+    }
+
+    private fun containsScroller(v: View): Boolean = when (v) {
+        is androidx.recyclerview.widget.RecyclerView, is androidx.core.widget.NestedScrollView,
+        is android.widget.ScrollView -> true
+        is ViewGroup -> (0 until v.childCount).any { v.getChildAt(it).visibility == View.VISIBLE && containsScroller(v.getChildAt(it)) }
+        else -> false
     }
 
     private fun newTab(tabId: Int): Fragment = when (tabId) {
