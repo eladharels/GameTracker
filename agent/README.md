@@ -1,0 +1,102 @@
+# GameTracker Agent (Windows)
+
+The program that runs on your gaming PC. It finds your installed games, backs up their save
+files to your GameTracker server, and answers the web app's requests while it is online.
+`PLAN.md` holds the design and the owner's decisions. `SPIKE.md` records what Ludusavi 0.31
+really does.
+
+This is **AG-3 part 1**: the core library and a command-line host, `gt-agent`. The window and
+tray icon are part 2. Restore is AG-5: until then the agent refuses a restore request from the
+web app and reports `failed` / `other`.
+
+## Layout
+
+| Path | What it is |
+|---|---|
+| `src/GameTracker.Agent.Core` | Everything that is not a user interface: the server client (`Api/`), pairing, the launcher scanners (`Games/`), Ludusavi (`Ludusavi/`), packing and upload (`Backup/`), the agent's files (`Storage/`), and `AgentService` (scan, backup, heartbeat, commands) |
+| `src/GameTracker.Agent.Cli` | `gt-agent`, a thin host over `AgentService` |
+| `tests/GameTracker.Agent.Tests` | xunit tests. No network, no registry, no Ludusavi |
+| `ludusavi.json` | The ONE Ludusavi pin: version, release zip URL, zip SHA-256 and exe SHA-256. Embedded in the agent, and read by CI |
+| `ci/check-backup.js` | CI only: opens a stored backup and checks what it holds |
+
+## Using the CLI
+
+```text
+gt-agent pair --server https://games.example.com --user alice [--name "Gaming PC"]
+gt-agent add-folder "D:\Games"                       # each sub-folder is a game
+gt-agent add-custom "My Game" "C:\Users\me\Saved Games\My Game"
+gt-agent scan                                        # find games and saves; report them
+gt-agent status                                      # pairing, last scan, each game
+gt-agent backup "steam:570"                          # one game, by the key `status` shows
+gt-agent run                                         # stay connected (heartbeat, commands)
+gt-agent forget                                      # delete the token here
+```
+
+- **Password.** `pair` reads it from `GT_AGENT_PASSWORD`, or asks for it. It is used for the
+  sign-in and the pairing call, and never stored.
+- **Exit codes.** 0 means OK, 1 failed, 2 a usage error, 3 not paired or the token was revoked.
+- **Data folder.** Default `%APPDATA%\GameTracker Agent`; override with `--data-dir`. It holds:
+  - `settings.json` (no secrets) and `state.json`;
+  - `token.bin`, the agent token, DPAPI-protected for the current Windows user;
+  - Ludusavi's config and its local copy of the latest backup.
+
+## Rules the code keeps
+
+- **The server address.**
+  - It must be `https://`. Plain `http://` is allowed only to this computer itself, because the
+    agent token never expires and is sent on every request.
+  - Redirects are not followed.
+- **Ludusavi.**
+  - It runs only after its SHA-256 matches the pin in `ludusavi.json`.
+  - It always runs with the agent's own `--config` and with stdin closed.
+  - Its arguments are passed as a list, and game titles come after `--`.
+  - It is told not to download its manifest, except by the explicit `manifest update` the agent
+    runs at most weekly.
+  - `--ludusavi-unpinned` skips the hash check. It exists for development only.
+- **Custom save folders.**
+  - They are written as escaped globs, because Ludusavi reads custom paths as globs and
+    `Game [GOTY]` would otherwise match `Game G`.
+  - Every YAML value is double-quoted and escaped.
+  - Registry saves are not backed up (PLAN R5).
+- **What is uploaded.** Exactly two files: Ludusavi's `mapping.yaml` and its zip for the game,
+  packed deterministically. An unchanged game is not uploaded again.
+
+## Building and testing
+
+Install the .NET 8 SDK; `global.json` accepts any 8.0 feature band.
+
+```bash
+cd agent
+dotnet test                      # restore, build, 78 unit tests
+```
+
+Restores are locked to `packages.lock.json` when `CI=true`. After changing a package
+reference, run `dotnet restore --force-evaluate` and commit the lock files.
+
+CI is `.github/workflows/agent.yml`, on GitHub-hosted `windows-latest` only. It must never run
+on the self-hosted runner, which is the production host, because it downloads and runs a
+third-party binary; `test/runtime.test.js` pins that. The job:
+
+1. Builds the agent and runs the unit tests.
+2. Downloads the Ludusavi release zip and checks its SHA-256 BEFORE extracting, then checks the
+   exe's SHA-256.
+3. Starts the backend and a throwaway Postgres on the runner.
+4. Drives the real `gt-agent` through pairing, a scan, a backup, an unchanged re-backup, a
+   changed backup, a queued rescan and a revoked token.
+
+## The Ludusavi pin
+
+Ludusavi's releases publish no checksums, so the pin was taken by trust on first use: the
+GitHub-hosted runner downloaded the release from `github.com/mtkennerly/ludusavi` over HTTPS,
+and the hashes it printed went into `ludusavi.json`.
+
+To upgrade Ludusavi:
+
+1. Change `version` and `zipUrl`.
+2. Set both hashes to 64 zeros.
+3. Push. The job prints the new zip hash and stops.
+4. Pin the zip hash and push again. The job prints the exe hash and stops.
+5. Pin the exe hash.
+
+Read Ludusavi's changelog for changes to the CLI or the `--api` output first. `SPIKE.md` lists
+what the agent relies on.
