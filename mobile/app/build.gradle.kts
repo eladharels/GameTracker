@@ -18,7 +18,8 @@ fun apiBaseField(url: String): String {
 
 android {
     namespace = "ink.etech.gametracker"
-    // 37: OkHttp 5 and Glide 5 require compiling against it (their AAR metadata says so). The
+    // 37: androidx.biometric 1.4 (>= 36.1, checked from AGP 9), OkHttp 5 and Glide 5 require
+    // compiling against it (their AAR metadata says so). The
     // app still TARGETS 36 below, so its runtime behaviour on a phone does not change.
     compileSdk = 37
 
