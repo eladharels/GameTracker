@@ -148,6 +148,16 @@
                     android:layout_height="wrap_content"
                     app:singleSelection="true"
                     app:chipSpacingHorizontal="8dp" />
+
+                <!-- MOB-42: why an unreleased game offers no other status. -->
+                <TextView
+                    android:id="@+id/tvStatusLocked"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:textSize="13sp"
+                    android:textColor="@color/gt_text_secondary"
+                    android:visibility="gone" />
             </LinearLayout>
 
             <!-- Rating + hours -->

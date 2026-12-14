@@ -27,6 +27,19 @@ class BacklogOrderTest {
         assertEquals(listOf("c", "a", "b", "d"), BacklogOrder.request(dragged).order)
     }
 
+    @Test fun moveToTopSendsTheWholeOrderWithTheGameFirst() {
+        // MOB-42: from any view, not only while dragging in the Backlog filter.
+        assertEquals(listOf("c", "a", "b", "d"), BacklogOrder.moveTo(library, "c", 0)?.order)
+        assertEquals(listOf("a", "d", "b", "c"), BacklogOrder.moveTo(library, "d", 1)?.order)
+        assertEquals("past the end means last", listOf("b", "c", "d", "a"), BacklogOrder.moveTo(library, "a", 99)?.order)
+    }
+
+    @Test fun moveToSendsNothingForAGameAlreadyThereOrNotInTheBacklog() {
+        assertEquals(null, BacklogOrder.moveTo(library, "a", 0))
+        assertEquals("a done game has no backlog position", null, BacklogOrder.moveTo(library, "x", 0))
+        assertEquals(null, BacklogOrder.moveTo(library, "nope", 0))
+    }
+
     @Test fun noDragWhileASearchNarrowsTheList() {
         assertTrue(BacklogOrder.canDrag("backlog", ""))
         assertFalse(BacklogOrder.canDrag("backlog", "zel"))

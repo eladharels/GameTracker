@@ -26,13 +26,27 @@ const store = new Map();
 const MAX_LOGIN_ATTEMPTS = 5;
 const LOCKOUT_DURATION = 15 * 60 * 1000; // 15 minutes
 
+// The per-ADDRESS budget is larger than the per-account one (ROADMAP REV-9). Since REV-1 a
+// success no longer clears an address's count, so at 5 one household or office behind a
+// shared NAT was locked out after five typos spread over five people. Twenty still bounds
+// spraying from one address -- twenty guesses per 15 minutes across all accounts -- and
+// each account keeps its own 5, which no address rotation escapes.
+const IP_MAX_LOGIN_ATTEMPTS = 20;
+
+// The login limiter's budget for one key: `ip:` keys get the address budget, every other
+// key (the account's `user:`, and the sudo namespaces that use these defaults) gets 5.
+const loginBudget = (key) => (key.startsWith('ip:') ? IP_MAX_LOGIN_ATTEMPTS : MAX_LOGIN_ATTEMPTS);
+
+// `max` is a number for every key, or a function giving each key its own.
+const limitFor = (max, key) => (typeof max === 'function' ? max(key) : max);
+
 // Minutes left on the first exhausted key, or 0. An expired window is cleared here.
-function lockoutMinutes(keys, max = MAX_LOGIN_ATTEMPTS, duration = LOCKOUT_DURATION) {
+function lockoutMinutes(keys, max = loginBudget, duration = LOCKOUT_DURATION) {
   const now = Date.now();
   for (const key of keys) {
     const attempts = store.get(key);
     if (!attempts) continue;
-    if (attempts.count >= max) {
+    if (attempts.count >= limitFor(max, key)) {
       const elapsed = now - attempts.firstAttempt;
       if (elapsed < duration) return Math.ceil((duration - elapsed) / 1000 / 60);
       store.delete(key);
@@ -52,6 +66,45 @@ function trackFailures(keys) {
 }
 
 const clearFailures = (keys) => { for (const key of keys) store.delete(key); };
+
+// Attempts that have passed the lockout check but not yet been counted, per key.
+//
+// The login and sudo checks are slow (bcrypt, an LDAP bind) and count a failure only
+// AFTER it, so a check-then-count limiter let every request already in flight through:
+// 200 concurrent POST /api/user/me/tokens passed a counter that read 0 for all of them,
+// 200 password guesses where the budget is 5. beginAttempt() reserves a slot BEFORE the
+// slow work and refuses once recorded failures plus attempts in flight fill the budget;
+// the caller must call end() when the attempt is over (counted or cleared by then).
+const inflight = new Map();
+
+function beginAttempt(keys, max = loginBudget, duration = LOCKOUT_DURATION) {
+  const lockedFor = lockoutMinutes(keys, max, duration);
+  if (lockedFor) return { lockedFor, end() {} };
+  const now = Date.now();
+  for (const key of keys) {
+    // A count whose window has passed is no count, though the hourly sweep has not
+    // evicted it yet (CISO and Architect review: a stale 19 on the 2-minute directory
+    // budget refused a second concurrent attempt for up to an hour).
+    const entry = store.get(key);
+    const recorded = entry && now - entry.firstAttempt < duration ? entry.count : 0;
+    // Full only because of attempts still running: a short wait, not a lockout. Each
+    // of them either clears its key or turns into a recorded failure within seconds.
+    if (recorded + (inflight.get(key) || 0) >= limitFor(max, key)) return { lockedFor: 1, end() {} };
+  }
+  for (const key of keys) inflight.set(key, (inflight.get(key) || 0) + 1);
+  let ended = false;
+  return {
+    lockedFor: 0,
+    end() {
+      if (ended) return;
+      ended = true;
+      for (const key of keys) {
+        const n = (inflight.get(key) || 0) - 1;
+        if (n > 0) inflight.set(key, n); else inflight.delete(key);
+      }
+    },
+  };
+}
 
 // Entries for IPs that fail a few times and never return were never evicted — an
 // unbounded slow leak under background scanning traffic. Sweep hourly. unref(): an
@@ -140,8 +193,8 @@ const crackCheckLimit = perUserLimit({
 });
 
 module.exports = {
-  MAX_LOGIN_ATTEMPTS, LOCKOUT_DURATION,
-  lockoutMinutes, trackFailures, clearFailures, perUserLimit,
+  MAX_LOGIN_ATTEMPTS, IP_MAX_LOGIN_ATTEMPTS, LOCKOUT_DURATION, loginBudget,
+  lockoutMinutes, trackFailures, clearFailures, beginAttempt, perUserLimit,
   libraryWriteLimit, testNotificationLimit, crackCheckLimit,
   _store: store,
 };

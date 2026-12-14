@@ -386,6 +386,49 @@
             android:textColor="@color/gt_text_secondary"
             android:layout_marginBottom="14dp" />
 
+        <!-- MOB-44: the last crash report waits here until the user discards it (or a newer
+             crash replaces it). Sharing never deletes it: backing out of the share sheet
+             would otherwise lose it, which is the defect MOB-44 fixes (UI/UX review). -->
+        <LinearLayout
+            android:id="@+id/crashReportGroup"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:layout_marginBottom="14dp"
+            android:visibility="gone">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnSendCrashReport"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:text="Send crash report"
+                android:textAllCaps="false"
+                android:textSize="14sp"
+                tools:ignore="HardcodedText" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:gravity="center"
+                android:text="Includes the app version and where it crashed. No account details. Kept here until you discard it."
+                android:textSize="12sp"
+                android:textColor="@color/gt_text_secondary"
+                tools:ignore="HardcodedText" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnDiscardCrashReport"
+                style="@style/Widget.Material3.Button.TextButton"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:text="Discard crash report"
+                android:textAllCaps="false"
+                android:textSize="14sp"
+                android:textColor="@color/gt_text_secondary"
+                tools:ignore="HardcodedText" />
+        </LinearLayout>
+
         <!-- Sign out -->
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnLogout"
