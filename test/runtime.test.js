@@ -1692,6 +1692,16 @@ console.log('the semgrep gate runs a pinned binary:');
     assert.strictEqual(wf.jobs.semgrep['runs-on'], 'ubuntu-latest',
       'the SAST job needs nothing from the production host; on it, it depended on a pip3 the host lost');
   });
+  check('deploy waits for every gate, SAST included', () => {
+    const needs = [].concat(wf.jobs.deploy.needs || []);
+    for (const gate of ['secret-scan', 'semgrep', 'frontend-quality', 'build-images',
+      'trivy-api', 'trivy-web', 'trivy-mcp', 'smoke-test']) {
+      assert.ok(needs.includes(gate), `deploy no longer needs ${gate}: production could ship without that gate passing`);
+    }
+    // `needs` only orders jobs: a status function in `if:` would run deploy after a gate FAILED.
+    assert.ok(!/always\(\)|failure\(\)|cancelled\(\)/.test(String(wf.jobs.deploy.if || '')),
+      'deploy has a status function in its if: it would run even when a gate failed');
+  });
   check('the scan runs that binary by path, and nothing trusts `semgrep` on PATH', () => {
     const all = steps.map(text).join('\n');
     assert.ok(!/command -v semgrep/.test(all), 'a step decides from `command -v semgrep` again');
