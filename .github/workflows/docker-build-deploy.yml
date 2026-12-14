@@ -1111,7 +1111,7 @@ jobs:
       - name: Verify status history, statistics and the upsert's date rule (real Postgres)
         run: |
           set -euo pipefail
-          for t in status-events stats upsert-release-date reminders email-resolution migration-lock library-shape; do
+          for t in status-events stats upsert-release-date reminders email-resolution migration-lock library-shape agents; do
             docker compose -p "${SMOKE_PROJECT}" -f docker-compose.test.yml \
               exec -T backend node "test/integration/${t}.test.js" || {
               echo "[smoke] ERROR: ${t} integration test failed"
@@ -1247,6 +1247,56 @@ jobs:
           done
           rm -f ${SMOKE_TMP}/sess-h.txt ${SMOKE_TMP}/sess-b.json ${SMOKE_TMP}/out-h.txt
           echo "[smoke] Browser session cookie checks PASSED"
+
+      # AG-2b: a paired computer, end to end through the FRONTEND's nginx, which is the
+      # path a real agent takes. Pairing needs a browser session and the password; the
+      # token it returns may call /api/v2/agent/* and NOTHING else (v1 and v2 /me are
+      # 403); a ~300 KB games report proves the route's own 1 MB body limit is the one
+      # that applies, past express.json's 100 kB default; unpairing makes the token 401.
+      - name: Verify pairing a computer and the agent token's boundary (AG-2b)
+        run: |
+          set -euo pipefail
+          BASE="http://127.0.0.1:${{ env.FRONTEND_TEST_PORT }}"
+          code() { curl -o /dev/null -sw "%{http_code}" "$@"; }
+          curl -s -D ${SMOKE_TMP}/ag-h.txt -o /dev/null -X POST "$BASE/api/auth/login" \
+            -H 'content-type: application/json' -H 'X-Requested-With: GameTracker' \
+            -d '{"username":"root","password":"smoke-test-root-not-a-real-password","session":"cookie"}'
+          COOKIE=$(grep -i '^set-cookie:' ${SMOKE_TMP}/ag-h.txt | head -1 | tr -d '\r' | sed -n 's/^[Ss]et-[Cc]ookie: *\(__Host-gt_session=[^;]*\).*/\1/p')
+          [ -n "$COOKIE" ] || { echo "[smoke] ERROR: no session cookie for pairing"; exit 1; }
+          S=(-H "Cookie: $COOKIE" -H 'X-Requested-With: GameTracker' -H 'content-type: application/json')
+
+          WRONG=$(code -X POST "${S[@]}" "$BASE/api/user/me/agents" -d '{"name":"smoke-pc","password":"smoke-test-not-a-real-password"}')
+          [ "$WRONG" -eq 403 ] || { echo "[smoke] ERROR: pairing with a wrong password answered $WRONG"; exit 1; }
+          curl -s -o ${SMOKE_TMP}/ag-pair.json -w '%{http_code}' -X POST "${S[@]}" "$BASE/api/user/me/agents" \
+            -d '{"name":"smoke-pc","password":"smoke-test-root-not-a-real-password"}' > ${SMOKE_TMP}/ag-code.txt
+          [ "$(cat ${SMOKE_TMP}/ag-code.txt)" -eq 201 ] || { echo "[smoke] ERROR: pairing answered $(cat ${SMOKE_TMP}/ag-code.txt)"; exit 1; }
+          AGENT_TOKEN=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["token"])' ${SMOKE_TMP}/ag-pair.json)
+          AGENT_ID=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["agent"]["id"])' ${SMOKE_TMP}/ag-pair.json)
+          A=(-H "Authorization: Bearer $AGENT_TOKEN" -H 'content-type: application/json')
+
+          HB=$(code -X POST "${A[@]}" "$BASE/api/v2/agent/heartbeat" -d '{"agentVersion":"0.0.0-smoke","summary":{"discovered":1}}')
+          ME=$(code "${A[@]}" "$BASE/api/v2/agent/me")
+          V2ME=$(code "${A[@]}" "$BASE/api/v2/me")
+          V1=$(code "${A[@]}" "$BASE/api/user/root/games")
+          V1ADMIN=$(code "${A[@]}" "$BASE/api/users")
+          echo "[smoke] agent heartbeat -> $HB, agent/me -> $ME, v2 /me -> $V2ME, v1 library -> $V1, v1 admin -> $V1ADMIN"
+          [ "$HB" -eq 200 ] && [ "$ME" -eq 200 ] || { echo "[smoke] ERROR: the agent token was refused on its own API"; exit 1; }
+          [ "$V2ME" -eq 403 ] && [ "$V1" -eq 403 ] && [ "$V1ADMIN" -eq 403 ] || { echo "[smoke] ERROR: the agent token reached a route outside /api/v2/agent"; exit 1; }
+
+          python3 -c 'import json;print(json.dumps({"games":[{"key":"folder:game-%04d" % i,"name":"Smoke game %d with a reasonably long title" % i,"source":"folder","hasSaves":True,"saveBytes":i} for i in range(3000)]}))' > ${SMOKE_TMP}/ag-games.json
+          echo "[smoke] games report size: $(wc -c < ${SMOKE_TMP}/ag-games.json) bytes"
+          GAMES=$(code -X PUT "${A[@]}" "$BASE/api/v2/agent/games" --data-binary @${SMOKE_TMP}/ag-games.json)
+          [ "$GAMES" -eq 200 ] || { echo "[smoke] ERROR: a large games report answered $GAMES"; exit 1; }
+          LIST=$(curl -s "${S[@]}" "$BASE/api/user/me/agents")
+          echo "$LIST" | python3 -c 'import json,sys;a=json.load(sys.stdin)["agents"];assert len(a)==1 and a[0]["online"] and a[0]["installedGames"]==3000, a' \
+            || { echo "[smoke] ERROR: the Computers list does not show the report"; exit 1; }
+
+          UNPAIR=$(code -X DELETE "${S[@]}" "$BASE/api/user/me/agents/$AGENT_ID")
+          AFTER=$(code -X POST "${A[@]}" "$BASE/api/v2/agent/heartbeat" -d '{}')
+          echo "[smoke] unpair -> $UNPAIR, heartbeat after -> $AFTER"
+          [ "$UNPAIR" -eq 204 ] && [ "$AFTER" -eq 401 ] || { echo "[smoke] ERROR: unpairing did not revoke the token"; exit 1; }
+          rm -f ${SMOKE_TMP}/ag-*.txt ${SMOKE_TMP}/ag-*.json
+          echo "[smoke] Pairing and agent-token checks PASSED"
 
       - name: Verify the MCP server completes an initialize handshake
         run: |

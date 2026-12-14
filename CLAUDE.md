@@ -113,7 +113,7 @@ GameTracker/
 ├── rate-limits.js                  # EVERY in-process rate limit: one store, one hourly
 │                                   #   sweep, the login/sudo primitives, and perUserLimit()
 │                                   #   — the factory for the per-user budgets (library
-│                                   #   writes, test notifications, crack checks). A limiter
+│                                   #   writes, test notifications, crack checks, agent reports). A limiter
 │                                   #   is a NAMED middleware (the route gates find it by
 │                                   #   name) that renders {error} on v1 and problem+json on
 │                                   #   v2. A new budget is one perUserLimit() call, never a
@@ -150,6 +150,13 @@ GameTracker/
 │   │                               #   scope rule. Scopes only ever NARROW the privilege
 │   │                               #   read from `users` — never grant. Deliberately does
 │   │                               #   NOT contain the interactive LDAP login
+│   ├── agents.js                   # Paired computers (ROADMAP AG-2b): pairing (the token and
+│   │                               #   its `agents` row in ONE transaction -- the only way an
+│   │                               #   agent token is minted), the heartbeat, the installed-games
+│   │                               #   report, unpair (deletes the TOKEN; the rest cascades).
+│   │                               #   Agent-side calls take req.auth.tokenId, never an id from
+│   │                               #   the request. Everything the agent sends is validated in
+│   │                               #   shape and bounded (R8)
 │   ├── session.js                  # The BROWSER session (SEC-14): issue/verify the 12h JWT,
 │   │                               #   the __Host-gt_session cookie strings, the cookie parser,
 │   │                               #   the CSRF rule and the session view. The one owner: the
@@ -340,7 +347,9 @@ GameTracker/
 │   └── v1-shapes.js                # The published v1 key sets, ONE copy shared by the pins,
 │                                   #   the Android gate and library-shape.test.js
 ├── schema-migrate.js               # Ordered transactional migration runner (fatal on error)
-├── migrations/                     # Numbered .sql schema migrations. 006 adds
+├── migrations/                     # Numbered .sql schema migrations. 008 adds agents and
+│                                   #   agent_games (the Windows agent). 007 widens the
+│                                   #   api_tokens.scopes CHECK by '["agent"]' alone. 006 adds
 │                                   #   sent_reminders (the reminder dedupe log). 005 adds
 │                                   #   user_game_status_events. 004 adds user_games.added_at.
 │                                   #   003 adds api_tokens. 002 adds the
@@ -527,7 +536,7 @@ GameTracker/
 │                                   #   node:18-slim /health answered 200 while EVERY MCP
 │                                   #   call returned -32700 for a full deploy cycle
 ├── openapi/
-│   └── gametracker-v2.yaml         # The v2 contract, OpenAPI 3.1, 35 operations, ALL of them
+│   └── gametracker-v2.yaml         # The v2 contract, OpenAPI 3.1, 38 operations, ALL of them
 │                                   #   now live (`x-implemented: true`). It is the SOURCE for
 │                                   #   the routes, not a description of them: the drift gate in
 │                                   #   api-surface.test.js fails if an operation is marked
@@ -599,7 +608,7 @@ GameTracker/
 >
 > The spec is the SOURCE: an operation marked `x-implemented: true` in
 > `openapi/gametracker-v2.yaml` must exist on the router, and every v2 route must be such an
-> operation. Both directions are enforced. All 35 are now implemented, so the practical
+> operation. Both directions are enforced. All 38 are now implemented, so the practical
 > effect is that a NEW v2 route requires a spec change first.
 >
 > **`requireAdminScope` is repeated per admin route, never applied with a path-scoped
@@ -618,13 +627,13 @@ GameTracker/
 > it would silently demote a game already in the library on every re-add.
 
 > **Every new route must be added to `test/api-surface.test.js`.** It walks the live Express
-> router and asserts the authorization tier of all 86 routes — public / auth / browser-session /
-> owner-or-admin / admin / self-only / pat / pat-library / pat-admin — derived from the middleware chain, not from the path. CI
+> router and asserts the authorization tier of all 92 routes — public / auth / browser-session /
+> owner-or-admin / admin / self-only / pat / pat-library / pat-agent / pat-admin — derived from the middleware chain, not from the path. CI
 > fails on a route that is not in the inventory, on a tier that changed, and on any
 > unauthenticated route outside the two-item allowlist (`GET /api/health`,
 > `POST /api/auth/login`).
 >
-> The nine tiers are not decoration. `browser-session` (authRequired + `cookieSessionOnly`,
+> The ten tiers are not decoration. `browser-session` (authRequired + `cookieSessionOnly`,
 > SEC-14) is distinct from `auth` so its guard is asserted: recorded as `auth`, deleting the
 > guard would let a Bearer script read `/api/auth/session` with the table green.
 > `pat` is distinct from `auth` because folding them together
@@ -632,6 +641,8 @@ GameTracker/
 > `pat-library` is distinct from `pat` because a v2 route with NO scope guard looks exactly like
 > a library route otherwise — a new v2 route needs `requireLibraryScope` or `requireAdminScope`,
 > and plain `pat` is accepted only for the one `as-started` operation the spec pins;
+> `pat-agent` (`requireAgentScope`) is a paired computer's own API under `/api/v2/agent/*`,
+> and the spec ties `x-required-scope: agent` to that path prefix in both directions;
 > `self-only` is distinct from `owner-or-admin` because a shared library is a consent
 > relationship between two accounts and is the one place an administrator gets no bypass.
 >
@@ -776,6 +787,15 @@ GameTracker/
 > `sent_notifications.json`: one in-memory copy per process, checked then marked, so the cron,
 > the admin route and `run_notifications.js` overlapping each sent the reminder (ROADMAP CC-3/4).
 
+### `agents` and `agent_games` (migration 008, ROADMAP AG-2b)
+| Table | Notes |
+|---|---|
+| `agents` | One paired Windows computer. `token_id` is UNIQUE, FK to `api_tokens` **ON DELETE CASCADE**: the computer's identity IS its token, so revoking the token unpairs it. `user_id` cascades with the account. `last_seen_at` decides "online" (90 s, `services/agents.js#ONLINE_WINDOW_MS`). `summary` is the last heartbeat's validated counts (JSONB) |
+| `agent_games` | What the computer reported as installed. Replaced wholesale by each report; `(agent_id, game_key)` primary key; `game_key` is TEXT; cascades with the agent and the account |
+
+> Nothing for the agent goes on `user_games` (its `SELECT *` feeds the frozen v1 response).
+> Backups (`save_backups`) and remote commands (`agent_commands`) arrive in AG-2b's later parts.
+
 ### `user_shares`
 | Column | Type | Notes |
 |---|---|---|
@@ -844,7 +864,7 @@ The `resolveApiKey(envName)` helper checks `settings.json → apikeys` first, th
 - **Personal access tokens (PATs)**: for scripts and the planned MCP, so nothing has to store the
   owner's password. Opaque `gt_pat_<base64url>`, SHA-256 hashed in `api_tokens` (never stored in
   plaintext — a database dump yields no working credentials), revoked by DELETEing one row. Two
-  scopes only, `library` and `admin`. **A scope may only NARROW the privilege read from `users`,
+  scopes for people, `library` and `admin`, plus `agent` for a paired computer (below). **A scope may only NARROW the privilege read from `users`,
   never grant it**: a library-scoped token held by an admin is not an admin, and an admin-scoped
   token held by a non-admin does not become one. **A stored scope this release does not know grants nothing**, and a
   token left with no known scope is refused (`parseScopes`, ROADMAP AG-2a): it used to read as
@@ -852,7 +872,13 @@ The `resolveApiKey(envName)` helper checks `settings.json → apikeys` first, th
   imply `library`** (ROADMAP SEC-12): on v2 an admin-only token reaches exactly the `admin`
   operations; on v1 exactly the `requirePermission`-gated routes — NOT `GET/POST /api/settings`,
   which decide admin inline and so refuse it (fail closed; use v2 `PATCH /settings`). The set is
-  pinned in `test/api-surface.test.js`. v2 enforces it per route with `requireLibraryScope` (tier
+  pinned in `test/api-surface.test.js`.
+  **`agent` (ROADMAP AG-2b)** is a paired Windows computer's token: exactly `["agent"]`, never
+  combined, never expiring, minted ONLY by `POST /api/user/me/agents` (browser session +
+  password) in the same transaction as its `agents` row — `createToken` refuses it. It reaches
+  `/api/v2/agent/*` (`requireAgentScope`, tier `pat-agent`) and nothing else: v1 refuses it
+  everywhere, every other v2 route 403s it, and a session never holds it (`SESSION_SCOPES`).
+  Revoking it, by anyone who can revoke tokens, unpairs the computer. v2 enforces it per route with `requireLibraryScope` (tier
   `pat-library`); v1's `authRequired` lets such a token reach only routes carrying a
   `requirePermission` guard, read from `req.route`, failing closed without one. The ONE rule is
   `services/auth.js#holdsScope`. `GET /api/v2/jobs/:jobId` alone is `x-required-scope: as-started`
@@ -998,6 +1024,16 @@ The `resolveApiKey(envName)` helper checks `settings.json → apikeys` first, th
   **The slow checks hold a reservation** (`rate-limits.js#beginAttempt`, REV-2): login and
   sudo mode reserve a slot before bcrypt or the bind, so a concurrent burst gets no more
   guesses than the budget. A new password check uses it, never a read-then-count
+- **Request bodies**: `express.json()`'s 100 kB default everywhere, with ONE exception:
+  `PUT /api/v2/agent/games` (a computer's installed-games list) is parsed on its own route at
+  1 MB, AFTER the agent token and the rate limit (`LARGE_JSON_ROUTES` in `index.js`). A new
+  exception is a reviewed decision; save uploads will be raw chunks on their own route (R7)
+- **Paired computers (ROADMAP AG-2b)**: `GET/POST /api/user/me/agents` and
+  `DELETE /api/user/me/agents/:agentId` are narrow-door v1 routes at tier `browser-session`:
+  pairing mints a non-expiring token, so a library PAT reaching v1 (the Android app's, the
+  MCP's) must not get one. Pairing re-checks the password through the same
+  `withPasswordConfirmed` as token minting (one implementation of sudo mode). The design and
+  its review requirements R1-R9 are in `agent/PLAN.md`
 - **CORS**: deny-by-default allowlist via `CORS_ORIGINS` (same-origin app needs none)
 - **Security headers**: X-Frame-Options, X-Content-Type-Options, X-XSS-Protection, Referrer-Policy from the Node app; CSP + Permissions-Policy from `frontend/nginx.conf`. **HSTS is not set anywhere in this repo** — it belongs on the TLS-terminating edge proxy.
 - **Root user**: seeded from `ROOT_PASSWORD`, else a random password printed once at first boot (no hardcoded default; existing DBs keep their current root password)

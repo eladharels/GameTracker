@@ -153,6 +153,9 @@ function tierOf(route) {
   // `library` was "the absence of admin" and a route with no scope check at all looked
   // exactly like a library route — the decided-by-omission shape again.
   if (route.names.includes('patRequired') && route.names.includes('requireLibraryScope')) return 'pat-library';
+  // A paired computer's routes (ROADMAP AG-2b, agent/PLAN.md R2). Before plain 'pat' for
+  // the same reason as pat-library: a v2 route with no scope guard must not read as one.
+  if (route.names.includes('patRequired') && route.names.includes('requireAgentScope')) return 'pat-agent';
   if (route.names.includes('ownershipRequired')) return 'owner-or-admin';
   // Strictly narrower than owner-or-admin: self, with NO admin bypass. Recorded as
   // its own tier so the table states the real rule — it previously logged these as
@@ -184,6 +187,11 @@ const EXPECTED = {
   // --- the browser session (SEC-14): authRequired + cookieSessionOnly ---
   'GET /api/auth/session': 'browser-session',
   'POST /api/auth/logout': 'browser-session',
+  // Paired computers (AG-2b). browser-session, not auth: pairing mints a token that does
+  // not expire, so a library PAT reaching v1 must not get one (agent/PLAN.md R4).
+  'GET /api/user/me/agents': 'browser-session',
+  'POST /api/user/me/agents': 'browser-session',
+  'DELETE /api/user/me/agents/:agentId': 'browser-session',
 
   // --- authenticated ---
   'GET /api/all-users': 'auth',
@@ -335,6 +343,11 @@ const EXPECTED_V2 = {
   // operation whose own caller cannot poll the result is not an operation. Ownership,
   // not scope, is what protects an instance-wide job's failures[].
   'POST /api/v2/library/refresh': 'pat-library',
+
+  // --- a paired computer's own API (AG-2b): agent-scoped tokens only ---
+  'GET /api/v2/agent/me': 'pat-agent',
+  'POST /api/v2/agent/heartbeat': 'pat-agent',
+  'PUT /api/v2/agent/games': 'pat-agent',
   'GET /api/v2/jobs/:jobId': 'pat',
   'POST /api/v2/jobs': 'pat-admin:can_manage_users',
 };
@@ -519,17 +532,41 @@ check('x-required-scope agrees with the tier the router derives', () => {
   // (SEC-12): `library` used to be the ABSENCE of admin and so could only be claimed,
   // never checked — and it was enforced nowhere.
   //   library    <-> requireLibraryScope  (tier pat-library)
+  //   agent      <-> requireAgentScope    (tier pat-agent)
   //   admin      <-> requireAdminScope    (tier pat-admin:...)
   //   as-started <-> NEITHER guard (tier pat): the handler decides from the resource.
   // The third is the dangerous one, since "no guard" is also what a forgotten guard
   // looks like; it is only accepted where the spec says so explicitly.
   const tiers = new Map(liveRoutes().map((r) => [r.key, tierOf(r)]));
-  const expectedTier = { library: 'pat-library', 'as-started': 'pat' };
+  const expectedTier = { library: 'pat-library', agent: 'pat-agent', 'as-started': 'pat' };
   for (const [key, op] of specKeys) {
     const declared = op['x-required-scope'];
     const tier = String(tiers.get(key));
     const agrees = declared === 'admin' ? tier.startsWith('pat-admin:') : tier === expectedTier[declared];
     assert.ok(agrees, `${key}: spec says x-required-scope '${declared}' but the router's tier is '${tier}'`);
+  }
+});
+
+check('every large-body route is live, and parses only AFTER its scope guard (AG-2b)', () => {
+  // index.js skips the global 100 kB JSON parser for LARGE_JSON_ROUTES and the route
+  // parses for itself. A stale entry is harmless (the global parser applies); a route
+  // that parsed before its guard would let an unauthorised caller make the process parse
+  // a megabyte. Asserted from the live stack.
+  const { LARGE_JSON_ROUTES } = require('../index.js');
+  assert.ok(LARGE_JSON_ROUTES.size >= 1);
+  const v2Layer = (app.router || app._router).stack.find(
+    (l) => l.handle && Array.isArray(l.handle.stack) && mountPath(l) === '/api/v2');
+  for (const key of LARGE_JSON_ROUTES) {
+    const [method, full] = key.split(' ');
+    assert.ok(full.startsWith('/api/v2/'), `${key}: large bodies are allowed on v2 (token-only) routes alone`);
+    const sub = full.slice('/api/v2'.length);
+    const layer = v2Layer.handle.stack.find((l) => l.route && l.route.path === sub && l.route.methods[method.toLowerCase()]);
+    assert.ok(layer, `${key} is in LARGE_JSON_ROUTES but is not a live route`);
+    const names = layer.route.stack.map((s) => s.handle.name);
+    const parser = names.indexOf('jsonParser');
+    const guard = names.findIndex((n) => /^require(Library|Admin|Agent)Scope$/.test(n));
+    assert.ok(parser !== -1, `${key} skips the global parser but has none of its own`);
+    assert.ok(guard !== -1 && guard < parser, `${key} parses its body before its scope guard`);
   }
 });
 
@@ -594,7 +631,7 @@ check('every v2 route is token-authenticated, never merely authenticated', () =>
   // carries no scope, so the admin boundary would be bypassable by logging in.
   for (const route of liveRoutes().filter((r) => r.key.includes('/api/v2/'))) {
     const tier = tierOf(route);
-    assert.ok(tier === 'pat' || tier === 'pat-library' || tier.startsWith('pat-admin:'),
+    assert.ok(tier === 'pat' || tier === 'pat-library' || tier === 'pat-agent' || tier.startsWith('pat-admin:'),
       `${route.key} has tier '${tier}' — every /api/v2 route must go through patRequired`);
   }
 });

@@ -45,6 +45,7 @@ const statsService = require('./services/stats');
 const jobRunner = require('./services/job-runner');
 const usersService = require('./services/users');
 const authService = require('./services/auth');
+const agentsService = require('./services/agents');
 // The browser session cookie (SEC-14). Its mode is decided ONCE, at startup, and a typo in
 // SESSION_COOKIE_INSECURE is fatal rather than silently picking either (sign-off cond. 10).
 const sessionService = require('./services/session');
@@ -114,7 +115,7 @@ app.set('trust proxy', process.env.TRUST_PROXY ? Number(process.env.TRUST_PROXY)
 // per-user limiters — lives in rate-limits.js (ROADMAP UP-22): one store, one sweep.
 const {
   lockoutMinutes, trackFailures, clearFailures, beginAttempt,
-  libraryWriteLimit, testNotificationLimit, crackCheckLimit,
+  libraryWriteLimit, testNotificationLimit, crackCheckLimit, agentReportLimit, agentGamesLimit,
 } = require('./rate-limits');
 
 // CORS: browser calls from the web app are same-origin (nginx proxies /api to the
@@ -132,7 +133,14 @@ app.use(cors({
     return cb(null, false);
   },
 }));
-app.use(express.json());
+// JSON bodies: express.json's 100 kB default everywhere, with ONE exception. A paired
+// computer's installed-games report (PUT /api/v2/agent/games, up to 5000 entries) is
+// parsed on its own route, at 1 MB -- nginx's own default -- and only AFTER the agent
+// token and the rate limit have been checked, so an unauthenticated caller can never
+// make this process parse a large body. A new exception is a reviewed decision.
+const jsonBody = express.json();
+const LARGE_JSON_ROUTES = new Set(['PUT /api/v2/agent/games']);
+app.use((req, res, next) => (LARGE_JSON_ROUTES.has(`${req.method} ${req.path}`) ? next() : jsonBody(req, res, next)));
 
 // Security headers
 app.use((req, res, next) => {
@@ -1218,7 +1226,7 @@ function sessionUser(req, res, next, payload, via) {
       // A password login carries no scope restriction — the interactive session is
       // the account. Recorded so a handler can tell the two credential types apart
       // without inspecting the header again.
-      req.auth = { kind: 'jwt', via, exp: payload.exp, scopes: authService.ALL_SCOPES, tokenId: null };
+      req.auth = { kind: 'jwt', via, exp: payload.exp, scopes: authService.SESSION_SCOPES, tokenId: null };
       next();
     });
 }
@@ -1324,6 +1332,23 @@ function requireLibraryScope(req, res, next) {
   return next();
 }
 requireLibraryScope.requiredScope = 'library';
+
+// The paired-computer guard (ROADMAP AG-2b, agent/PLAN.md R2). On every /api/v2/agent/*
+// route and nowhere else. An agent token holds `agent` alone, so it passes neither
+// requireLibraryScope nor requireAdminScope, and v1's authRequired refuses it on every
+// route (no library scope, and requirePermission reads the narrowed admin flag). The
+// reverse holds too: a library or admin token does not hold `agent`, so it cannot act as
+// a computer. Named and tagged for test/api-surface.test.js's `pat-agent` tier.
+function requireAgentScope(req, res, next) {
+  if (!authService.holdsScope(req.user, req.auth && req.auth.scopes, authService.SCOPES.AGENT)) {
+    return v2.send(res, {
+      code: SVC.FORBIDDEN,
+      message: 'this operation requires a paired computer\'s token',
+    });
+  }
+  return next();
+}
+requireAgentScope.requiredScope = 'agent';
 
 // v1's half of the same rule. v1 has no per-route scope markers and its shapes are
 // frozen, so it keys on what IS on every route: an admin-gated route carries a
@@ -2333,6 +2358,32 @@ v2Router.get('/jobs/:jobId', (req, res) => {
 // carry the right tier; they are simply unreachable. Only booting the server found
 // it. test/api-surface.test.js now asserts the ordering directly.
 
+// --- /api/v2/agent: the paired computer's own API (ROADMAP AG-2b) ------------------
+// Agent-token only (requireAgentScope, tier pat-agent). No route here takes an agent id:
+// the agent is always the one the presenting token was paired as.
+
+// GET /api/v2/agent/me — which computer and account this token is.
+v2Router.get('/agent/me', requireAgentScope, (req, res) => {
+  agentsService.self(req.auth.tokenId)
+    .then((agent) => res.json(agent))
+    .catch((err) => v2.send(res, err, { log: '[v2] agent self failed:' }));
+});
+
+// POST /api/v2/agent/heartbeat — "still here", with versions and counts. The answer
+// carries any pending commands (none until AG-2b-3).
+v2Router.post('/agent/heartbeat', requireAgentScope, agentReportLimit, (req, res) => {
+  agentsService.heartbeat(req.auth.tokenId, req.body)
+    .then((result) => res.json(result))
+    .catch((err) => v2.send(res, err, { log: '[v2] agent heartbeat failed:' }));
+});
+
+// PUT /api/v2/agent/games — replace this computer's installed-games list.
+v2Router.put('/agent/games', requireAgentScope, agentGamesLimit, express.json({ limit: '1mb' }), (req, res) => {
+  agentsService.reportGames(req.auth.tokenId, req.body)
+    .then((result) => res.json(result))
+    .catch((err) => v2.send(res, err, { log: '[v2] agent games report failed:' }));
+});
+
 // An unknown /api/v2 path, answered in v2's format. Without this the app-level
 // terminal handler replies `{"error":"Not found"}` as application/json — the v1
 // envelope, on a surface whose entire contract says problem+json, so a generated
@@ -2344,7 +2395,16 @@ v2Router.use((req, res) => {
 // Same reasoning for anything thrown past a v2 handler. Four arguments: Express
 // identifies an error handler by arity, so `next` must stay even though it is unused.
 v2Router.use((err, req, res, next) => {
-  v2.send(res, err, { log: '[v2] unhandled:' });
+  // A route-level body parser's own errors (the installed-games report's 1 MB parser).
+  // They carry no service code, so without this they were a logged 500 -- "internal" to
+  // a client whose request was simply too big or not JSON, and retried as such.
+  if (err && err.type === 'entity.too.large') {
+    return v2.send(res, { code: SVC.PAYLOAD_TOO_LARGE, message: 'the request body is larger than this operation accepts' });
+  }
+  if (err && err.type === 'entity.parse.failed') {
+    return v2.send(res, { code: SVC.VALIDATION, message: 'the request body is not valid JSON' });
+  }
+  return v2.send(res, err, { log: '[v2] unhandled:' });
 });
 
 app.use('/api/v2', v2Router);
@@ -2488,7 +2548,13 @@ app.get('/api/user/me/tokens', authRequired, (req, res) => {
 });
 
 // Mint one. The plaintext is in this response and nowhere else, ever again.
-app.post('/api/user/me/tokens', authRequired, (req, res) => {
+// SUDO MODE: re-check the caller's password before an action that creates a credential
+// outliving the session -- minting a token (POST /api/user/me/tokens) and pairing a
+// computer (POST /api/user/me/agents, which mints one). ONE implementation, so the
+// budgets, the directory handling and the refusal wording cannot drift between them.
+// `action` runs only after the password checked out and must send the response; the
+// reservations are released when its promise settles. `tag` labels the log lines.
+function withPasswordConfirmed(req, res, tag, action) {
   const body = req.body || {};
 
   // SUDO MODE, and its LIMIT stated honestly.
@@ -2562,7 +2628,7 @@ app.post('/api/user/me/tokens', authRequired, (req, res) => {
           // Authenticated but no longer authorized: the account is outside
           // ldap.requiredGroup right now, whatever the session says. 403, and the same
           // message the login route gives, because it is the same refusal.
-          console.log(`[Tokens] '${safeForLog(req.user.username, 64)}' is outside the required group; refusing to mint.`);
+          console.log(`[${tag}] '${safeForLog(req.user.username, 64)}' is outside the required group; refusing to mint.`);
           return res.status(403).json({ error: 'Not a member of the required group' });
         }
         if (check.reason === 'directory_ambiguous' || check.reason === 'no_directory') {
@@ -2582,7 +2648,7 @@ app.post('/api/user/me/tokens', authRequired, (req, res) => {
         // fails for every attempt on a directory account regardless of the password,
         // so counting it would lock those users out of a control they cannot use.
         trackFailures(sudoKeys(req.user.id));
-        console.log(`[Tokens] Failed password confirmation for '${safeForLog(req.user.username, 64)}'.`);
+        console.log(`[${tag}] Failed password confirmation for '${safeForLog(req.user.username, 64)}'.`);
         // One answer for a missing password and a wrong one. Distinguishing them
         // turns this into an oracle for whether the SESSION is still the right
         // account's, which is exactly what an attacker holding a stolen JWT probes.
@@ -2592,29 +2658,35 @@ app.post('/api/user/me/tokens', authRequired, (req, res) => {
       // Cleared on success, so a user who mistypes twice and then gets it right does
       // not carry a stale budget into their next legitimate mint.
       clearFailures(sudoKeys(req.user.id));
-
-      // The scope FLOOR, applied here rather than trusted from the body: a token may
-      // never carry a privilege the account itself does not hold. The service already
-      // refuses to widen beyond `grantedScopes`; this is what that set is for a
-      // browser session, which — unlike a token — has no scopes of its own to narrow.
-      const granted = req.user.can_manage_users
-        ? [authService.SCOPES.LIBRARY, authService.SCOPES.ADMIN]
-        : [authService.SCOPES.LIBRARY];
-
-      return authService.createToken({
-        userId: req.user.id,
-        name: body.name,
-        scopes: body.scopes,
-        expiresAt: body.expiresAt ?? null,
-        grantedScopes: granted,
-      }).then((result) => {
-        console.log(`[Tokens] '${safeForLog(req.user.username, 64)}' minted a token `
-          + `(scopes: ${result.scopes.join(',')})`);
-        res.status(201).json(result);
-      });
+      return action();
     })
-    .catch((err) => problem.send(res, err, { log: '[Tokens] Create failed:' }))
+    .catch((err) => problem.send(res, err, { log: `[${tag}] Request failed:` }))
     .finally(endAttempts);
+}
+
+app.post('/api/user/me/tokens', authRequired, (req, res) => {
+  const body = req.body || {};
+  withPasswordConfirmed(req, res, 'Tokens', () => {
+    // The scope FLOOR, applied here rather than trusted from the body: a token may
+    // never carry a privilege the account itself does not hold. The service already
+    // refuses to widen beyond `grantedScopes`; this is what that set is for a
+    // browser session, which — unlike a token — has no scopes of its own to narrow.
+    const granted = req.user.can_manage_users
+      ? [authService.SCOPES.LIBRARY, authService.SCOPES.ADMIN]
+      : [authService.SCOPES.LIBRARY];
+
+    return authService.createToken({
+      userId: req.user.id,
+      name: body.name,
+      scopes: body.scopes,
+      expiresAt: body.expiresAt ?? null,
+      grantedScopes: granted,
+    }).then((result) => {
+      console.log(`[Tokens] '${safeForLog(req.user.username, 64)}' minted a token `
+        + `(scopes: ${result.scopes.join(',')})`);
+      res.status(201).json(result);
+    });
+  });
 });
 
 // Revocation is the whole point of the design — and the reason the list above is
@@ -2628,6 +2700,47 @@ app.delete('/api/user/me/tokens/:tokenId', authRequired, (req, res) => {
     .then(() => res.json({ success: true }))
     .catch((err) => problem.send(res, err, {
       log: '[Tokens] Revoke failed:', messages: { [SVC.NOT_FOUND]: 'Token not found' },
+    }));
+});
+
+// --- Paired computers (ROADMAP AG-2b, agent/PLAN.md) -------------------------------
+//
+// The web app's side of the Windows agent. New v1 routes under the narrow door: the
+// client is the browser, the routes are new, and services/agents.js holds every rule.
+// All three are `browser-session` (cookieSessionOnly), not merely `auth`: a library PAT
+// -- the Android app's, or the MCP's -- reaches v1 through authRequired, and pairing a
+// computer mints a credential, which must take a person at a browser (R4).
+
+app.get('/api/user/me/agents', authRequired, cookieSessionOnly, (req, res) => {
+  agentsService.listForOwner(req.user.id)
+    .then((agents) => res.json({ agents }))
+    .catch((err) => problem.send(res, err, { log: '[Agents] List failed:' }));
+});
+
+// Pair a computer. Re-checks the password (sudo mode, shared with token minting): the
+// result is a token that does not expire. Its plaintext is in this response only; the
+// user pastes it into the agent once.
+app.post('/api/user/me/agents', authRequired, cookieSessionOnly, (req, res) => {
+  const body = req.body || {};
+  withPasswordConfirmed(req, res, 'Agents', () => agentsService.pair(req.user.id, body.name)
+    .then((result) => {
+      console.log(`[Agents] '${safeForLog(req.user.username, 64)}' paired computer ${result.agent.id}.`);
+      res.status(201).json(result);
+    }));
+});
+
+// Unpair: revokes the computer's token, which removes it and its installed-games list.
+// Owner-scoped inside the DELETE, so another account's id is the same 404 as none.
+app.delete('/api/user/me/agents/:agentId', authRequired, cookieSessionOnly, (req, res) => {
+  const id = parseRouteId(req.params.agentId);
+  if (id === null) return res.status(404).json({ error: 'Computer not found' });
+  agentsService.unpair(req.user.id, id)
+    .then(() => {
+      console.log(`[Agents] '${safeForLog(req.user.username, 64)}' unpaired computer ${id}.`);
+      res.status(204).end();
+    })
+    .catch((err) => problem.send(res, err, {
+      log: '[Agents] Unpair failed:', messages: { [SVC.NOT_FOUND]: 'Computer not found' },
     }));
 });
 
@@ -2877,6 +2990,9 @@ if (isServerProcess) {
 module.exports = {
   app,
   db,
+  // For test/api-surface.test.js: every entry must be a live route whose own parser sits
+  // after its scope guard.
+  LARGE_JSON_ROUTES,
   parseRouteId,
   dedupe,
   // Exported for test/api-contract.test.js, which asserts that exhausting the

@@ -67,6 +67,10 @@ const CODES = Object.freeze({
   // can inflate it indefinitely. The limit is far above any real use; it bounds abuse,
   // it does not shape normal behaviour.
   RATE_LIMITED: 'rate_limited',
+  // 413. A request body over the operation's own limit (ROADMAP AG-2b: the installed-games
+  // report, parsed at 1 MB on its route). Without it body-parser's error reached the v2
+  // error handler with no code and answered 500, which an agent retries forever.
+  PAYLOAD_TOO_LARGE: 'payload_too_large',
 });
 
 const serviceError = (code, message, details) => new ServiceError(code, message, details);

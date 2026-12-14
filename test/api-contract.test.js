@@ -2023,6 +2023,221 @@ checkAsync('a v1 library route with no credential is 401 {error}', async () => {
   assertKeys(res.body, ['error'], '401');
 });
 
+console.log('Paired computers (AG-2b — the agent scope reaches /api/v2/agent and nothing else):');
+
+// The agent token's boundary, driven through the LIVE chains: every v1 route, every v2
+// route, both directions. A scope that is only a label is how SEC-12 happened.
+function allAppRoutes() {
+  const { app } = require('../index.js');
+  return (app.router || app._router).stack.filter((l) => l.route).map((l) => l.route);
+}
+async function runAuthRequired(route, scopes) {
+  const authService = require('../services/auth');
+  const auth = route.stack.find((s) => s.handle.name === 'authRequired');
+  if (!auth) return null;
+  const realVerify = authService.verifyToken;
+  authService.verifyToken = async () => scopedIdentity(scopes);
+  const req = { headers: { authorization: 'Bearer gt_pat_agent-test' }, route, params: { username: 'ops' } };
+  const res = recordingRes();
+  let passed = false;
+  try {
+    await auth.handle(req, res, () => { passed = true; });
+  } finally { authService.verifyToken = realVerify; }
+  return { req, res, passed };
+}
+
+checkAsync('v1: an agent token is refused on EVERY authenticated route (admin account included)', async () => {
+  let checked = 0;
+  for (const route of allAppRoutes()) {
+    if (route.path.startsWith('/api/v2')) continue;
+    const out = await runAuthRequired(route, ['agent']);
+    if (!out) continue;
+    checked++;
+    if (!out.passed) {
+      assert.strictEqual(out.res.statusCode, 403, `${route.path}: agent token refused with ${out.res.statusCode}`);
+      continue;
+    }
+    // Through authRequired only on an admin-gated route; requirePermission must refuse,
+    // because authorize() narrowed the admin flag away (the token holds no admin scope).
+    const perm = route.stack.find((s) => s.handle.requiredPermission);
+    assert.ok(perm, `${Object.keys(route.methods)[0].toUpperCase()} ${route.path}: an agent token passed authRequired on a route with no permission guard`);
+    const res = recordingRes();
+    let through = false;
+    perm.handle(out.req, res, () => { through = true; });
+    assert.strictEqual(through, false, `${route.path}: an agent token passed requirePermission`);
+  }
+  assert.ok(checked > 50, `only ${checked} v1 routes were checked`);
+});
+
+checkAsync('v2: an agent token passes no guard but its own, and others cannot pass its guard', async () => {
+  const guards = new Set(['requireLibraryScope', 'requireAdminScope', 'requireAgentScope']);
+  const identityFor = (scopes) => {
+    const authService = require('../services/auth');
+    return { user: authService.authorize(scopedIdentity(scopes)), auth: { scopes } };
+  };
+  let agentRoutes = 0;
+  for (const layer of v2Stack()) {
+    if (!layer.route) continue;
+    const guard = layer.route.stack.find((s) => guards.has(s.handle.name));
+    if (!guard) continue; // the job poll (as-started): scopeForJob never yields `agent`
+    const isAgent = guard.handle.name === 'requireAgentScope';
+    if (isAgent) agentRoutes++;
+    for (const scopes of [['agent'], ['library'], ['admin'], ['admin', 'library']]) {
+      const { user, auth } = identityFor(scopes);
+      const res = v2Res();
+      let passed = false;
+      guard.handle({ user, auth }, res, () => { passed = true; });
+      const holdsAgent = scopes.includes('agent');
+      if (isAgent) {
+        assert.strictEqual(passed, holdsAgent, `${layer.route.path}: [${scopes}] ${passed ? 'reached' : 'was refused'} an agent route`);
+      } else if (holdsAgent) {
+        assert.strictEqual(passed, false, `${layer.route.path}: an agent token passed ${guard.handle.name}`);
+        assert.strictEqual(res.statusCode, 403);
+      }
+    }
+  }
+  assert.strictEqual(agentRoutes, 3, 'the agent route count changed');
+  const authService = require('../services/auth');
+  for (const scope of ['self', 'instance']) {
+    assert.notStrictEqual(authService.scopeForJob({ scope }), 'agent');
+  }
+});
+
+checkAsync('v2 agent routes act as the TOKEN\'s computer, never one named in the body', async () => {
+  const agentsService = require('../services/agents');
+  const real = { self: agentsService.self, heartbeat: agentsService.heartbeat, reportGames: agentsService.reportGames };
+  const seen = [];
+  agentsService.self = async (tokenId) => { seen.push(['self', tokenId]); return { id: 1 }; };
+  agentsService.heartbeat = async (tokenId, body) => { seen.push(['heartbeat', tokenId, body]); return { serverTime: 'x', commands: [] }; };
+  agentsService.reportGames = async (tokenId, body) => { seen.push(['games', tokenId, body]); return { stored: 0 }; };
+  try {
+    const call = async (method, path) => {
+      const handler = routeChain(v2Stack(), method, path).stack.slice(-1)[0].handle;
+      const res = v2Res();
+      handler({ auth: { tokenId: 42, scopes: ['agent'] }, user: { id: 7 }, body: { agentId: 99, tokenId: 99, games: [] }, params: { agentId: '99' } }, res);
+      await new Promise((r) => setImmediate(r));
+      return res;
+    };
+    await call('get', '/agent/me');
+    await call('post', '/agent/heartbeat');
+    await call('put', '/agent/games');
+  } finally { Object.assign(agentsService, real); }
+  assert.deepStrictEqual(seen.map((c) => c[1]), [42, 42, 42], 'an agent route used an id other than the token\'s');
+});
+
+checkAsync('a password SESSION never holds the agent scope (it would pass requireAgentScope)', async () => {
+  // index.js#sessionUser records the scopes a session JWT carries. ALL_SCOPES there would
+  // include `agent`, and the day anything read a session's scopes on an agent path a
+  // browser would act as a paired computer.
+  const jwt = require('jsonwebtoken');
+  const authService = require('../services/auth');
+  const route = routeChain((require('../index.js').app.router || require('../index.js').app._router).stack, 'get', '/api/capabilities');
+  const authRequired = route.stack.find((s) => s.handle.name === 'authRequired').handle;
+  const realGet = db.get;
+  db.get = (sql, params, cb) => cb(null, { id: 7, username: 'ops', can_manage_users: 1, origin: 'local', display_name: 'ops' });
+  const req = { headers: { authorization: `Bearer ${jwt.sign({ id: 7 }, process.env.JWT_SECRET, { expiresIn: '1h' })}` }, route };
+  let passed = false;
+  try {
+    await authRequired(req, recordingRes(), () => { passed = true; });
+  } finally { db.get = realGet; }
+  assert.strictEqual(passed, true, 'a valid session JWT was refused');
+  assert.ok(!req.auth.scopes.includes('agent'), `a session carries scopes [${req.auth.scopes}]`);
+  assert.strictEqual(authService.holdsScope(req.user, req.auth.scopes, 'agent'), false);
+});
+
+checkAsync('PUT /api/v2/agent/games over HTTP: >1 MB is 413, malformed JSON is 400, both problem+json', async () => {
+  // Through the REAL stack (Express, the global-parser skip, the route's own parser, the
+  // v2 error handler), because the bug was in the wiring between them: body-parser's
+  // errors reached the error handler with no code and answered 500.
+  const http = require('http');
+  const authService = require('../services/auth');
+  const agentsService = require('../services/agents');
+  const { app } = require('../index.js');
+  const realVerify = authService.verifyToken;
+  const realReport = agentsService.reportGames;
+  authService.verifyToken = async () => ({ ...scopedIdentity(['agent'], false), tokenId: 9100 + Math.floor(Math.random() * 1000) });
+  agentsService.reportGames = async () => ({ stored: 1 });
+  const server = http.createServer(app);
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const send = (body) => new Promise((resolve, reject) => {
+    const req = http.request({
+      host: '127.0.0.1', port: server.address().port, method: 'PUT', path: '/api/v2/agent/games',
+      headers: { authorization: 'Bearer gt_pat_http-test', 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) },
+    }, (res) => {
+      let data = '';
+      res.on('data', (c) => { data += c; });
+      res.on('end', () => resolve({ status: res.statusCode, type: res.headers['content-type'] || '', body: data }));
+    });
+    req.on('error', reject);
+    req.end(body);
+  });
+  try {
+    const small = JSON.stringify({ games: [] });
+    const large = JSON.stringify({ games: [], pad: 'x'.repeat(1100 * 1024) });
+    const mid = JSON.stringify({ games: [], pad: 'x'.repeat(300 * 1024) });
+    const ok = await send(small);
+    assert.strictEqual(ok.status, 200, `a small report answered ${ok.status}: ${ok.body.slice(0, 200)}`);
+    const big = await send(large);
+    assert.strictEqual(big.status, 413, `a >1 MB report answered ${big.status}`);
+    assert.match(big.type, /application\/problem\+json/);
+    assert.strictEqual(JSON.parse(big.body).code, 'payload_too_large');
+    const bad = await send('{not json');
+    assert.strictEqual(bad.status, 400, `malformed JSON answered ${bad.status}`);
+    assert.strictEqual(JSON.parse(bad.body).code, 'validation');
+    // 300 KB passes: the route's 1 MB limit applies, not the global 100 kB one.
+    const midRes = await send(mid);
+    assert.strictEqual(midRes.status, 200, `a 300 KB report answered ${midRes.status} -- the global 100 kB parser ran`);
+  } finally {
+    authService.verifyToken = realVerify;
+    agentsService.reportGames = realReport;
+    await new Promise((r) => server.close(r));
+  }
+});
+
+console.log('POST /api/user/me/agents (pairing — sudo mode, shared with token minting):');
+let nextPairUid = 5000;
+async function callPair(body, { verify } = {}) {
+  const usersService = require('../services/users');
+  const agentsService = require('../services/agents');
+  const realVerify = usersService.verifyPassword;
+  const realPair = agentsService.pair;
+  const calls = [];
+  usersService.verifyPassword = verify || (async () => ({ ok: true }));
+  agentsService.pair = async (userId, name) => {
+    calls.push([userId, name]);
+    return { agent: { id: 3, name }, token: 'gt_pat_x' };
+  };
+  const uid = nextPairUid++;
+  const res = recordingRes();
+  try {
+    await handlerFor('post', '/api/user/me/agents')({ body, user: { id: uid, username: 'someone', can_manage_users: false } }, res);
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+  } finally {
+    usersService.verifyPassword = realVerify;
+    agentsService.pair = realPair;
+  }
+  return { res, calls, uid };
+}
+
+checkAsync('a wrong or missing password pairs NOTHING', async () => {
+  for (const reason of ['wrong_password', 'missing']) {
+    const { res, calls } = await callPair({ name: 'pc' }, { verify: async () => ({ ok: false, reason }) });
+    assert.strictEqual(res.statusCode, 403);
+    assert.strictEqual(calls.length, 0, `pairing went ahead after '${reason}'`);
+  }
+  const fault = await callPair({ name: 'pc', password: 'x' }, { verify: async () => ({ ok: false, reason: 'directory_unreachable', origin: 'ldap' }) });
+  assert.strictEqual(fault.res.statusCode, 503);
+  assert.strictEqual(fault.calls.length, 0);
+});
+
+checkAsync('a confirmed password pairs for the SESSION\'s user, and answers 201 {agent, token}', async () => {
+  const { res, calls, uid } = await callPair({ name: 'Gaming PC', password: 'right', userId: 1 });
+  assert.strictEqual(res.statusCode, 201);
+  assert.deepStrictEqual(calls, [[uid, 'Gaming PC']]);
+  assertKeys(res.body, ['agent', 'token'], 'POST /api/user/me/agents 201');
+});
+
 // The async cases run last. A rejection here must fail the process — an async
 // assertion that only prints would be a test that always passes.
 (async () => {

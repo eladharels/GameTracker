@@ -66,7 +66,7 @@ function usage(message) {
   console.error('  node create-api-token.js <username> <token-name> [scopes] [--expires-in-days N]');
   console.error('  node create-api-token.js <username> --list');
   console.error('  node create-api-token.js <username> --revoke <token-id>');
-  console.error(`Scopes: ${authService.ALL_SCOPES.join(', ')}  (default: library)`);
+  console.error(`Scopes: ${authService.SESSION_SCOPES.join(', ')}  (default: library; agent tokens come from pairing a computer)`);
   process.exit(1);
 }
 

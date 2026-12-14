@@ -152,7 +152,10 @@ library access: **a rollback would be a privilege escalation.**
 **R2 — Every place the scope touches.**
 - `SCOPES.AGENT`; `normaliseScopes` refuses `agent` combined with any other scope (an agent token
   is exactly `["agent"]`); `holdsScope` gets an `agent` branch, on the token's scope alone.
-- The v1 mint route's `granted` floor in `index.js` (library/admin today) adds `agent`.
+- ~~The v1 mint route's `granted` floor in `index.js` (library/admin today) adds `agent`.~~
+  Changed in AG-2b part 1, stricter: `createToken` refuses `agent` on every path (CLI, v1,
+  v2), and pairing (`services/agents.js#pair`) is the only way to mint one, in the same
+  transaction as the `agents` row. A session's scopes are `SESSION_SCOPES`, which exclude it.
 - A named `requireAgentScope` middleware with `.requiredScope = 'agent'` on every
   `/api/v2/agent/*` route, and no `requireLibraryScope` there.
 - `tierOf` in `test/api-surface.test.js` gets a `pat-agent` branch before plain `pat`;
