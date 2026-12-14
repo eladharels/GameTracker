@@ -278,7 +278,10 @@ async function heartbeat(tokenId, body) {
     [agentVersion, ludusaviVersion, osVersion, summary === null ? null : JSON.stringify(summary), tokenId]
   );
   if (!row) throw serviceError(CODES.FORBIDDEN, 'this token is not paired with a computer');
-  return { serverTime: new Date().toISOString(), commands: [] };
+  // Required here, not at the top: commands.js reads ONLINE_WINDOW_MS from this module, and
+  // a top-level require in both directions would hand one of them a half-built exports.
+  const commands = await require('./commands').claimForAgent(row.id);
+  return { serverTime: new Date().toISOString(), commands };
 }
 
 // Replace this agent's installed-games list with the one reported. One transaction, so

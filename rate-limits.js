@@ -254,12 +254,19 @@ function perUserConcurrency({ name, max, what }) {
   return limiter;
 }
 
+// Queuing work for a computer from the web app (AG-2b part 3). A person clicks a few; the
+// password check on a restore has its own budget on top (sudo mode).
+const agentCommandLimit = perUserLimit({
+  name: 'agentCommandLimit', prefix: 'agentcmd', max: 30, windowMs: 5 * 60 * 1000,
+  what: 'commands to your computers',
+});
+
 const saveChunkInFlight = perUserConcurrency({ name: 'saveChunkInFlight', max: 4, what: 'chunk uploads' });
 
 module.exports = {
   MAX_LOGIN_ATTEMPTS, IP_MAX_LOGIN_ATTEMPTS, LOCKOUT_DURATION, loginBudget,
   lockoutMinutes, trackFailures, clearFailures, beginAttempt, perUserLimit,
   libraryWriteLimit, testNotificationLimit, crackCheckLimit, agentReportLimit, agentGamesLimit,
-  perUserConcurrency, saveChunkLimit, saveTransferLimit, saveChunkInFlight,
+  perUserConcurrency, saveChunkLimit, saveTransferLimit, saveChunkInFlight, agentCommandLimit,
   _store: store,
 };

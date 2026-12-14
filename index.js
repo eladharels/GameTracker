@@ -47,6 +47,7 @@ const usersService = require('./services/users');
 const authService = require('./services/auth');
 const agentsService = require('./services/agents');
 const savesService = require('./services/saves');
+const commandsService = require('./services/commands');
 // The browser session cookie (SEC-14). Its mode is decided ONCE, at startup, and a typo in
 // SESSION_COOKIE_INSECURE is fatal rather than silently picking either (sign-off cond. 10).
 const sessionService = require('./services/session');
@@ -117,7 +118,7 @@ app.set('trust proxy', process.env.TRUST_PROXY ? Number(process.env.TRUST_PROXY)
 const {
   lockoutMinutes, trackFailures, clearFailures, beginAttempt,
   libraryWriteLimit, testNotificationLimit, crackCheckLimit, agentReportLimit, agentGamesLimit,
-  saveChunkLimit, saveTransferLimit, saveChunkInFlight,
+  saveChunkLimit, saveTransferLimit, saveChunkInFlight, agentCommandLimit,
 } = require('./rate-limits');
 
 // CORS: browser calls from the web app are same-origin (nginx proxies /api to the
@@ -2384,7 +2385,7 @@ v2Router.get('/agent/me', requireAgentScope, (req, res) => {
 });
 
 // POST /api/v2/agent/heartbeat — "still here", with versions and counts. The answer
-// carries any pending commands (none until AG-2b-3).
+// carries the computer's pending command, claimed by this call so it is delivered once.
 v2Router.post('/agent/heartbeat', requireAgentScope, agentReportLimit, (req, res) => {
   agentsService.heartbeat(req.auth.tokenId, req.body)
     .then((result) => res.json(result))
@@ -2468,6 +2469,14 @@ v2Router.get('/agent/backups/:backupId/content', requireAgentScope, saveTransfer
       stream.pipe(res);
     })
     .catch((err) => v2.send(res, err, { log: '[v2] backup download failed:' }));
+});
+
+// POST /api/v2/agent/commands/:commandId/result — the computer reports how a command it
+// claimed ended. Once, from that computer only; a closed set of failure reasons.
+v2Router.post('/agent/commands/:commandId/result', requireAgentScope, agentReportLimit, (req, res) => {
+  commandsService.reportResult(req.auth.tokenId, parseRouteId(req.params.commandId), req.body)
+    .then((command) => res.json(command))
+    .catch((err) => v2.send(res, err, { log: '[v2] command result failed:' }));
 });
 
 // An unknown /api/v2 path, answered in v2's format. Without this the app-level
@@ -2830,9 +2839,48 @@ app.delete('/api/user/me/agents/:agentId', authRequired, cookieSessionOnly, (req
     }));
 });
 
+// Remote commands, the browser's side (AG-2b part 3, agent/PLAN.md R4/R9). browser-session
+// like the rest of the computers routes, so a library PAT reaching v1 cannot drive a PC.
+//
+// The "are you sure?" summary for a restore (R9: no confirmation on the PC; the web app
+// asks instead). Read from the same rows the restore will act on.
+app.get('/api/user/me/agents/:agentId/restore-summary', authRequired, cookieSessionOnly, (req, res) => {
+  commandsService.restoreSummary(req.user.id, parseRouteId(req.params.agentId), parseRouteId(String(req.query.backupId || '')))
+    .then((summary) => res.json(summary))
+    .catch((err) => problem.send(res, err, { log: '[Commands] Summary failed:' }));
+});
+
+// Queue a command. A restore re-checks the password first (sudo mode, the same
+// implementation as token minting and pairing); the service refuses a restore that did not.
+app.post('/api/user/me/agents/:agentId/commands', authRequired, cookieSessionOnly, agentCommandLimit, (req, res) => {
+  const body = req.body || {};
+  const agentId = parseRouteId(req.params.agentId);
+  try {
+    commandsService.parseCreate(body);  // the shape first: a malformed restore costs no password attempt
+  } catch (err) {
+    return problem.send(res, err, { log: '[Commands] Queue refused:' });
+  }
+  const queue = (opts) => commandsService.create(req.user.id, agentId, body, opts)
+    .then((command) => {
+      console.log(`[Commands] '${safeForLog(req.user.username, 64)}' queued ${command.kind} ${command.id} for computer ${command.agentId}.`);
+      res.status(201).json(command);
+    });
+  if (body.kind === 'restore') {
+    return withPasswordConfirmed(req, res, 'Commands', () => queue({ passwordConfirmed: true }));
+  }
+  return queue().catch((err) => problem.send(res, err, { log: '[Commands] Queue failed:' }));
+});
+
+app.get('/api/user/me/commands', authRequired, cookieSessionOnly, (req, res) => {
+  const agentId = req.query.agentId === undefined ? undefined : parseRouteId(String(req.query.agentId));
+  commandsService.listForOwner(req.user.id, { agentId })
+    .then((commands) => res.json({ commands }))
+    .catch((err) => problem.send(res, err, { log: '[Commands] List failed:' }));
+});
+
 // Save backups, the browser's side (AG-2b part 2): the list with storage used, and
 // deleting one (which frees its blob when nothing else points at it). browser-session,
-// like the computers routes. Restoring is AG-2b part 3, with its own rules (R4).
+// like the computers routes. Restoring is a remote command (above), with its own rules (R4).
 app.get('/api/user/me/backups', authRequired, cookieSessionOnly, (req, res) => {
   Promise.all([savesService.listForOwner(req.user.id), savesService.usageForOwner(req.user.id)])
     .then(([backups, usage]) => res.json({ backups, usage }))

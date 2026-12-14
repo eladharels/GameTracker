@@ -3934,11 +3934,20 @@ checkAsync('agents: the heartbeat refuses a malformed body before touching the d
     }
     // A well-formed beat updates the row found BY TOKEN.
     const issued = [];
-    dbModule.promises.get = async (sql, params) => { issued.push([sql, params]); return { id: 1 }; };
-    const out = await agentsService.heartbeat(5, { agentVersion: '0.1.0', summary: { discovered: 2 } });
-    assert.deepStrictEqual(out.commands, []);
+    const realAll = dbModule.promises.all;
+    dbModule.promises.get = async (sql, params) => { issued.push([sql, params]); return { id: 31 }; };
+    // The claim (AG-2b part 3) is scoped to the computer the TOKEN resolved to, never to
+    // anything in the body.
+    dbModule.promises.all = async (sql, params) => { issued.push([sql, params]); return []; };
+    try {
+      const out = await agentsService.heartbeat(5, { agentVersion: '0.1.0', summary: { discovered: 2 }, agentId: 99 });
+      assert.deepStrictEqual(out.commands, []);
+    } finally { dbModule.promises.all = realAll; }
     assert.match(issued[0][0], /WHERE token_id = \?/);
     assert.strictEqual(issued[0][1][issued[0][1].length - 1], 5);
+    assert.match(issued[1][0], /UPDATE agent_commands SET state = 'claimed'/);
+    assert.match(issued[1][0], /WHERE agent_id = \? AND state = 'pending' AND expires_at > now\(\)/);
+    assert.deepStrictEqual(issued[1][1], [31]);
   } finally { dbModule.promises.get = realGet; }
   assert.strictEqual(touched, 0);
 });

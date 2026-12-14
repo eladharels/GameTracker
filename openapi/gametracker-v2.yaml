@@ -1704,6 +1704,39 @@ paths:
         '503': { $ref: '#/components/responses/StorageUnavailable' }
         '429': { $ref: '#/components/responses/RateLimited' }
 
+  /agent/commands/{commandId}/result:
+    parameters:
+      - name: commandId
+        in: path
+        required: true
+        schema: { type: integer, minimum: 1 }
+    post:
+      tags: [agent]
+      operationId: reportAgentCommandResult
+      x-implemented: true
+      x-required-scope: agent
+      summary: Report how a command ended
+      description: |
+        Once, for a command this computer claimed in a heartbeat, within 30 minutes of
+        claiming it. Another computer's command, one already reported and one past its
+        30 minutes are all `404`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AgentCommandResult' }
+      responses:
+        '200':
+          description: Recorded.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentCommandStatus' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+
 components:
 
   securitySchemes:
@@ -2642,23 +2675,59 @@ components:
         serverTime: { type: string, format: date-time }
         commands:
           type: array
-          description: Work queued by the web app for this computer. Always empty until remote commands ship.
+          description: |
+            Work queued by the web app for this computer, delivered ONCE: a command in this
+            list is claimed by this heartbeat and will not be sent again. Report how it ended
+            with reportAgentCommandResult.
           items: { $ref: '#/components/schemas/AgentCommand' }
       additionalProperties: false
 
     AgentCommand:
       type: object
       description: |
-        PROVISIONAL until remote commands ship (AG-2b part 3): fields and kinds may be added,
-        so an agent MUST ignore a command whose `kind` it does not know. One piece of work
-        for this computer. It names a backup by id and nothing else -- never a path and never
-        a program, so the server cannot direct the agent beyond "restore this backup of yours".
-      required: [id, kind]
+        One piece of work for this computer. It names a backup or a game by id and key and
+        nothing else -- never a path and never a program, so the server cannot direct the
+        agent beyond "restore this backup of yours", "back this game up" or "scan again".
+        Kinds may be added later: an agent MUST report a command whose `kind` it does not
+        know as failed with `errorCode: other`, never guess.
+
+        `restore`: `backupId` and `gameKey` set. Back the game's current saves up first
+        (trigger `before_restore`), then restore. `backup`: `gameKey` set. `rescan`: neither.
+      required: [id, kind, backupId, gameKey]
       properties:
         id: { type: integer }
         kind: { type: string, enum: [backup, restore, rescan] }
         backupId: { type: [integer, 'null'] }
+        gameKey: { type: [string, 'null'], maxLength: 200 }
+      additionalProperties: false
+
+    AgentCommandResult:
+      type: object
+      required: [state]
+      properties:
+        state: { type: string, enum: [succeeded, failed] }
+        errorCode:
+          description: Only with `failed`. A closed set; omitted means `other`.
+          type: [string, 'null']
+          enum: [busy, game_running, unknown_game, ludusavi_missing, backup_failed, download_failed, hash_mismatch, unsafe_archive, restore_failed, other, null]
+      additionalProperties: false
+
+    AgentCommandStatus:
+      type: object
+      required: [id, agentId, kind, backupId, gameKey, state, errorCode, createdAt, claimedAt, finishedAt]
+      properties:
+        id: { type: integer }
+        agentId: { type: integer }
+        kind: { type: string, enum: [backup, restore, rescan] }
+        backupId: { type: [integer, 'null'] }
         gameKey: { type: [string, 'null'] }
+        state: { type: string, enum: [pending, claimed, succeeded, failed] }
+        errorCode:
+          description: The agent's reason, or the server's own `expired` (never claimed) and `timeout` (claimed, no result in 30 minutes).
+          type: [string, 'null']
+        createdAt: { type: string, format: date-time }
+        claimedAt: { type: [string, 'null'], format: date-time }
+        finishedAt: { type: [string, 'null'], format: date-time }
       additionalProperties: false
 
     AgentGameSource:

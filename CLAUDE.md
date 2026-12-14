@@ -169,6 +169,18 @@ GameTracker/
 │   │                               #   name); a rollback can strand an unreferenced blob for the
 │   │                               #   sweeper, never a row without its file. Hashes with no
 │   │                               #   transaction or lock held
+│   ├── commands.js                 # Remote commands (AG-2b part 3, R4/R9): restore, backup,
+│   │                               #   rescan, queued from the browser for an ONLINE computer
+│   │                               #   the account owns, one open command per computer. A
+│   │                               #   restore needs the password re-check (the service refuses
+│   │                               #   one without `passwordConfirmed: true`) and names an owned
+│   │                               #   backup; its game is the BACKUP's. The heartbeat claims
+│   │                               #   pending commands in ONE atomic UPDATE (delivered once);
+│   │                               #   only the claiming computer's token may report a result,
+│   │                               #   once, from a closed set of error codes. Unclaimed for 5
+│   │                               #   min reads `expired`, claimed for 30 `timeout`.
+│   │                               #   restoreSummary() is the web's "are you sure?" (R9: no
+│   │                               #   confirmation on the PC)
 │   ├── session.js                  # The BROWSER session (SEC-14): issue/verify the 12h JWT,
 │   │                               #   the __Host-gt_session cookie strings, the cookie parser,
 │   │                               #   the CSRF rule and the session view. The one owner: the
@@ -359,7 +371,8 @@ GameTracker/
 │   └── v1-shapes.js                # The published v1 key sets, ONE copy shared by the pins,
 │                                   #   the Android gate and library-shape.test.js
 ├── schema-migrate.js               # Ordered transactional migration runner (fatal on error)
-├── migrations/                     # Numbered .sql schema migrations. 009 adds save_backups
+├── migrations/                     # Numbered .sql schema migrations. 010 adds
+│                                   #   agent_commands. 009 adds save_backups
 │                                   #   and save_uploads. 008 adds agents and
 │                                   #   agent_games (the Windows agent). 007 widens the
 │                                   #   api_tokens.scopes CHECK by '["agent"]' alone. 006 adds
@@ -549,7 +562,7 @@ GameTracker/
 │                                   #   node:18-slim /health answered 200 while EVERY MCP
 │                                   #   call returned -32700 for a full deploy cycle
 ├── openapi/
-│   └── gametracker-v2.yaml         # The v2 contract, OpenAPI 3.1, 44 operations, ALL of them
+│   └── gametracker-v2.yaml         # The v2 contract, OpenAPI 3.1, 45 operations, ALL of them
 │                                   #   now live (`x-implemented: true`). It is the SOURCE for
 │                                   #   the routes, not a description of them: the drift gate in
 │                                   #   api-surface.test.js fails if an operation is marked
@@ -621,7 +634,7 @@ GameTracker/
 >
 > The spec is the SOURCE: an operation marked `x-implemented: true` in
 > `openapi/gametracker-v2.yaml` must exist on the router, and every v2 route must be such an
-> operation. Both directions are enforced. All 44 are now implemented, so the practical
+> operation. Both directions are enforced. All 45 are now implemented, so the practical
 > effect is that a NEW v2 route requires a spec change first.
 >
 > **`requireAdminScope` is repeated per admin route, never applied with a path-scoped
@@ -640,7 +653,7 @@ GameTracker/
 > it would silently demote a game already in the library on every re-add.
 
 > **Every new route must be added to `test/api-surface.test.js`.** It walks the live Express
-> router and asserts the authorization tier of all 100 routes — public / auth / browser-session /
+> router and asserts the authorization tier of all 104 routes — public / auth / browser-session /
 > owner-or-admin / admin / self-only / pat / pat-library / pat-agent / pat-admin — derived from the middleware chain, not from the path. CI
 > fails on a route that is not in the inventory, on a tier that changed, and on any
 > unauthenticated route outside the two-item allowlist (`GET /api/health`,
@@ -818,7 +831,15 @@ GameTracker/
 > removes a blob holds `pg_advisory_xact_lock(LOCKS.SAVE_BLOBS, user_id)`.
 
 > Nothing for the agent goes on `user_games` (its `SELECT *` feeds the frozen v1 response).
-> Remote commands (`agent_commands`) arrive in AG-2b part 3.
+
+### `agent_commands` (migration 010, ROADMAP AG-2b part 3)
+| Column | Notes |
+|---|---|
+| `kind` | CHECK `restore` / `backup` / `rescan`. A restore MUST name `backup_id`, nothing else may (CHECK); a backup must name `game_key` |
+| `backup_id` | FK `save_backups` **ON DELETE CASCADE**: deleting a backup cancels a restore that named it |
+| `user_id`, `agent_id` | Both cascade: unpairing or deleting the account drops its commands |
+| `state` | `pending` → `claimed` (by a heartbeat) → `succeeded` / `failed`. `expires_at` (5 min) bounds `pending`; a claim older than 30 min reads as `timeout`. Neither is written back: `commandView` folds them on read |
+| `error_code` | CHECK `^[a-z_]{1,40}$`; the service accepts only `commands.ERROR_CODES` |
 
 ### `user_shares`
 | Column | Type | Notes |
@@ -1071,6 +1092,15 @@ The `resolveApiKey(envName)` helper checks `settings.json → apikeys` first, th
   MCP's) must not get one. Pairing re-checks the password through the same
   `withPasswordConfirmed` as token minting (one implementation of sudo mode). The design and
   its review requirements R1-R9 are in `agent/PLAN.md`
+- **Remote commands (AG-2b part 3)**: the browser queues `restore` / `backup` / `rescan` through
+  `POST /api/user/me/agents/:agentId/commands` (browser-session, `agentCommandLimit` 30 per
+  5 min), reads `GET /api/user/me/commands` and, before a restore,
+  `GET /api/user/me/agents/:agentId/restore-summary?backupId=` (the "are you sure?" dialog,
+  R9). **A restore re-checks the password** through `withPasswordConfirmed` (R4); the owner
+  chose no confirmation on the PC itself, so this dialog is the only one. The computer must be
+  online and have no other open command. The heartbeat's answer carries the command, claimed
+  atomically so it is delivered once; the computer answers on
+  `POST /api/v2/agent/commands/:commandId/result` (`pat-agent`), as its OWN token's computer
 - **CORS**: deny-by-default allowlist via `CORS_ORIGINS` (same-origin app needs none)
 - **Security headers**: X-Frame-Options, X-Content-Type-Options, X-XSS-Protection, Referrer-Policy from the Node app; CSP + Permissions-Policy from `frontend/nginx.conf`. **HSTS is not set anywhere in this repo** — it belongs on the TLS-terminating edge proxy.
 - **Root user**: seeded from `ROOT_PASSWORD`, else a random password printed once at first boot (no hardcoded default; existing DBs keep their current root password)
@@ -1246,8 +1276,9 @@ smoke-test  (needs: build-images + secret-scan + semgrep + frontend-quality)
        MCP:      POST http://127.0.0.1:3199/mcp → a real `initialize` handshake
        E2E:      a REAL PAT minted in the stack → v2 401/read/write, and MCP `whoami`
                  through to the backend (UP-7)
-       The nine test/integration/ suites against the real Postgres, and a save backup
-       uploaded in chunks and downloaded through nginx (AG-2b)
+       The ten test/integration/ suites against the real Postgres, and a save backup
+       uploaded in chunks and downloaded through nginx, then a remote restore
+                 queued, delivered once by the heartbeat and reported (AG-2b)
        Teardown: if: always() — guaranteed cleanup
 
 deploy  (needs: ALL 8 upstream jobs)   [push to main ONLY — see the guard below]
@@ -1413,7 +1444,7 @@ cleanup-pr-images  (needs: build-images + the 3 Trivy jobs + smoke-test + deploy
 | Vite build | `frontend-quality` | Build failure |
 | `npm test` | `frontend-quality` | Any failed assertion in `test/helpers.test.js`, `test/runtime.test.js`, `test/api-surface.test.js`, `test/api-contract.test.js` or `test/openapi.test.js` |
 | ESLint (backend) | `frontend-quality` | Any error from `eslint.config.mjs`. **`no-undef` is the one that earns its keep**: a refactor deleted two `const` declarations whose every reference sat inside a try/catch, and the DRM cache silently stopped working for a whole deploy cycle |
-| Smoke test | `smoke-test` | Backend health ≠ 200, frontend ≠ 200, the MCP `initialize` handshake not returning a RESULT, an unauthenticated `/api/user/:u/stats` answering anything but 401, any of the nine `test/integration/` suites failing against the real Postgres, or the end-to-end check with a REAL library-scoped PAT minted in the stack (v2 401/read/write, MCP `whoami` through to the backend) failing (UP-7), or `/download/gametracker.apk` not served as that exact file with its download headers while other `/download/` paths are not 404 (MOB-40). Scratch files live in a per-run `mktemp -d` (`SMOKE_TMP`), never a fixed `/tmp` path on this production host |
+| Smoke test | `smoke-test` | Backend health ≠ 200, frontend ≠ 200, the MCP `initialize` handshake not returning a RESULT, an unauthenticated `/api/user/:u/stats` answering anything but 401, any of the ten `test/integration/` suites failing against the real Postgres, or the end-to-end check with a REAL library-scoped PAT minted in the stack (v2 401/read/write, MCP `whoami` through to the backend) failing (UP-7), or `/download/gametracker.apk` not served as that exact file with its download headers while other `/download/` paths are not 404 (MOB-40). Scratch files live in a per-run `mktemp -d` (`SMOKE_TMP`), never a fixed `/tmp` path on this production host |
 | `npm test` (MCP) | `frontend-quality` | Any failed assertion in `mcp/test/tools.test.js` — the tool inventory is pinned there like the route tiers are |
 | `npm test` (frontend) | `frontend-quality` | Any failed component test in `frontend/src/*.test.jsx` (Vitest + jsdom): the detail dialog's focus handling, the login page's errors and session notice, stale search responses (FE-2), the library's crack checks, status rollback and card accessibility (FE-1/5/6), keyboard backlog reordering and whole-backlog positions (FE-23/24), the undo window and refetch races (REV-5), the shared library's stale answers (REV-6), and a page whose code fails to load or blocked storage never blanking the app (REV-4/6) |
 

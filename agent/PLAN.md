@@ -181,9 +181,11 @@ library access: **a rollback would be a privilege escalation.**
   through v1's `authRequired`.
 - Creating a command checks that the backup and the agent both belong to the caller and that the
   agent was seen in the last 90 s; it is rate-limited per user (`perUserLimit`).
-- A command is claimed with one atomic `UPDATE … SET state='claimed' WHERE id=$1 AND
+- A command is claimed by the heartbeat with one atomic `UPDATE … SET state='claimed' WHERE
   agent_id=<the token's agent> AND state='pending' AND expires_at>now() RETURNING`: delivered
-  once, only to its agent, never after it expires.
+  once, only to its agent, never after it expires. (As built in AG-2b part 3 it claims every
+  pending command for that agent rather than one id; with one open command per computer the
+  two are the same.)
 - A backup download with an agent token is owner-only; another user's backup id is the same 404
   as an unknown one.
 - The agent restores only a backup id that arrived in a command it claimed: no replay.
@@ -228,11 +230,17 @@ library access: **a rollback would be a privilege escalation.**
 **R8 — Untrusted heartbeat.** The summary the agent sends is validated in shape, its strings
 capped, and rendered as text only.
 
-**R9 — Confirmation on the PC for web restores.** The reviewers recommend it **on by default**.
-The owner asked for restore from the web app; with confirmation on, someone must be at the PC to
-accept it. **Owner decision pending**; until decided, the setting exists and defaults to **off**,
-as planned.
+**R9 — Confirmation for web restores. Owner decision (2026-12-14): NO confirmation on the PC.**
+A restore started from the web app runs on the computer without anyone accepting it there.
+Instead the web app asks "Are you sure?" before sending it, with a summary of what will happen:
+- which game and which backup (date, size, the computer that made it);
+- which computer it will be restored ON, and that it is online now;
+- that the game's current saves on that computer are backed up first (`before_restore`) and
+  then replaced by this backup;
+- that the game should be closed on that computer.
 
+That same dialog is where R4's password re-check is asked for, so it is one step, not two. The
+PC-side setting planned for this is not built.
 ---
 
 ## Phases (one PR each, reviewed, merged)

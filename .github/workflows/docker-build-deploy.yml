@@ -1113,7 +1113,7 @@ jobs:
       - name: Verify status history, statistics and the upsert's date rule (real Postgres)
         run: |
           set -euo pipefail
-          for t in status-events stats upsert-release-date reminders email-resolution migration-lock library-shape agents saves; do
+          for t in status-events stats upsert-release-date reminders email-resolution migration-lock library-shape agents saves commands; do
             docker compose -p "${SMOKE_PROJECT}" -f docker-compose.test.yml \
               exec -T backend node "test/integration/${t}.test.js" || {
               echo "[smoke] ERROR: ${t} integration test failed"
@@ -1358,6 +1358,31 @@ jobs:
           grep -qi "^x-content-sha256: $SHA" ${SMOKE_TMP}/sv-dl-h.txt || { echo "[smoke] ERROR: no X-Content-SHA256 header"; exit 1; }
           grep -qi '^cache-control: private, no-store' ${SMOKE_TMP}/sv-dl-h.txt || { echo "[smoke] ERROR: the download is cacheable"; exit 1; }
 
+          # AG-2b part 3: a remote restore through nginx. The "are you sure?" summary, the
+          # password gate, the heartbeat delivering the command ONCE, and the result.
+          code -X POST "${A[@]}" -H 'content-type: application/json' "$BASE/api/v2/agent/heartbeat" -d '{}' > /dev/null
+          SUM=$(curl -s "${S[@]}" "$BASE/api/user/me/agents/$AGENT_ID/restore-summary?backupId=$BACKUP")
+          echo "$SUM" | python3 -c 'import json,sys;d=json.load(sys.stdin);assert d["computer"]["online"] is True and d["backup"]["id"]=='"$BACKUP"', d' \
+            || { echo "[smoke] ERROR: the restore summary is wrong: $(echo "$SUM" | head -c 300)"; exit 1; }
+          NOPW=$(code -X POST "${S[@]}" "$BASE/api/user/me/agents/$AGENT_ID/commands" -d "{\"kind\":\"restore\",\"backupId\":$BACKUP}")
+          curl -s -o ${SMOKE_TMP}/sv-cmd.json -w '%{http_code}' -X POST "${S[@]}" "$BASE/api/user/me/agents/$AGENT_ID/commands" \
+            -d "{\"kind\":\"restore\",\"backupId\":$BACKUP,\"password\":\"smoke-test-root-not-a-real-password\"}" > ${SMOKE_TMP}/sv-code.txt
+          [ "$NOPW" -eq 403 ] && [ "$(cat ${SMOKE_TMP}/sv-code.txt)" -eq 201 ] \
+            || { echo "[smoke] ERROR: restore without password -> $NOPW, with -> $(cat ${SMOKE_TMP}/sv-code.txt): $(head -c 300 ${SMOKE_TMP}/sv-cmd.json)"; exit 1; }
+          CMD=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["id"])' ${SMOKE_TMP}/sv-cmd.json)
+          HB1=$(curl -s -X POST "${A[@]}" -H 'content-type: application/json' "$BASE/api/v2/agent/heartbeat" -d '{}')
+          HB2=$(curl -s -X POST "${A[@]}" -H 'content-type: application/json' "$BASE/api/v2/agent/heartbeat" -d '{}')
+          python3 -c 'import json,sys;a=json.loads(sys.argv[1]);b=json.loads(sys.argv[2]);assert [c["id"] for c in a["commands"]]==['"$CMD"'] and a["commands"][0]["kind"]=="restore" and b["commands"]==[], (a,b)' "$HB1" "$HB2" \
+            || { echo "[smoke] ERROR: the heartbeat did not deliver the command exactly once: $HB1 / $HB2"; exit 1; }
+          RES=$(code -X POST "${A[@]}" -H 'content-type: application/json' "$BASE/api/v2/agent/commands/$CMD/result" -d '{"state":"succeeded"}')
+          # A retry of the same report is answered with the stored row; a DIFFERENT outcome is not.
+          AGAIN=$(code -X POST "${A[@]}" -H 'content-type: application/json' "$BASE/api/v2/agent/commands/$CMD/result" -d '{"state":"succeeded"}')
+          OTHER=$(code -X POST "${A[@]}" -H 'content-type: application/json' "$BASE/api/v2/agent/commands/$CMD/result" -d '{"state":"failed","errorCode":"busy"}')
+          curl -s -o ${SMOKE_TMP}/sv-cmds.json "${S[@]}" "$BASE/api/user/me/commands?agentId=$AGENT_ID"
+          STATE=$(python3 -c 'import json,sys;print([c["state"] for c in json.load(open(sys.argv[1]))["commands"] if c["id"]=='"$CMD"'][0])' ${SMOKE_TMP}/sv-cmds.json)
+          echo "[smoke] restore: no password -> $NOPW, result -> $RES, retry -> $AGAIN, other outcome -> $OTHER, state -> $STATE"
+          [ "$RES" -eq 200 ] && [ "$AGAIN" -eq 200 ] && [ "$OTHER" -eq 404 ] && [ "$STATE" = succeeded ] || { echo "[smoke] ERROR: command result round-trip"; exit 1; }
+
           LIB=$(code "-H" "Authorization: Bearer $AGENT_TOKEN" "$BASE/api/user/me/backups")
           LIST=$(curl -s "${S[@]}" "$BASE/api/user/me/backups")
           echo "$LIST" | python3 -c 'import json,sys;d=json.load(sys.stdin);assert [b["id"] for b in d["backups"]]==['"$BACKUP"'] and d["usage"]["storedBytes"]=='"$SIZE"', d' \
@@ -1368,7 +1393,7 @@ jobs:
           echo "[smoke] agent token on the browser list -> $LIB, delete -> $DEL, download after -> $GONE"
           [ "$LIB" -eq 403 ] && [ "$DEL" -eq 204 ] && [ "$GONE" -eq 404 ] || { echo "[smoke] ERROR: backup list/delete boundary"; exit 1; }
           rm -f ${SMOKE_TMP}/sv-*
-          echo "[smoke] Save backup upload/download checks PASSED"
+          echo "[smoke] Save backup upload/download and remote restore checks PASSED"
 
       - name: Verify the MCP server completes an initialize handshake
         run: |

@@ -1,0 +1,165 @@
+// Remote commands against a REAL Postgres (ROADMAP AG-2b part 3, agent/PLAN.md R4) — run by
+// the smoke-test job inside the backend container. NOT part of `npm test`.
+//
+// What a stub cannot see: that the claim is ONE atomic UPDATE (two heartbeats racing get
+// the command once between them), that it only ever matches the token's own computer, that
+// an expired command is never delivered, that the online gate reads last_seen_at, that
+// migration 010's CHECKs refuse a restore without a backup, and that deleting a backup
+// cancels the restore that named it.
+const assert = require('assert');
+const db = require('../../db');
+const authService = require('../../services/auth');
+const agents = require('../../services/agents');
+const commands = require('../../services/commands');
+
+let n = 0, failed = 0;
+const ok = (label) => { n++; console.log('  ok  ' + label); };
+const fail = (label, e) => { n++; failed++; console.log('  FAIL ' + label + ' -> ' + e.message); };
+async function check(label, fn) { try { await fn(); ok(label); } catch (e) { fail(label, e); } }
+
+(async () => {
+  const names = ['cmdowner', 'cmdother'];
+  await db.promises.run('DELETE FROM users WHERE username = ANY(?::text[])', [names]);
+  const add = async (u) => (await db.promises.run(
+    "INSERT INTO users (username, password, can_manage_users, created_at, origin) VALUES (?, 'x', 0, 'now', 'local') RETURNING id",
+    [u])).lastID;
+  const owner = await add('cmdowner');
+  const other = await add('cmdother');
+  const pairUp = async (userId, name) => {
+    const { agent, token } = await agents.pair(userId, name);
+    return { id: agent.id, tokenId: (await authService.verifyToken(token)).tokenId };
+  };
+  const backupOf = async (userId, gameKey) => (await db.promises.run(
+    `INSERT INTO save_backups (user_id, agent_name, game_key, game_name, size_bytes, sha256, trigger)
+     VALUES (?, 'PC', ?, 'G', 10, ?, 'manual') RETURNING id`, [userId, gameKey, 'a'.repeat(64)])).lastID;
+  const restore = (userId, agentId, backupId) => commands.create(userId, agentId, { kind: 'restore', backupId }, { passwordConfirmed: true });
+  const finishAll = (agentId) => db.promises.run("UPDATE agent_commands SET state = 'succeeded', finished_at = now() WHERE agent_id = ? AND state IN ('pending','claimed')", [agentId]);
+
+  try {
+    const pc = await pairUp(owner, 'Gaming PC');
+    const laptop = await pairUp(owner, 'Laptop');
+    const theirs = await pairUp(other, 'Their PC');
+    const backup = await backupOf(owner, 'steam:620');
+    const theirBackup = await backupOf(other, 'steam:620');
+
+    console.log('\ncreating (R4):');
+    await check('an OFFLINE computer cannot be given a command', async () => {
+      await assert.rejects(restore(owner, pc.id, backup), (e) => e.code === 'conflict' && /offline/.test(e.message));
+    });
+
+    await agents.heartbeat(pc.tokenId, {});
+    await agents.heartbeat(laptop.tokenId, {});
+    await agents.heartbeat(theirs.tokenId, {});
+
+    await check('another account\'s computer or backup is NOT_FOUND, the same as none', async () => {
+      await assert.rejects(restore(owner, theirs.id, backup), (e) => e.code === 'not_found');
+      await assert.rejects(restore(owner, pc.id, theirBackup), (e) => e.code === 'not_found');
+      await assert.rejects(restore(owner, 999999, backup), (e) => e.code === 'not_found');
+    });
+
+    let first;
+    await check('an online computer gets the restore, with the backup\'s own game key', async () => {
+      first = await restore(owner, pc.id, backup);
+      assert.strictEqual(first.state, 'pending');
+      assert.strictEqual(first.gameKey, 'steam:620');
+      assert.strictEqual(first.backupId, backup);
+    });
+
+    await check('one open command per computer: a second click is a CONFLICT, not a queue', async () => {
+      await assert.rejects(commands.create(owner, pc.id, { kind: 'rescan' }), (e) => e.code === 'conflict');
+      // Two at once on the OTHER computer: the row lock lets exactly one through.
+      const both = await Promise.allSettled([
+        commands.create(owner, laptop.id, { kind: 'rescan' }),
+        commands.create(owner, laptop.id, { kind: 'rescan' }),
+      ]);
+      assert.strictEqual(both.filter((r) => r.status === 'fulfilled').length, 1, 'two concurrent commands were both queued');
+      await finishAll(laptop.id);
+    });
+
+    console.log('\ndelivery and results:');
+    await check('two heartbeats racing deliver the command ONCE, and only to its own computer', async () => {
+      const [a, b, c] = await Promise.all([
+        agents.heartbeat(pc.tokenId, {}), agents.heartbeat(pc.tokenId, {}), agents.heartbeat(laptop.tokenId, {}),
+      ]);
+      const delivered = [...a.commands, ...b.commands];
+      assert.deepStrictEqual(delivered, [{ id: first.id, kind: 'restore', backupId: backup, gameKey: 'steam:620' }]);
+      assert.deepStrictEqual(c.commands, [], 'another computer received the command');
+      assert.deepStrictEqual((await agents.heartbeat(pc.tokenId, {})).commands, [], 'a claimed command was delivered again');
+    });
+
+    await check('only the computer that claimed it may report the result, once; a retry of the SAME report is answered', async () => {
+      await assert.rejects(commands.reportResult(laptop.tokenId, first.id, { state: 'succeeded' }), (e) => e.code === 'not_found');
+      await assert.rejects(commands.reportResult(pc.tokenId, first.id, { state: 'failed', errorCode: 'rm -rf' }), (e) => e.code === 'validation');
+      const done = await commands.reportResult(pc.tokenId, first.id, { state: 'failed', errorCode: 'game_running' });
+      assert.strictEqual(done.state, 'failed');
+      assert.strictEqual(done.errorCode, 'game_running');
+      await assert.rejects(commands.reportResult(pc.tokenId, first.id, { state: 'succeeded' }), (e) => e.code === 'not_found');
+      // A RETRY of the same report (its response was lost) gets the stored row back, and
+      // only to the computer that made it.
+      const retry = await commands.reportResult(pc.tokenId, first.id, { state: 'failed', errorCode: 'game_running' });
+      assert.deepStrictEqual([retry.id, retry.state, retry.errorCode], [first.id, 'failed', 'game_running']);
+      assert.strictEqual(retry.finishedAt, done.finishedAt, 'the retry rewrote the row');
+      await assert.rejects(commands.reportResult(laptop.tokenId, first.id, { state: 'failed', errorCode: 'game_running' }), (e) => e.code === 'not_found');
+      await assert.rejects(commands.reportResult(pc.tokenId, first.id, { state: 'failed', errorCode: 'busy' }), (e) => e.code === 'not_found');
+    });
+
+    await check('an expired command is never delivered, and reads as failed/expired', async () => {
+      const cmd = await commands.create(owner, pc.id, { kind: 'backup', gameKey: 'steam:620' });
+      await db.promises.run("UPDATE agent_commands SET expires_at = now() - interval '1 second' WHERE id = ?", [cmd.id]);
+      assert.deepStrictEqual((await agents.heartbeat(pc.tokenId, {})).commands, []);
+      const [row] = (await commands.listForOwner(owner, { agentId: pc.id })).filter((c) => c.id === cmd.id);
+      assert.strictEqual(row.state, 'failed');
+      assert.strictEqual(row.errorCode, 'expired');
+    });
+
+    await check('a claimed command with no result in 30 minutes reads as failed/timeout, and frees the computer', async () => {
+      const cmd = await commands.create(owner, pc.id, { kind: 'rescan' });
+      await agents.heartbeat(pc.tokenId, {});
+      await db.promises.run("UPDATE agent_commands SET claimed_at = now() - interval '31 minutes' WHERE id = ?", [cmd.id]);
+      const [row] = (await commands.listForOwner(owner)).filter((c) => c.id === cmd.id);
+      assert.deepStrictEqual([row.state, row.errorCode], ['failed', 'timeout']);
+      await assert.rejects(commands.reportResult(pc.tokenId, cmd.id, { state: 'succeeded' }), (e) => e.code === 'not_found');
+      const next = await commands.create(owner, pc.id, { kind: 'rescan' });
+      await finishAll(pc.id);
+      assert.ok(next.id > cmd.id);
+    });
+
+    console.log('\nthe schema (migration 010):');
+    await check('a restore without a backup, or a backup without a game, is refused by the database', async () => {
+      await assert.rejects(db.promises.run(
+        "INSERT INTO agent_commands (user_id, agent_id, kind, expires_at) VALUES (?, ?, 'restore', now())", [owner, pc.id]),
+      (e) => e.code === '23514');
+      await assert.rejects(db.promises.run(
+        "INSERT INTO agent_commands (user_id, agent_id, kind, expires_at) VALUES (?, ?, 'backup', now())", [owner, pc.id]),
+      (e) => e.code === '23514');
+      await assert.rejects(db.promises.run(
+        "INSERT INTO agent_commands (user_id, agent_id, kind, expires_at) VALUES (?, ?, 'shell', now())", [owner, pc.id]),
+      (e) => e.code === '23514');
+    });
+
+    await check('deleting the backup cancels a restore that named it', async () => {
+      const victim = await backupOf(owner, 'steam:400');
+      const cmd = await restore(owner, pc.id, victim);
+      await db.promises.run('DELETE FROM save_backups WHERE id = ?', [victim]);
+      assert.ok(!(await db.promises.get('SELECT 1 FROM agent_commands WHERE id = ?', [cmd.id])));
+      assert.deepStrictEqual((await agents.heartbeat(pc.tokenId, {})).commands, []);
+    });
+
+    await check('the restore summary describes the same backup and computer, and owner-only', async () => {
+      const s = await commands.restoreSummary(owner, pc.id, backup);
+      assert.strictEqual(s.computer.name, 'Gaming PC');
+      assert.strictEqual(s.computer.online, true);
+      assert.strictEqual(s.backup.gameKey, 'steam:620');
+      assert.strictEqual(s.installedOnComputer, false);
+      assert.ok(s.effects.length >= 2);
+      await assert.rejects(commands.restoreSummary(other, pc.id, backup), (e) => e.code === 'not_found');
+      await assert.rejects(commands.restoreSummary(owner, pc.id, theirBackup), (e) => e.code === 'not_found');
+    });
+  } finally {
+    await db.promises.run('DELETE FROM users WHERE username = ANY(?::text[])', [names]);
+  }
+
+  console.log(`\n${n - failed}/${n} remote-command checks passed`);
+  await db.close();
+  process.exit(failed ? 1 : 0);
+})().catch((e) => { console.error('HARNESS ERROR:', e); process.exit(1); });

@@ -227,6 +227,22 @@ check('the status enum matches the five the database allows', () => {
   );
 });
 
+check('the agent command enums match services/commands.js (AG-2b part 3)', () => {
+  // The agent is built from this spec. An error code the spec offers and the service refuses
+  // turns a failure report into a 400; one the service accepts and the spec omits is an
+  // outcome the agent cannot name.
+  const { KINDS, ERROR_CODES, STATES } = require('../services/commands');
+  const s = spec.components.schemas;
+  const sorted = (a) => [...a].sort();
+  assert.deepStrictEqual(sorted(s.AgentCommand.properties.kind.enum), sorted(KINDS), 'AgentCommand.kind');
+  assert.deepStrictEqual(sorted(s.AgentCommandStatus.properties.kind.enum), sorted(KINDS), 'AgentCommandStatus.kind');
+  assert.deepStrictEqual(sorted(s.AgentCommandStatus.properties.state.enum), sorted(STATES), 'AgentCommandStatus.state');
+  assert.deepStrictEqual(sorted(s.AgentCommandResult.properties.errorCode.enum.filter((v) => v !== null)),
+    sorted(ERROR_CODES), 'AgentCommandResult.errorCode');
+  assert.deepStrictEqual(sorted(s.AgentCommandResult.properties.state.enum),
+    sorted(STATES.filter((v) => v === 'succeeded' || v === 'failed')), 'AgentCommandResult.state');
+});
+
 check('the scope enum matches services/auth.js', () => {
   const { ALL_SCOPES } = require('../services/auth');
   const inSpec = spec.components.schemas.Me.properties.scopes.items.enum;
@@ -700,6 +716,7 @@ check('the operation inventory is pinned', () => {
     'PATCH /me/notifications updateMyNotificationSettings',
     'PATCH /settings updateSettings',
     'PATCH /users/{userId} updateUser',
+    'POST /agent/commands/{commandId}/result reportAgentCommandResult',
     'POST /agent/heartbeat agentHeartbeat',
     'POST /agent/uploads createSaveUpload',
     'POST /agent/uploads/{uploadId}/complete completeSaveUpload',
