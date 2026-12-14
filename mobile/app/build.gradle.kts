@@ -57,9 +57,6 @@ android {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
     }
-    kotlinOptions {
-        jvmTarget = "11"
-    }
     buildFeatures {
         // ApiClient.buildClient(BuildConfig.DEBUG): release builds get no HTTP logging (MOB-1).
         buildConfig = true
@@ -67,6 +64,13 @@ android {
     lint {
         // Findings that predate CI are recorded here, so lint fails only on NEW ones.
         baseline = file("lint-baseline.xml")
+    }
+}
+
+// kotlinOptions {} inside android {} is an ERROR from Kotlin 2.2: the target lives here now.
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_11)
     }
 }
 
