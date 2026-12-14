@@ -287,7 +287,7 @@ check('CI installs tools from a private dir, checksum-verified every run, and ne
         assert.ok(!/(?:\s|=)["']?\/tmp(?:\/|["'\s]|$)/m.test(run), `${where} uses a fixed /tmp path`);
         // ANY extraction of a downloaded archive, root install or not (android.yml review):
         // a pinned SHA-256 must be checked first, fed by name to sha256sum -c.
-        const extract = run.search(/\btar -x|\bunzip\b/);
+        const extract = run.search(/\btar(?:\.exe)? -x|\bunzip\b|Expand-Archive/);
         if (extract >= 0) {
           const verify = run.search(/sha256sum -c/);
           assert.ok(verify >= 0 && verify < extract, `${where} extracts an archive without checking a pinned SHA-256 first`);
