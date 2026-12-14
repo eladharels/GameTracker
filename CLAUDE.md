@@ -377,7 +377,8 @@ GameTracker/
 │                                   #   and publish `needs:` that (REV-11)
 │   └── android-verification-metadata.yml  # MANUAL, GitHub-hosted only, read-only: regenerates
 │                                   #   mobile/gradle/verification-metadata.xml for one dependabot/
-│                                   #   or claude/ branch from an empty Gradle home and prints it to
+│                                   #   or claude/ branch from an empty Gradle home (and an SDK of only
+│                                   #   android.yml's packages) and prints it to
 │                                   #   the log. Commits nothing; a person reviews and pushes. Never
 │                                   #   the production host (runtime.test.js)
 ├── .github/scripts/
