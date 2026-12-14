@@ -49,8 +49,8 @@ Severity: **P0** means fix first. After that, sections are ordered by impact.
 | FE — Frontend | 24 | 24 |
 | UP — Tidying & upkeep | 26 | 25 |
 | REV — Review, 2026-12 | 14 | 14 |
-| AG — Game-save agent | 6 | 1 |
-| **Total** | **109** | **102** |
+| AG — Game-save agent | 7 | 1 |
+| **Total** | **110** | **102** |
 
 ---
 
@@ -2693,7 +2693,8 @@ code. Reviewed by CISO, Architect and UI/UX (all APPROVE).
 
 A Windows agent that finds installed games, backs their saves up to the server and restores
 them, with a status window, reporting to the web app. The design and the owner's decisions are
-in [`agent/PLAN.md`](agent/PLAN.md). One item per phase; each is one reviewed PR.
+in [`agent/PLAN.md`](agent/PLAN.md). One item per phase; each is one reviewed PR. The design review's requirements are R1 to R9
+in the plan.
 
 ### [x] AG-1 Spike: Ludusavi's CLI, backup format and restore preview
 - Run the pinned Ludusavi release; record its `--api` output, the zip layout, custom roots and
@@ -2705,7 +2706,13 @@ in [`agent/PLAN.md`](agent/PLAN.md). One item per phase; each is one reviewed PR
   without writing, so the agent checks the preview before restoring. Windows-only questions
   (registry, junctions, OneDrive, locked files) are listed for AG-3/AG-5.
 
-### [ ] AG-2 Backend: migrations, `agent` scope, services, v2 + v1 routes, storage, chunked upload
+### [ ] AG-2a Refuse an unknown or empty stored token scope (ships alone, before AG-2b)
+- **Why first:** `services/auth.js#parseScopes` reads an unknown scope as `["library"]`. Once
+  AG-2b stores `["agent"]`, a deploy that rolls back to the previous image would read every agent
+  token as a library token. Ship this, deploy it, then AG-2b (`agent/PLAN.md` R1).
+
+### [ ] AG-2b Backend: `agent` scope, migrations, services, v2 + v1 routes, storage, chunked upload
+- Against `agent/PLAN.md` R2, R3, R4, R7 and R8.
 
 ### [ ] AG-3 Agent MVP: pairing, heartbeat, installed-games scan, backup + upload, the window
 
