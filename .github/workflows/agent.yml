@@ -55,7 +55,7 @@ jobs:
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
       DOTNET_NOLOGO: '1'
       CI: 'true'
-      LUDUSAVI_ZIP_SHA256: '0000000000000000000000000000000000000000000000000000000000000000'
+      LUDUSAVI_ZIP_SHA256: 'f47a8ad8c708f01d2eb124704973beffab205e292f5287a10fc4a101f8d68706'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -84,10 +84,11 @@ jobs:
           case "${URL}" in https://github.com/mtkennerly/ludusavi/releases/download/*) ;; *) echo "unexpected Ludusavi URL"; exit 1 ;; esac
           ZIP="${LUDUSAVI_DIR}/ludusavi.zip"
           curl -fsSL --retry 3 -o "${ZIP}" "${URL}"
-          echo "downloaded zip sha256: $(sha256sum "${ZIP}" | cut -d' ' -f1)"
+          # Hashes are read from stdin: Git Bash prefixes "\\" to the hash of a Windows path.
+          echo "downloaded zip sha256: $(sha256sum < "${ZIP}" | cut -d' ' -f1)"
           echo "${LUDUSAVI_ZIP_SHA256}  ${ZIP}" | sha256sum -c -
           unzip -q "${ZIP}" ludusavi.exe -d "${LUDUSAVI_DIR}/bin"
-          EXE_SHA="$(sha256sum "${LUDUSAVI_DIR}/bin/ludusavi.exe" | cut -d' ' -f1)"
+          EXE_SHA="$(sha256sum < "${LUDUSAVI_DIR}/bin/ludusavi.exe" | cut -d' ' -f1)"
           PINNED="$(node -e "process.stdout.write(require('./agent/ludusavi.json').exeSha256)")"
           echo "ludusavi.exe sha256: ${EXE_SHA}"
           test "${EXE_SHA}" = "${PINNED}" || { echo "ludusavi.exe does not match agent/ludusavi.json exeSha256"; exit 1; }
