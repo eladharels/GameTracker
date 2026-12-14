@@ -1,0 +1,247 @@
+# GameTracker Agent — Plan
+
+A Windows program that runs on the owner's PC, finds the games installed there, backs up their
+save files to the GameTracker server, restores them on request, and reports to the web app.
+
+Status: owner-approved 2026-12-14. Phase 1 (the Ludusavi spike) is done:
+[`SPIKE.md`](SPIKE.md). Items are tracked as `AG-*` in the root [`ROADMAP.md`](../ROADMAP.md).
+
+---
+
+## Decisions (owner, 2026-12-14)
+
+| Question | Decision |
+|---|---|
+| Operating systems | **Windows only** for v1 |
+| Where backups live | **On the GameTracker server**, uploaded through the API |
+| Where save files are | **Ludusavi** (the program, bundled), **plus folders the user picks in the agent** |
+| Who can restore | **The PC itself, and the web app** — the web app only while the agent is **online** (keepalive); offline, the option is not available |
+| Agent window | A real window: connection status, saved and discovered games, counts, activity |
+| Xbox / Game Pass | **Out of scope for now** (their saves sit in protected app containers) |
+
+Defaults chosen in planning, open to change: 5 GB per user (admin-adjustable), the last 10
+backups per game kept plus any pinned, no encryption at rest in v1 (the server is the owner's),
+the Android app not involved.
+
+---
+
+## Architecture
+
+```
+ Windows PC                                  GameTracker server
+┌───────────────────────────┐   HTTPS      ┌────────────────────────────────┐
+│ GameTracker Agent         │ ───────────► │ /api/v2/agent/*  (agent token) │
+│  • window + tray icon     │  heartbeat   │ services/agents.js, saves.js   │
+│  • finds installed games  │  every 30 s  │ Postgres: agents, agent_games, │
+│  • runs Ludusavi          │ ◄─────────── │   save_backups, agent_commands │
+│  • uploads / restores     │  commands    │ /home/docker/gametracker/saves │
+└───────────────────────────┘              └───────────────┬────────────────┘
+                                                           │ /api/user/me/agents/* (browser)
+                                               Web app: Computers, Saves, Restore
+```
+
+### The agent (Windows)
+
+- **C# / .NET 8, WPF**, one self-contained `.exe`. A per-user app started at logon with a tray
+  icon, **not** a Windows service: saves live in the user's profile, which a service account
+  does not see. WPF so the window can follow the web app's dark theme and accent colour.
+- **Installed games**, read from the launchers' own records: Steam (`libraryfolders.vdf`,
+  `appmanifest_*.acf`), Epic (`ProgramData\Epic\EpicGamesLauncher\Data\Manifests\*.item`), GOG,
+  EA and Ubisoft (registry). Plus **folders the user picks**: each subfolder is a game, and the
+  folder is passed to Ludusavi as a root so it finds those games' saves too.
+- **Custom save folders**: for a game Ludusavi does not know, the user points at its save folder;
+  it becomes a Ludusavi custom game.
+- **Ludusavi** (MIT) is bundled, pinned by version and SHA-256, and driven only through its
+  `--api` JSON interface. The agent never runs any other program.
+- **Backup**: Ludusavi writes one zip per game; the agent hashes it and skips the upload when the
+  hash equals the last backup's.
+- **Restore**: download → verify the SHA-256 → Ludusavi **preview** → refuse if any target path
+  is outside that game's known save locations → back up the current saves to a local folder
+  (so every restore can be undone) → restore. Refused while the game is running.
+- **The token** is stored with DPAPI (per Windows user), never in a plain file.
+
+### The agent window
+
+- **Top bar, always visible**: connection state (Connected · Offline · Can't reach server ·
+  Token revoked) with the action that fixes it; server address; signed-in user; last heartbeat
+  and latency; agent and Ludusavi versions; "Update available". The tray icon is green, amber or
+  red to match.
+- **Overview**: games discovered (by source), with saves found, backed up, changed since the
+  last backup, never backed up, storage used of the quota, last backup, next scheduled scan,
+  failed last time (each opens the reason).
+- **Games**: a searchable table: game, source, save size, last backup, status (up to date ·
+  changed · never · failed), in the library or not. Back up now, restore (choose a version),
+  open the save folder, backup history.
+- **Activity**: scans, backups, uploads and restores, including restores requested from the web
+  app (who and when), each with its outcome and a readable error.
+- **Settings**: game folders to scan, custom save folders, schedule, back up after a game exits,
+  start with Windows, pair/unpair, and "require my confirmation on this PC for restores started
+  from the web" (optional).
+- **One source per number**: the heartbeat carries the agent's counts (discovered, with saves,
+  changed, failed); the server owns the backup counts and storage used. The window and the web
+  app's Computers page show the same figures.
+
+### Server
+
+- **A new token scope, `agent`**, reaching only `/api/v2/agent/*`: not the library, not settings,
+  not v1. It is **not** a drop-in addition: see requirements R1 and R2 below, which change
+  `services/auth.js`, the mint route and the tests, and ship in two releases.
+- **The agent's identity is its token.** `agents.token_id` is UNIQUE with a foreign key to
+  `api_tokens` ON DELETE CASCADE: revoking the token unpairs the PC. No agent route takes an agent
+  id from the path or the body.
+- **Tables, in new numbered migrations.** Every migration leaves the previous release able to run;
+  the scope's CHECK change is its own widen-only migration (R1).
+  - `agents`: owner, name, token id, agent and Ludusavi versions, last seen, last summary.
+  - `agent_games`: what is installed on which agent, and its match to the library (Steam app
+    id, then the existing name+year rule).
+  - `save_backups`: owner, agent, game key, size, SHA-256, source profile root (SPIKE finding 6),
+    trigger (manual · scheduled · after exit · before restore), pinned, created.
+  - `agent_commands`: backup / restore / rescan requested from the web app; state (pending ·
+    claimed · done · failed · expired), requested by, expires at, result.
+  - Foreign keys: `user_id` everywhere ON DELETE CASCADE; `save_backups.agent_id` ON DELETE
+    SET NULL (unpairing a PC never deletes its backups); `agent_commands.agent_id` ON DELETE
+    CASCADE. Game keys are TEXT.
+  - **Nothing on `user_games`**: every column there reaches the frozen v1 library response
+    (`SELECT *`, see CLAUDE.md).
+- **Storage**: a new bind mount, `/home/docker/gametracker/saves`, de-duplicated **per owner**
+  only (R3). Per-user quota, retention, and a refusal below a free-disk floor (the UP-25 lesson).
+- **Chunked upload** in about 8 MB chunks, then a completion call where the server checks the
+  whole file's SHA-256 (R7).
+- **APIs**: the agent uses new **v2** routes (spec first, `x-implemented`, tier `pat-agent`);
+  the web app uses new **v1** browser routes under the narrow-door rule. Both are adapters over
+  the same services, and every route gets its tier in `test/api-surface.test.js`.
+
+### Keepalive and restore from the web app
+
+- The agent sends a heartbeat every 30 s; the response carries any pending command.
+- The web app polls the agent's status while the page is open. **Restore is disabled unless the
+  agent was seen in the last 90 s.**
+- The server **re-checks** that when a command is created and refuses it for an offline agent, so
+  the disabled button is not the only control.
+- A command **expires after 5 minutes** unclaimed: a restore never fires hours later.
+- A restore from the web asks for the password again, shows a Windows notification on the PC,
+  and is logged in the Activity tab and on the server.
+- The command carries only a **backup id**: the server can never name a path or a program.
+- The full server and agent rules are R4 and R5.
+
+### Delivery
+
+- Built on **GitHub-hosted Windows runners**, never the production host. Published like the APK,
+  at `/download/gametracker-agent.exe`.
+- **Updates are signed** (R6): a hash served by our own server cannot protect against that
+  server being compromised.
+- Code signing for SmartScreen is an owner decision (Azure Trusted Signing, about $10 a month);
+  unsigned, Windows SmartScreen warns on first run. R6's update signature is needed either way.
+
+---
+
+## Design-review requirements (CISO + Architect, 2026-12-14)
+
+The first review of this plan **rejected** it on the points below; they are now part of the
+design. Each phase's PR is reviewed against them.
+
+**R1 — The `agent` scope ships in two releases.** Today `services/auth.js#parseScopes` reads an
+unknown or empty stored scope as `["library"]`, and migration 003's CHECK lists exactly three
+values. A release that stored `["agent"]` and then rolled back would hand every agent token
+library access: **a rollback would be a privilege escalation.**
+- **AG-2a** ships alone: `parseScopes` drops unknown scopes, and a token left with none is
+  refused (401), never read as library.
+- **Only a later release** adds the scope, with its own migration widening the CHECK by
+  `'["agent"]'`, widen-only.
+
+**R2 — Every place the scope touches.**
+- `SCOPES.AGENT`; `normaliseScopes` refuses `agent` combined with any other scope (an agent token
+  is exactly `["agent"]`); `holdsScope` gets an `agent` branch, on the token's scope alone.
+- The v1 mint route's `granted` floor in `index.js` (library/admin today) adds `agent`.
+- A named `requireAgentScope` middleware with `.requiredScope = 'agent'` on every
+  `/api/v2/agent/*` route, and no `requireLibraryScope` there.
+- `tierOf` in `test/api-surface.test.js` gets a `pat-agent` branch before plain `pat`;
+  `test/openapi.test.js` extends the `x-required-scope` allowlist and the `Me.scopes` enum.
+- Tests: an agent token gets 403 on every v1 route and every non-agent v2 route; library and admin
+  tokens get 403 on every agent route.
+- Agent tokens do not expire, and are revocable from the Computers page and by an admin through
+  `/api/v2/users/:id/tokens`.
+
+**R3 — De-duplicate per owner, never across users.**
+- Blobs live at `saves/<user_id>/<sha256>`.
+- The server receives and hashes the full bytes before any backup row points at a blob. It never
+  answers "already stored, skip the upload": that would reveal whether a hash exists, and a
+  completion that trusted a declared hash would let a user claim another user's blob.
+- Blobs are reference-counted per owner, and a sweeper deletes files when a backup, agent or
+  user goes away (a database cascade does not delete files).
+- The server never extracts or parses an uploaded archive.
+
+**R4 — Remote-restore server rules.**
+- The v1 routes that create a restore command or mint an agent token are tier
+  `browser-session` (`cookieSessionOnly`) and re-check the password through
+  `rate-limits.js#beginAttempt`. Otherwise the Android or MCP library token would reach them
+  through v1's `authRequired`.
+- Creating a command checks that the backup and the agent both belong to the caller and that the
+  agent was seen in the last 90 s; it is rate-limited per user (`perUserLimit`).
+- A command is claimed with one atomic `UPDATE … SET state='claimed' WHERE id=$1 AND
+  agent_id=<the token's agent> AND state='pending' AND expires_at>now() RETURNING`: delivered
+  once, only to its agent, never after it expires.
+- A backup download with an agent token is owner-only; another user's backup id is the same 404
+  as an unknown one.
+- The agent restores only a backup id that arrived in a command it claimed: no replay.
+
+**R5 — Restore confinement on the agent, beyond SPIKE finding 7.**
+- **Outer archive**: the agent unpacks the mapping-plus-zip archive itself, with its own
+  path-traversal check, total size capped at the size the server recorded, an entry-count cap,
+  into a per-restore folder only the user can access.
+- The game named in `mapping.yaml` must equal the backup's game key.
+- **Windows paths**: refuse alternate data streams (a `:` past the drive letter), device names,
+  `\\?\` and UNC paths, 8.3 short names, trailing dots or spaces; resolve junctions and
+  symlinks on every existing ancestor; compare case-insensitively.
+- **Executables**: `.exe .dll .bat .cmd .ps1 .psm1 .vbs .js .jse .wsf .hta .lnk .scr .msi .com
+  .cpl .msc .jar .reg` are refused.
+- **Registry**: registry backup is off in v1, and a restore refuses any backup containing
+  `registry.yaml` until AG-5 checks each key against the keys the manifest declares for that game.
+- **No time-of-check gap**: the preview and the restore use the same config file and the same
+  staging folder, and nothing is rewritten between them.
+
+**R6 — Signed updates (blocking before AG-6, recorded now).**
+- The installer and auto-update check a signature against a key built into the agent:
+  Authenticode with a pinned publisher, or an Ed25519 key held in a GitHub-hosted environment.
+  Downgrades are refused.
+- The artifact's hash is recomputed on the GitHub-hosted side before the production host
+  publishes it (the REV-11 pattern).
+- `/download/gametracker-agent.exe` gets its own exact nginx location and its own smoke-test and
+  `runtime.test.js` pins, like the APK.
+
+**R7 — Upload limits.**
+- nginx sets no `client_max_body_size` today (1 MB default) and `express.json()` is global. The
+  chunk route alone gets about 9 MB in an exact nginx location, `proxy_request_buffering off`
+  (otherwise nginx buffers each chunk in the frontend's tmpfs, which is memory), and
+  `express.raw({limit})` on that route only.
+- An upload session declares its total size and SHA-256 when it is created; the quota (counting
+  in-flight reservations) and the free-disk floor are checked then. It is bound to owner and
+  agent; chunk index and offset are checked and the count capped at `ceil(size / 8 MB)`; idle
+  sessions expire and are swept; each agent has a cap on concurrent sessions. Staging is on the
+  saves volume and completion is an atomic rename.
+- Downloads carry `Cache-Control: private, no-store` and a URL with no file extension: Cloudflare
+  caches `.zip` by extension and overrides headers (MOB-46).
+
+**R8 — Untrusted heartbeat.** The summary the agent sends is validated in shape, its strings
+capped, and rendered as text only.
+
+**R9 — Confirmation on the PC for web restores.** The reviewers recommend it **on by default**.
+The owner asked for restore from the web app; with confirmation on, someone must be at the PC to
+accept it. **Owner decision pending**; until decided, the setting exists and defaults to **off**,
+as planned.
+
+---
+
+## Phases (one PR each, reviewed, merged)
+
+| Phase | Scope | Done when |
+|---|---|---|
+| 1 — Spike | Run Ludusavi's CLI: JSON output, zip layout, custom roots and games, restore preview, and the path check | Done: [`SPIKE.md`](SPIKE.md) |
+| 2a — Scope hardening | R1: an unknown or empty stored scope is refused, never read as library. Nothing else | Shipped and deployed **alone**, before 2b |
+| 2b — Backend foundation | The `agent` scope (R2, its CHECK-widening migration), tables, services, v2 spec + routes, storage (R3), chunked upload (R7), v1 browser routes (R4) | Unit, contract, surface and integration tests; smoke test uploads a backup |
+| 3 — Agent MVP | .NET project + Windows CI, pairing, heartbeat, installed-games scan, manual backup + upload, the window's top bar, Overview and Settings | A Windows CI job runs a backup against the smoke stack |
+| 4 — Web app | Computers page, installed badges, backup list per game | UI/UX review |
+| 5 — Restore | Local restore; remote restore with the online gate, sudo, expiry, notification; the safety backup; R5 | Restore round-trip test; refusal tests (offline, expired, outside paths, both tampered cases, ADS, junction) |
+| 6 — Automation | Scheduled and after-exit backups, retention, quota, installer, signed auto-update (R6) | Retention and quota tests; published, signed installer |
+
+Every phase: CISO and Architect review; UI/UX for the web app and the agent window.

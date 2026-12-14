@@ -497,6 +497,12 @@ GameTracker/
 │                                   #   The v1 client the freeze exists for: the Android gate in
 │                                   #   test/ checks its models and routes. Excluded from the
 │                                   #   backend image by .dockerignore (the smoke stage proves it)
+├── agent/                          # The Windows game-save agent (ROADMAP AG-*): PLAN.md is the
+│                                   #   design and the owner's decisions, SPIKE.md what Ludusavi
+│                                   #   0.31 really does. Key rule from the spike: Ludusavi does
+│                                   #   NOT confine a restore (a tampered backup writes anywhere),
+│                                   #   so the agent checks `restore --preview` before restoring.
+│                                   #   Excluded from the backend image by .dockerignore
 ├── mcp/                            # The MCP server — a SEPARATE container and a separate
 │                                   #   npm package. Exposes 16 task-shaped tools over
 │                                   #   /api/v2 for AI clients. HOLDS NO CREDENTIALS: every
@@ -840,7 +846,9 @@ The `resolveApiKey(envName)` helper checks `settings.json → apikeys` first, th
   plaintext — a database dump yields no working credentials), revoked by DELETEing one row. Two
   scopes only, `library` and `admin`. **A scope may only NARROW the privilege read from `users`,
   never grant it**: a library-scoped token held by an admin is not an admin, and an admin-scoped
-  token held by a non-admin does not become one. **The two are independent — `admin` does not
+  token held by a non-admin does not become one. **A stored scope this release does not know grants nothing**, and a
+  token left with no known scope is refused (`parseScopes`, ROADMAP AG-2a): it used to read as
+  `library`, so a rollback past a release adding a scope would have widened those tokens. **The two are independent — `admin` does not
   imply `library`** (ROADMAP SEC-12): on v2 an admin-only token reaches exactly the `admin`
   operations; on v1 exactly the `requirePermission`-gated routes — NOT `GET/POST /api/settings`,
   which decide admin inline and so refuse it (fail closed; use v2 `PATCH /settings`). The set is

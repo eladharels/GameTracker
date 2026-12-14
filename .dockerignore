@@ -25,6 +25,8 @@ system-status-cache.json
 # The Android app. It is built by .github/workflows/android.yml, never by the backend
 # image, and `COPY . .` would otherwise ship its sources, Gradle wrapper jar and assets.
 mobile
+# The Windows save agent (agent/PLAN.md): built on GitHub-hosted Windows runners, never here.
+agent
 
 # VCS / CI / tooling
 .git

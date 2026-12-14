@@ -1445,9 +1445,11 @@ check('android.yml publishes exactly one signed APK, from main only, served at /
 }
 
 // The backend image is `COPY . .`; the Android app has no business in it.
-check('.dockerignore keeps the Android app out of the backend image', () => {
+check('.dockerignore keeps the Android app and the Windows agent out of the backend image', () => {
   const lines = fs.readFileSync(path.join(ROOT, '.dockerignore'), 'utf8').split('\n').map((l) => l.trim());
-  assert.ok(lines.some((l) => /^\/?mobile\/?(\*\*)?$/.test(l)), '.dockerignore does not exclude mobile/');
+  for (const dir of ['mobile', 'agent']) {
+    assert.ok(lines.some((l) => new RegExp(`^\\/?${dir}\\/?(\\*\\*)?$`).test(l)), `.dockerignore does not exclude ${dir}/`);
+  }
 });
 
 // The gap that let the original bug through: CI ran Node 20 while the image ran 18, so
