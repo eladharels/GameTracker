@@ -46,8 +46,8 @@ release. **Medium**: planned work. **Low**: cleanup or polish.
 | SEC — Security | 9 | 9 |
 | COR — Correctness | 9 | 9 |
 | ARC — Architecture & build | 8 | 8 |
-| UX — Design & accessibility | 26 | 25 |
-| **Total** | **52** | **51** |
+| UX — Design & accessibility | 27 | 25 |
+| **Total** | **53** | **51** |
 
 Severity is stated in each item's heading.
 
@@ -1282,6 +1282,28 @@ Severity is stated in each item's heading.
     again." `mobile/CLAUDE.md` UI Patterns records both rules.
   - Not changed (CISO, MOB-48): adopting the token inside `withResumed`. Nothing suspends
     between `withResumed` returning and the prompt, so there is no window to close.
+
+### [ ] MOB-53 Medium — The fingerprint lifecycle fixes have never run on a phone with biometric 1.4
+- **Where:** `LoginActivity.kt`, `ProfileFragment.kt`, `FingerprintUnlock.kt`.
+- **Why it is open:** MOB-48 (prompt only once resumed) and MOB-50 (cancel a prompt orphaned by
+  rotation) were written against androidx.biometric 1.1.0. PR #30 moved it to 1.4.0, which
+  changes how a prompt behaves across lifecycle events. CI builds them and runs the JVM tests;
+  no test here can drive a real BiometricPrompt. This item is ticked by a person with a phone.
+- **Check, on an API 24 device or emulator AND one on the current Android release, with the
+  release APK and a fingerprint enrolled:**
+  1. Password sign-in with fingerprint unlock on: press Home while it says "Signing in…" (the
+     30-day token mint), come back. The fingerprint prompt appears; touch it. You land signed in.
+  2. Same, but cancel the prompt on return. Fingerprint unlock turns off, a toast says where to
+     turn it back on, and you are still signed in (on the 12-hour session).
+  3. Close the app from Recents, reopen: one fingerprint prompt, then the library.
+  4. Profile -> turn on fingerprint unlock, and rotate while the prompt is up. It says
+     "Fingerprint unlock not turned on. Try again." and the switch is off. Turn it on again
+     without rotating: it turns on.
+  5. Login screen with fingerprint unlock on: rotate while the prompt is up. The prompt stays
+     (or comes back) and touching it signs in (MOB-41).
+  6. Enrol a new fingerprint in Android settings, reopen the app: it asks for the password and
+     says why; fingerprint unlock is off.
+- **Record:** device, Android version, APK versionCode, and pass/fail per step, here.
 
 ## Operational notes
 

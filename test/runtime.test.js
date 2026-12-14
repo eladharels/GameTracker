@@ -557,6 +557,11 @@ check('the metadata regeneration runs GitHub-hosted, manual-only, read-only, and
   assert.ok(/--write-verification-metadata sha256/.test(text) && /GRADLE_USER_HOME="\$\(mktemp -d/.test(text),
     `${f} does not regenerate from an EMPTY Gradle home (a warm cache leaves parent POMs unrecorded)`);
   assert.ok(/grep -Eqx '\(dependabot\/gradle\/mobile\|claude\)\//.test(text), `${f} accepts any branch`);
+  // The build must see ONLY the SDK packages android.yml installs, or a missing one passes here
+  // and fails on the production host (build-tools 36.0.0, PR #19).
+  assert.ok(/SDK_ROOT="\$\(mktemp -d/.test(text) && /--sdk_root="\$\{SDK_ROOT\}" "\$\{PLATFORM\}" "\$\{BUILD_TOOLS\}"/.test(text)
+    && /export ANDROID_HOME="\$\{SDK_ROOT\}"/.test(text),
+    `${f} builds against the runner's preinstalled SDK, not one holding only android.yml's packages`);
 });
 
 // MOB-40: the release APK. ONE file, at ONE URL, signed where build code cannot reach the key.

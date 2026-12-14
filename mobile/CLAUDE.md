@@ -388,13 +388,20 @@ diff: a regeneration only ADDS entries. A changed checksum is a stop sign, not a
 `--write-verification-metadata` runs tests, lint and assemble with a network and no verification
 at all). Regenerate it locally or on a GitHub-hosted runner: `.github/workflows/android-verification-metadata.yml`
 (Actions -> "Regenerate Android verification metadata" -> Run workflow, with the branch) does exactly
-that from an empty Gradle home, and prints the result to its log (gzip + base64 between
+that from an empty Gradle home and an SDK holding ONLY the platform and build-tools `android.yml`
+installs (the runner's own SDK hid a missing build-tools version once, PR #19), and prints the result to its log (gzip + base64 between
 `GT-METADATA-BEGIN`/`END`) instead of pushing it. Review the diff, then commit it to the branch. PR #15 (MOB-21) did it once on the
 runner, by a temporary step, as a deliberate exception: that is not a precedent.
 `android.yml`'s `verify-hashes` job then recomputes every hash in the file from its public
 repository, on a GitHub-hosted runner: a regeneration is checked by a machine that is not the one
 that produced it. The build, and so the signed publish on `main`, `needs:` it (REV-11; it was a
 separate workflow that ran beside the publish).
+
+**Pruning.** Because a regeneration only adds, entries for versions the build no longer uses stay
+trusted until someone removes them. To prune, commit the file with an empty `<components>` on a
+`claude/` branch, run the workflow, and check its output is a strict SUBSET of the old file with
+every hash unchanged: no new entry and no changed checksum. Done once after the five Dependabot
+upgrades of 2026-12 (1139 artifacts to 592; the AGP 8 / Kotlin 2.0 / OkHttp 4 / Glide 4 toolchain).
 
 ---
 
@@ -493,6 +500,7 @@ Before releasing a new APK or publishing to any distribution channel:
 - [ ] Architect agent has reviewed and **approved** all changes
 - [ ] UI/UX agent has reviewed and **approved** all UI changes (if applicable)
 - [ ] Tested on at least one physical device or emulator at minimum SDK (API 24)
+      — and, until `mobile/ROADMAP.md` MOB-53 is ticked, its fingerprint checks on API 24 AND current
 - [ ] ProGuard/R8 rules verified for release build. A new class in `models.kt` needs a keep rule
       in `proguard-rules.pro` AND a field in android.yml's `R8_KEPT_FIELDS` (runtime.test.js
       enforces both; android.yml then checks the BUILT dex). A Gson model outside `models.kt`
