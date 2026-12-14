@@ -1,4 +1,4 @@
-# R8 rules for the release build (MOB-20). R8 runs in FULL mode (AGP 8 default).
+# R8 rules for the release build (MOB-20). R8 runs in FULL mode (the AGP default since 8.0).
 #
 # Gson reads and writes fields BY NAME, through reflection, and this app's models carry no
 # @SerializedName (test/mobile-api.js refuses it). An obfuscated field is therefore a field
@@ -20,8 +20,9 @@
 -keep class * extends com.google.gson.reflect.TypeToken
 
 # Retrofit builds the API from the interface's annotations and generic return types, at run
-# time. Retrofit 2.9.0's bundled rules predate R8 full mode and suspend functions, so these
-# are the ones later Retrofit releases ship.
+# time. Retrofit 3 bundles these same rules; they are kept here too so the release build never
+# depends on which library's consumer rules happen to apply (full mode removes what nothing keeps).
+# They were added when Retrofit 2.9.0's bundled rules predated full mode and suspend functions.
 -keep interface ink.etech.gametracker.GameTrackerApi { *; }
 -keepattributes RuntimeVisibleAnnotations, RuntimeVisibleParameterAnnotations, AnnotationDefault
 -keep,allowobfuscation,allowshrinking interface retrofit2.Call
