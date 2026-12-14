@@ -65,6 +65,10 @@ public static class LudusaviConfig
         Directory.CreateDirectory(configDir);
         var target = Path.Combine(configDir, "config.yaml");
         var temp = target + ".tmp";
+        // configDir is AgentFiles.LudusaviConfigDir, a fixed folder under the agent's own data
+        // directory; no part of it comes from the server or a scanned game. The file name is
+        // a constant. (Semgrep reads a nosemgrep only on the line directly above.)
+        // nosemgrep: csharp.lang.security.filesystem.unsafe-path-combine.unsafe-path-combine
         File.WriteAllText(temp, Render(backupPath, roots, customGames), new UTF8Encoding(false));
         File.Move(temp, target, overwrite: true);
     }
