@@ -2734,8 +2734,36 @@ in the plan.
       reverse, a session never holding `agent`, the adapters acting as the token's computer,
       pairing's password gate, R8 validation, and `test/integration/agents.test.js`
       (CASCADE unpair, the CHECK, the cap). The smoke stage pairs a computer through nginx.
-  - [ ] Part 2: save storage and chunked upload (R3, R7).
+  - [x] **Part 2 (2026-12-14): save storage and chunked upload (R3, R7).**
+    - Migration 009 adds `save_backups` (agent_id SET NULL: unpairing keeps backups) and
+      `save_uploads`.
+    - `services/saves.js`: 8 MiB chunks, 1 GiB per backup, 3 uploads per computer, a 5 GB
+      quota and the 5 GB free-disk floor checked before any byte; the server hashes what it
+      received and refuses a mismatch (the upload is spent); one file per owner and content;
+      owner-only download; the hourly sweeper.
+    - Six v2 routes (`/agent/uploads...`, `/agent/backups...`, tier `pat-agent`) and two
+      browser-session v1 routes (`/api/user/me/backups`). The chunk route alone parses raw
+      bytes, after the scope guard; nginx allows it 9 MB by its own location.
+    - `SAVES_DIR` volume in both compose files; the deploy job prepares the host directory.
+    - Review fixes (CISO and Architect both rejected the first version):
+      - Chunks are bounded in flight (4 per owner) as well as by rate, before the raw parser.
+      - No file is removed before the transaction deciding it commits: completion hard-links
+        and unlinks the staged name afterwards; deletion unlinks in a second locked
+        transaction.
+      - Hashing runs with no lock held; a `completing` flag refuses chunks meanwhile.
+      - The quota counts expired uploads until swept; the disk floor counts every owner's
+        uploads; the sweeper never follows a symlink; unknown upload fields are refused;
+        the transfer routes share `saveTransferLimit`.
+    - Tests: route tiers, the parser and limiter order, the in-flight cap, the adapters acting
+      as the token's computer, the download's no-store headers,
+      `test/integration/saves.test.js` (20 checks: rollback and retry, a vanished staged
+      file, the sweeper racing completions, a symlink), and a smoke step that uploads two
+      chunks through nginx and downloads them intact.
   - [ ] Part 3: remote commands and the restore rules (R4).
+  - [ ] Follow-up (Architect, part 1): a malformed JSON body on any v2 route OTHER than
+    `/agent/games` fails in the app-wide parser, before `v2Router`, so it answers v1's
+    `{error}` envelope instead of problem+json. Fix by giving `/api/v2` its own parser
+    inside the router; it changes no route's success shape.
 
 ### [ ] AG-3 Agent MVP: pairing, heartbeat, installed-games scan, backup + upload, the window
 
@@ -2847,4 +2875,5 @@ review was needed. **Not yet validated on GameTracker-stg.**
 | REV-9 to REV-14 | PR (this branch) | 2026-12-13 | Address login budget 20 (account 5); deploy and rollback wait for every service, Postgres pulled; APK publish waits for the hash recompute; gitleaks allowlist anchored; migrations have no statement timeout; Android MOB-48 to MOB-52 |
 | AG-1 | PR #35 | 2026-12-14 | Ludusavi 0.31.0 spike: CLI/JSON, zip layout, redirects for another PC, and a tampered backup restores anywhere unless the preview is checked (`agent/SPIKE.md`) |
 | AG-2a | PR #35 | 2026-12-14 | An unknown, empty or malformed stored token scope grants nothing and the token is refused, so rolling back past AG-2b cannot turn an `agent` token into a `library` one |
-| AG-2b (part 1) | PR (this branch) | 2026-12-14 | The `agent` scope, pairing a computer (browser session + password, token and computer in one transaction), heartbeat, installed-games report; the agent token reaches `/api/v2/agent/*` and nothing else |
+| AG-2b (part 1) | PR #36 | 2026-12-14 | The `agent` scope, pairing a computer (browser session + password, token and computer in one transaction), heartbeat, installed-games report; the agent token reaches `/api/v2/agent/*` and nothing else |
+| AG-2b (part 2) | PR (this branch) | 2026-12-14 | Save backups: chunked upload where the server's hash decides, per-owner de-duplicated storage with a quota and a free-disk floor, owner-only download, the browser's list and delete, and the sweeper |

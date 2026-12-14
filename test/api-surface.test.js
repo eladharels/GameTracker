@@ -192,6 +192,9 @@ const EXPECTED = {
   'GET /api/user/me/agents': 'browser-session',
   'POST /api/user/me/agents': 'browser-session',
   'DELETE /api/user/me/agents/:agentId': 'browser-session',
+  // Save backups (AG-2b part 2): the browser lists and deletes them; same narrow door.
+  'GET /api/user/me/backups': 'browser-session',
+  'DELETE /api/user/me/backups/:backupId': 'browser-session',
 
   // --- authenticated ---
   'GET /api/all-users': 'auth',
@@ -348,6 +351,12 @@ const EXPECTED_V2 = {
   'GET /api/v2/agent/me': 'pat-agent',
   'POST /api/v2/agent/heartbeat': 'pat-agent',
   'PUT /api/v2/agent/games': 'pat-agent',
+  'POST /api/v2/agent/uploads': 'pat-agent',
+  'PUT /api/v2/agent/uploads/:uploadId/chunks/:index': 'pat-agent',
+  'POST /api/v2/agent/uploads/:uploadId/complete': 'pat-agent',
+  'DELETE /api/v2/agent/uploads/:uploadId': 'pat-agent',
+  'GET /api/v2/agent/backups': 'pat-agent',
+  'GET /api/v2/agent/backups/:backupId/content': 'pat-agent',
   'GET /api/v2/jobs/:jobId': 'pat',
   'POST /api/v2/jobs': 'pat-admin:can_manage_users',
 };
@@ -567,6 +576,35 @@ check('every large-body route is live, and parses only AFTER its scope guard (AG
     const guard = names.findIndex((n) => /^require(Library|Admin|Agent)Scope$/.test(n));
     assert.ok(parser !== -1, `${key} skips the global parser but has none of its own`);
     assert.ok(guard !== -1 && guard < parser, `${key} parses its body before its scope guard`);
+  }
+});
+
+check('a raw-body parser appears only on v2 agent routes, AFTER the scope guard (AG-2b part 2)', () => {
+  // The save-chunk route parses up to 8 MB of raw bytes. Anywhere else, or before the
+  // guard, an unauthenticated caller could make the process buffer that much per request.
+  const v2Layer = (app.router || app._router).stack.find(
+    (l) => l.handle && Array.isArray(l.handle.stack) && mountPath(l) === '/api/v2');
+  const withRaw = [];
+  for (const l of v2Layer.handle.stack) {
+    if (!l.route) continue;
+    const names = l.route.stack.map((s) => s.handle.name);
+    const parser = names.indexOf('rawParser');
+    if (parser === -1) continue;
+    withRaw.push(`${Object.keys(l.route.methods)[0].toUpperCase()} ${l.route.path}`);
+    const guard = names.indexOf('requireAgentScope');
+    assert.ok(guard !== -1 && guard < parser, `${l.route.path} parses raw bytes before requireAgentScope`);
+    // And only after the two bounds on what it buffers (CISO, PR #37): a rate budget and
+    // an in-flight cap per owner. Without the cap, 100 parallel PUTs were 800 MiB of heap.
+    const budget = names.indexOf('saveChunkLimit');
+    const cap = names.indexOf('saveChunkInFlight');
+    assert.ok(guard < budget && budget < parser, `${l.route.path}: saveChunkLimit must sit between the guard and the parser`);
+    assert.ok(guard < cap && cap < parser, `${l.route.path}: saveChunkInFlight must sit between the guard and the parser`);
+  }
+  assert.deepStrictEqual(withRaw, ['PUT /agent/uploads/:uploadId/chunks/:index']);
+  // And nowhere on the app's own (v1) stack.
+  for (const l of (app.router || app._router).stack) {
+    if (l.route) assert.ok(!l.route.stack.some((s) => s.handle.name === 'rawParser'), `${l.route.path}: raw parser on v1`);
+    else assert.notStrictEqual(l.handle.name, 'rawParser', 'a raw parser is mounted app-wide');
   }
 });
 

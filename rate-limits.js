@@ -208,9 +208,58 @@ const agentGamesLimit = perUserLimit({
   what: 'installed-games reports',
 });
 
+// Save-backup traffic (AG-2b part 2). A CHUNK is up to 8 MiB held in memory by the raw
+// parser, so chunks are bounded twice: this budget (400 in five minutes is about 3 GiB,
+// several full backups) and saveChunkInFlight below. The other save routes share a
+// smaller one: completing re-hashes up to 1 GiB, and a download streams up to 1 GiB.
+const saveChunkLimit = perUserLimit({
+  name: 'saveChunkLimit', prefix: 'savechunk', max: 400, windowMs: 5 * 60 * 1000,
+  what: 'save upload chunks',
+});
+const saveTransferLimit = perUserLimit({
+  name: 'saveTransferLimit', prefix: 'savexfer', max: 120, windowMs: 5 * 60 * 1000,
+  what: 'save backup requests',
+});
+
+// How many requests of one kind an owner may have IN FLIGHT at once. A rate budget alone
+// does not bound memory: 100 parallel chunk PUTs fit in any per-minute budget and are
+// 800 MiB of heap together. Released when the response closes, however it ends. Must sit
+// after authentication (no req.user = fails open, like perUserLimit) and BEFORE the body
+// parser it protects (api-surface.test.js pins both).
+function perUserConcurrency({ name, max, what }) {
+  const inFlight = new Map();
+  const limiter = function (req, res, next) {
+    const userId = req.user && req.user.id;
+    if (!userId) return next();
+    const n = inFlight.get(userId) || 0;
+    if (n >= max) {
+      res.set('Retry-After', '5');
+      const err = { code: CODES.RATE_LIMITED, message: `Too many ${what} at once. Try again in a few seconds.` };
+      return String(req.originalUrl || '').startsWith('/api/v2') ? v2.send(res, err) : problem.send(res, err);
+    }
+    inFlight.set(userId, n + 1);
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      const left = (inFlight.get(userId) || 1) - 1;
+      if (left > 0) inFlight.set(userId, left); else inFlight.delete(userId);
+    };
+    res.on('close', release);
+    res.on('finish', release);
+    return next();
+  };
+  Object.defineProperty(limiter, 'name', { value: name });
+  limiter._inFlight = inFlight;
+  return limiter;
+}
+
+const saveChunkInFlight = perUserConcurrency({ name: 'saveChunkInFlight', max: 4, what: 'chunk uploads' });
+
 module.exports = {
   MAX_LOGIN_ATTEMPTS, IP_MAX_LOGIN_ATTEMPTS, LOCKOUT_DURATION, loginBudget,
   lockoutMinutes, trackFailures, clearFailures, beginAttempt, perUserLimit,
   libraryWriteLimit, testNotificationLimit, crackCheckLimit, agentReportLimit, agentGamesLimit,
+  perUserConcurrency, saveChunkLimit, saveTransferLimit, saveChunkInFlight,
   _store: store,
 };

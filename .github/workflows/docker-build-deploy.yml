@@ -895,6 +895,8 @@ jobs:
           mkdir "${SMOKE_DATA_DIR}/apk"
           printf 'PK smoke-test stand-in, not an APK\n' > "${SMOKE_DATA_DIR}/apk/gametracker.apk"
           chmod 755 "${SMOKE_DATA_DIR}/apk" && chmod 644 "${SMOKE_DATA_DIR}/apk/gametracker.apk"
+          # AG-2b part 2: the save-backup volume. The chown -R below hands it to 1000.
+          mkdir "${SMOKE_DATA_DIR}/saves"
           # mktemp -d creates the directory 0700, owned by the runner. It holds only dummy
           # data, so it is opened to 755 FIRST: a container root with CHOWN alone cannot
           # read a 0700 directory it does not own, and chown -R must read it. Do NOT chmod
@@ -1111,7 +1113,7 @@ jobs:
       - name: Verify status history, statistics and the upsert's date rule (real Postgres)
         run: |
           set -euo pipefail
-          for t in status-events stats upsert-release-date reminders email-resolution migration-lock library-shape agents; do
+          for t in status-events stats upsert-release-date reminders email-resolution migration-lock library-shape agents saves; do
             docker compose -p "${SMOKE_PROJECT}" -f docker-compose.test.yml \
               exec -T backend node "test/integration/${t}.test.js" || {
               echo "[smoke] ERROR: ${t} integration test failed"
@@ -1298,6 +1300,76 @@ jobs:
           rm -f ${SMOKE_TMP}/ag-*.txt ${SMOKE_TMP}/ag-*.json
           echo "[smoke] Pairing and agent-token checks PASSED"
 
+      # AG-2b part 2, THROUGH NGINX: the chunk route is the one request allowed a body over
+      # nginx's 1 MB default, by its own regex location. Only a real request proves that
+      # location matches, that the backend gets the bytes intact, and that the download
+      # round-trips. The integration test cannot see nginx or the adapters.
+      - name: Verify a save backup uploads in chunks and downloads intact (AG-2b)
+        run: |
+          set -euo pipefail
+          BASE="http://127.0.0.1:${{ env.FRONTEND_TEST_PORT }}"
+          # `|| true`: nginx may close the connection while curl is still sending a refused
+          # body; -w still prints the status, and a 000 fails the comparison below.
+          code() { curl -o /dev/null -sw "%{http_code}" "$@" || true; }
+          curl -s -D ${SMOKE_TMP}/sv-h.txt -o /dev/null -X POST "$BASE/api/auth/login" \
+            -H 'content-type: application/json' -H 'X-Requested-With: GameTracker' \
+            -d '{"username":"root","password":"smoke-test-root-not-a-real-password","session":"cookie"}'
+          COOKIE=$(grep -i '^set-cookie:' ${SMOKE_TMP}/sv-h.txt | head -1 | tr -d '\r' | sed -n 's/^[Ss]et-[Cc]ookie: *\(__Host-gt_session=[^;]*\).*/\1/p')
+          [ -n "$COOKIE" ] || { echo "[smoke] ERROR: no session cookie"; exit 1; }
+          S=(-H "Cookie: $COOKIE" -H 'X-Requested-With: GameTracker' -H 'content-type: application/json')
+          curl -s -o ${SMOKE_TMP}/sv-pair.json -X POST "${S[@]}" "$BASE/api/user/me/agents" \
+            -d '{"name":"smoke-saves-pc","password":"smoke-test-root-not-a-real-password"}'
+          AGENT_TOKEN=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["token"])' ${SMOKE_TMP}/sv-pair.json)
+          AGENT_ID=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["agent"]["id"])' ${SMOKE_TMP}/sv-pair.json)
+          echo "::add-mask::${AGENT_TOKEN}"
+          A=(-H "Authorization: Bearer $AGENT_TOKEN")
+
+          # One full 8 MiB chunk and a short second one.
+          head -c $((8 * 1024 * 1024 + 4321)) /dev/urandom > ${SMOKE_TMP}/sv-save.bin
+          SIZE=$(wc -c < ${SMOKE_TMP}/sv-save.bin)
+          SHA=$(sha256sum ${SMOKE_TMP}/sv-save.bin | cut -d' ' -f1)
+          split -b $((8 * 1024 * 1024)) -d -a 1 ${SMOKE_TMP}/sv-save.bin ${SMOKE_TMP}/sv-chunk.
+          curl -s -o ${SMOKE_TMP}/sv-up.json -w '%{http_code}' -X POST "${A[@]}" -H 'content-type: application/json' \
+            "$BASE/api/v2/agent/uploads" \
+            -d "{\"gameKey\":\"steam:620\",\"gameName\":\"Smoke Game\",\"sizeBytes\":$SIZE,\"sha256\":\"$SHA\"}" > ${SMOKE_TMP}/sv-code.txt
+          [ "$(cat ${SMOKE_TMP}/sv-code.txt)" -eq 201 ] || { echo "[smoke] ERROR: starting an upload answered $(cat ${SMOKE_TMP}/sv-code.txt): $(head -c 300 ${SMOKE_TMP}/sv-up.json)"; exit 1; }
+          UPLOAD=$(python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));assert d["chunkCount"]==2,d;print(d["uploadId"])' ${SMOKE_TMP}/sv-up.json)
+
+          # A body over the chunk route's 9 MB is refused by nginx before the backend.
+          head -c $((10 * 1024 * 1024)) /dev/zero > ${SMOKE_TMP}/sv-huge.bin
+          HUGE=$(code -X PUT "${A[@]}" -H 'content-type: application/octet-stream' --data-binary @${SMOKE_TMP}/sv-huge.bin "$BASE/api/v2/agent/uploads/$UPLOAD/chunks/0")
+          # And no other route inherits that limit.
+          OTHER=$(code -X PUT "${A[@]}" -H 'content-type: application/json' --data-binary @${SMOKE_TMP}/sv-chunk.0 "$BASE/api/v2/agent/games")
+          echo "[smoke] 10 MB chunk -> $HUGE, 8 MB to another route -> $OTHER"
+          [ "$HUGE" -eq 413 ] && [ "$OTHER" -eq 413 ] || { echo "[smoke] ERROR: the body limits are not what nginx.conf says"; exit 1; }
+
+          for i in 1 0; do
+            C=$(code -X PUT "${A[@]}" -H 'content-type: application/octet-stream' --data-binary @${SMOKE_TMP}/sv-chunk.$i "$BASE/api/v2/agent/uploads/$UPLOAD/chunks/$i")
+            [ "$C" -eq 204 ] || { echo "[smoke] ERROR: chunk $i answered $C"; docker compose -p "${SMOKE_PROJECT}" -f docker-compose.test.yml logs --no-color backend frontend 2>&1 | tail -30 || true; exit 1; }
+          done
+          curl -s -o ${SMOKE_TMP}/sv-done.json -w '%{http_code}' -X POST "${A[@]}" "$BASE/api/v2/agent/uploads/$UPLOAD/complete" > ${SMOKE_TMP}/sv-code.txt
+          [ "$(cat ${SMOKE_TMP}/sv-code.txt)" -eq 201 ] || { echo "[smoke] ERROR: completing answered $(cat ${SMOKE_TMP}/sv-code.txt): $(head -c 300 ${SMOKE_TMP}/sv-done.json)"; exit 1; }
+          BACKUP=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["id"])' ${SMOKE_TMP}/sv-done.json)
+
+          curl -s -D ${SMOKE_TMP}/sv-dl-h.txt -o ${SMOKE_TMP}/sv-back.bin "${A[@]}" "$BASE/api/v2/agent/backups/$BACKUP/content"
+          GOT=$(sha256sum ${SMOKE_TMP}/sv-back.bin | cut -d' ' -f1)
+          echo "[smoke] uploaded $SIZE bytes sha $SHA; downloaded sha $GOT"
+          [ "$GOT" = "$SHA" ] || { echo "[smoke] ERROR: the download differs from the upload"; exit 1; }
+          grep -qi "^x-content-sha256: $SHA" ${SMOKE_TMP}/sv-dl-h.txt || { echo "[smoke] ERROR: no X-Content-SHA256 header"; exit 1; }
+          grep -qi '^cache-control: private, no-store' ${SMOKE_TMP}/sv-dl-h.txt || { echo "[smoke] ERROR: the download is cacheable"; exit 1; }
+
+          LIB=$(code "-H" "Authorization: Bearer $AGENT_TOKEN" "$BASE/api/user/me/backups")
+          LIST=$(curl -s "${S[@]}" "$BASE/api/user/me/backups")
+          echo "$LIST" | python3 -c 'import json,sys;d=json.load(sys.stdin);assert [b["id"] for b in d["backups"]]==['"$BACKUP"'] and d["usage"]["storedBytes"]=='"$SIZE"', d' \
+            || { echo "[smoke] ERROR: the browser list does not show the backup: $(echo "$LIST" | head -c 300)"; exit 1; }
+          DEL=$(code -X DELETE "${S[@]}" "$BASE/api/user/me/backups/$BACKUP")
+          GONE=$(code "${A[@]}" "$BASE/api/v2/agent/backups/$BACKUP/content")
+          code -X DELETE "${S[@]}" "$BASE/api/user/me/agents/$AGENT_ID" > /dev/null
+          echo "[smoke] agent token on the browser list -> $LIB, delete -> $DEL, download after -> $GONE"
+          [ "$LIB" -eq 403 ] && [ "$DEL" -eq 204 ] && [ "$GONE" -eq 404 ] || { echo "[smoke] ERROR: backup list/delete boundary"; exit 1; }
+          rm -f ${SMOKE_TMP}/sv-*
+          echo "[smoke] Save backup upload/download checks PASSED"
+
       - name: Verify the MCP server completes an initialize handshake
         run: |
           set -euo pipefail
@@ -1471,6 +1543,9 @@ jobs:
       # actions/checkout@v4, and a third-party action has no need for JWT_SECRET.
       MCP_BIND: ${{ vars.MCP_BIND || secrets.MCP_BIND }}
       MCP_ALLOWED_HOSTS: ${{ vars.MCP_ALLOWED_HOSTS || secrets.MCP_ALLOWED_HOSTS }}
+      # The same digest-pinned image the smoke stage chowns with: never a built image.
+      HELPER_IMAGE: eclipse-temurin:17-jdk-jammy@sha256:60fcdd4a85c94a23ef86d0d55867c6a8dbc4f7c3efc8286e259956c3ea4ef08c
+      SAVES_HOST_DIR: /home/docker/gametracker/saves
       # The backend's non-secret settings, for the same reason: compose runs from this
       # job's fresh checkout and never sees the host's `.env`. TRUST_PROXY and
       # BACKEND_BIND are the README's hardened topology — set in `.env` alone, the next
@@ -1561,6 +1636,23 @@ jobs:
           else
             echo "[deploy] Reverse-proxy pairing OK: TRUST_PROXY=${tp}, BACKEND_BIND=${bind}"
           fi
+
+      # AG-2b part 2: the save-backup volume. A bind source Docker creates by itself is
+      # root-owned 0755, which the backend (uid 1000) cannot write -- it would answer 503
+      # storage_unavailable for every upload. Created 0700, then handed to 1000:1000.
+      # NON-recursive on purpose: this directory holds users' backups, and nothing here
+      # should ever walk it. A symlink is refused rather than followed.
+      - name: Prepare the save-backup directory
+        run: |
+          set -euo pipefail
+          if [ -L "${SAVES_HOST_DIR}" ]; then echo "[deploy] ${SAVES_HOST_DIR} is a symlink; refusing."; exit 1; fi
+          if [ ! -d "${SAVES_HOST_DIR}" ]; then
+            mkdir -m 700 "${SAVES_HOST_DIR}"
+            echo "[deploy] Created ${SAVES_HOST_DIR}"
+          fi
+          docker run --rm --network none --cap-drop ALL --cap-add CHOWN --security-opt no-new-privileges \
+            --user 0 --entrypoint chown -v "${SAVES_HOST_DIR}:/d" "${HELPER_IMAGE}" 1000:1000 /d
+          stat -c '[deploy] %n %U:%G %a' "${SAVES_HOST_DIR}" || true
 
       - name: Start production stack
         # MCP_BIND / MCP_ALLOWED_HOSTS are repository VARIABLES by preference — a LAN

@@ -1502,6 +1502,9 @@ console.log('the environment the backend reads reaches its container:');
     // directory that is not mounted, which the startup check refuses; so it is never
     // defaulted in here.
     SETTINGS_DIR: 'both',
+    // AG-2b part 2. Lowers the save volume's 5 GB free-disk floor for the integration
+    // test, which runs on a tmpfs. Production keeps the default; never passed.
+    SAVES_MIN_FREE_BYTES: 'both',
   };
 
   const read = new Set();

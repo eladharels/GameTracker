@@ -71,6 +71,14 @@ const CODES = Object.freeze({
   // report, parsed at 1 MB on its route). Without it body-parser's error reached the v2
   // error handler with no code and answered 500, which an agent retries forever.
   PAYLOAD_TOO_LARGE: 'payload_too_large',
+  // 409. A save backup would take its owner past their storage quota (AG-2b part 2).
+  // Checked when the upload is CREATED, with in-flight uploads reserved, so the agent
+  // learns before sending a byte.
+  QUOTA_EXCEEDED: 'quota_exceeded',
+  // 503. Save storage cannot take this: the saves volume is not set up, or the disk is
+  // below its free-space floor (the UP-25 lesson: never fill the production host's
+  // disk). The server's problem, not the caller's, and temporary.
+  STORAGE_UNAVAILABLE: 'storage_unavailable',
 });
 
 const serviceError = (code, message, details) => new ServiceError(code, message, details);

@@ -306,6 +306,12 @@ const LOCKS = Object.freeze({
   // take it -- the ones that do not deadlock against each other, measured at 55
   // deadlocks in 60 rounds of four concurrent writers. Take it BEFORE any row lock.
   BACKLOG_ORDER: 4242,
+  // Serialises, per OWNER, everything that adds or removes a stored save blob: an upload
+  // completing (rename into place + its backup row), a backup being deleted (and its blob
+  // with it when nothing else points there), and the sweeper's orphan pass. Without it
+  // the sweeper can see a blob in the instant between its rename and its row's COMMIT and
+  // delete it, leaving a backup whose file is gone (ROADMAP AG-2b part 2).
+  SAVE_BLOBS: 4243,
 });
 
 // Runs `fn` inside a single transaction on one dedicated connection.

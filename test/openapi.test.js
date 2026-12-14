@@ -669,12 +669,15 @@ check('the operation inventory is pinned', () => {
   // and a count alone is why the document could claim 26 operations while holding 25.
   const inventory = operations().map(({ path: p, method, op }) => `${method.toUpperCase()} ${p} ${op.operationId}`).sort();
   assert.deepStrictEqual(inventory, [
+    'DELETE /agent/uploads/{uploadId} abortSaveUpload',
     'DELETE /library/games/{gameId} removeLibraryGame',
     'DELETE /shares/outgoing/{username} removeOutgoingShare',
     'DELETE /tokens/{tokenId} revokeToken',
     'DELETE /users/{userId} deleteUser',
     'DELETE /users/{userId}/tokens revokeAllUserTokens',
     'DELETE /users/{userId}/tokens/{tokenId} revokeUserToken',
+    'GET /agent/backups listSaveBackups',
+    'GET /agent/backups/{backupId}/content downloadSaveBackup',
     'GET /agent/me getAgentSelf',
     'GET /catalog/prices/{steamAppId} getGamePrice',
     'GET /catalog/search searchCatalog',
@@ -698,6 +701,8 @@ check('the operation inventory is pinned', () => {
     'PATCH /settings updateSettings',
     'PATCH /users/{userId} updateUser',
     'POST /agent/heartbeat agentHeartbeat',
+    'POST /agent/uploads createSaveUpload',
+    'POST /agent/uploads/{uploadId}/complete completeSaveUpload',
     'POST /jobs startJob',
     'POST /library/games addLibraryGame',
     'POST /library/refresh refreshMyLibrary',
@@ -705,6 +710,7 @@ check('the operation inventory is pinned', () => {
     'POST /tokens createToken',
     'POST /users createUser',
     'PUT /agent/games reportAgentGames',
+    'PUT /agent/uploads/{uploadId}/chunks/{index} putSaveUploadChunk',
     'PUT /library/backlog replaceBacklogOrder',
     'PUT /shares/outgoing replaceOutgoingShares',
   ], 'the operation inventory changed — update this list deliberately, not to make CI pass');

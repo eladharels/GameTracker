@@ -65,6 +65,12 @@ services:
       # own filesystem layers become read-only.
       - /home/docker/gametracker/data/settings.json:/app/settings.json
       - /home/docker/gametracker/data/sent_notifications.json:/app/sent_notifications.json
+      # Game-save backups from paired computers (AG-2b part 2). A DIRECTORY, owned by
+      # 1000:1000 and mode 0700 -- the deploy job prepares it before `up`, because a
+      # bind source Docker creates by itself is root-owned and the backend could not
+      # write it (it would answer 503 storage_unavailable, never crash). Kept OUT of
+      # data/ on purpose: it can grow to gigabytes and is backed up on its own schedule.
+      - /home/docker/gametracker/saves:/app/saves
     environment:
       # Fixed INSIDE the container so frontend/nginx.conf can proxy to a stable
       # `backend:3000`; only the published host port varies per environment.
@@ -79,6 +85,8 @@ services:
       - PGPASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set (see .env)}
       # Ephemeral caches on tmpfs — required for read_only: true. See CACHE_DIR in index.js.
       - CACHE_DIR=/app/cache
+      # Where save backups are stored: the volume above. Unset = the feature answers 503.
+      - SAVES_DIR=/app/saves
       - IGDB_CLIENT_ID=${IGDB_CLIENT_ID}
       - IGDB_BEARER_TOKEN=${IGDB_BEARER_TOKEN}
       - RAWG_API_KEY=${RAWG_API_KEY}

@@ -1,0 +1,292 @@
+// Save backups against a REAL Postgres and a real directory (ROADMAP AG-2b part 2) — run
+// by the smoke-test job inside the backend container. NOT part of `npm test`.
+//
+// What a stub cannot see: that the chunks land at their offsets and the SERVER's hash
+// decides, that a mismatch spends the upload (the cleanup commits even though the call
+// fails), that one owner's identical content is stored once and its blob outlives one
+// of two backups, that the quota counts distinct blobs plus reservations, that unpairing
+// keeps the backups (ON DELETE SET NULL) while dropping in-flight uploads (CASCADE), and
+// that the sweeper removes exactly the files no row points at.
+const assert = require('assert');
+const crypto = require('crypto');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const db = require('../../db');
+const authService = require('../../services/auth');
+const agents = require('../../services/agents');
+const saves = require('../../services/saves');
+
+let n = 0, failed = 0;
+const ok = (label) => { n++; console.log('  ok  ' + label); };
+const fail = (label, e) => { n++; failed++; console.log('  FAIL ' + label + ' -> ' + e.message); };
+async function check(label, fn) { try { await fn(); ok(label); } catch (e) { fail(label, e); } }
+
+const sha = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
+
+(async () => {
+  const dir = fs.mkdtempSync(path.join(process.env.SAVES_TEST_ROOT || os.tmpdir(), 'gt-saves-'));
+  const previousDir = process.env.SAVES_DIR;
+  process.env.SAVES_DIR = dir;
+  // The container's /tmp is a tmpfs that may hold less than the production 5 GB floor.
+  const previousFloor = process.env.SAVES_MIN_FREE_BYTES;
+  process.env.SAVES_MIN_FREE_BYTES = '0';
+
+  const names = ['svowner', 'svother'];
+  await db.promises.run('DELETE FROM users WHERE username = ANY(?::text[])', [names]);
+  const add = async (u) => (await db.promises.run(
+    "INSERT INTO users (username, password, can_manage_users, created_at, origin) VALUES (?, 'x', 0, 'now', 'local') RETURNING id",
+    [u])).lastID;
+  const owner = await add('svowner');
+  const other = await add('svother');
+  const tokenOf = async (userId, name) => (await authService.verifyToken((await agents.pair(userId, name)).token)).tokenId;
+
+  // Two full chunks and a short third: the offsets matter.
+  const big = crypto.randomBytes(saves.CHUNK_SIZE * 2 + 1234);
+  const upload = async (tokenId, bytes, extra = {}) => {
+    const up = await saves.createUpload(tokenId, { gameKey: 'steam:620', gameName: 'Portal 2', sizeBytes: bytes.length, sha256: sha(bytes), ...extra });
+    for (let i = up.chunkCount - 1; i >= 0; i--) { // out of order on purpose
+      await saves.putChunk(tokenId, up.uploadId, String(i), bytes.subarray(i * saves.CHUNK_SIZE, (i + 1) * saves.CHUNK_SIZE));
+    }
+    return { up, backup: await saves.completeUpload(tokenId, up.uploadId) };
+  };
+
+  try {
+    const pc = await tokenOf(owner, 'Gaming PC');
+    const laptop = await tokenOf(owner, 'Laptop');
+    const stranger = await tokenOf(other, 'Their PC');
+
+    console.log('\nupload and download (R3, R7):');
+    let first;
+    await check('a three-chunk upload, sent out of order, stores exactly the bytes sent', async () => {
+      const { up, backup } = await upload(pc, big, { trigger: 'manual', sourceRoot: 'C:\\Users\\me\\Saved Games' });
+      assert.strictEqual(up.chunkCount, 3);
+      assert.strictEqual(backup.sha256, sha(big));
+      assert.strictEqual(backup.sizeBytes, big.length);
+      assert.strictEqual(backup.agentName, 'Gaming PC');
+      const stored = await saves.openForAgent(pc, backup.id);
+      assert.ok(fs.readFileSync(stored.file).equals(big), 'the stored file differs from what was uploaded');
+      assert.strictEqual(stored.file, path.join(dir, String(owner), sha(big)));
+      first = backup;
+    });
+
+    await check('another of the OWNER\'s computers lists and downloads it; another account cannot', async () => {
+      assert.deepStrictEqual((await saves.listForAgent(laptop)).map((b) => b.id), [first.id]);
+      await saves.openForAgent(laptop, first.id);
+      assert.deepStrictEqual(await saves.listForAgent(stranger), []);
+      await assert.rejects(saves.openForAgent(stranger, first.id), (e) => e.code === 'not_found');
+      await assert.rejects(saves.deleteForOwner(other, first.id), (e) => e.code === 'not_found');
+    });
+
+    await check('an upload belongs to the computer that started it', async () => {
+      const small = Buffer.from('save data');
+      const up = await saves.createUpload(pc, { gameKey: 'k', gameName: 'G', sizeBytes: small.length, sha256: sha(small) });
+      await assert.rejects(saves.putChunk(laptop, up.uploadId, '0', small), (e) => e.code === 'not_found');
+      await assert.rejects(saves.completeUpload(stranger, up.uploadId), (e) => e.code === 'not_found');
+      await saves.abortUpload(pc, up.uploadId);
+      assert.ok(!fs.existsSync(path.join(dir, '.staging', up.uploadId)), 'abort left the staging file');
+    });
+
+    console.log('\nthe server\'s hash decides:');
+    await check('missing chunks refuse completion and keep the upload', async () => {
+      const up = await saves.createUpload(pc, { gameKey: 'k', gameName: 'G', sizeBytes: big.length, sha256: sha(big) });
+      await saves.putChunk(pc, up.uploadId, '0', big.subarray(0, saves.CHUNK_SIZE));
+      await assert.rejects(saves.completeUpload(pc, up.uploadId), (e) => e.code === 'validation' && /1, 2/.test(e.message));
+      await saves.abortUpload(pc, up.uploadId); // still there to abort
+    });
+
+    await check('bytes that do not match the declared hash are refused, and the upload is SPENT', async () => {
+      const real = Buffer.from('the real save');
+      const lie = Buffer.from('a forged save');
+      const up = await saves.createUpload(pc, { gameKey: 'k', gameName: 'G', sizeBytes: real.length, sha256: sha(real) });
+      await saves.putChunk(pc, up.uploadId, '0', lie);
+      await assert.rejects(saves.completeUpload(pc, up.uploadId), (e) => e.code === 'validation' && e.details.field === 'sha256');
+      const row = await db.promises.get('SELECT 1 FROM save_uploads WHERE id = ?', [up.uploadId]);
+      assert.ok(!row, 'the mismatched upload is still there to be retried as-is');
+      assert.ok(!fs.existsSync(path.join(dir, '.staging', up.uploadId)));
+      assert.ok(!fs.existsSync(path.join(dir, String(owner), sha(real))), 'a blob was stored under a hash nobody sent');
+    });
+
+    await check('a chunk of the wrong length is refused', async () => {
+      const up = await saves.createUpload(pc, { gameKey: 'k', gameName: 'G', sizeBytes: 10, sha256: 'a'.repeat(64) });
+      await assert.rejects(saves.putChunk(pc, up.uploadId, '0', Buffer.alloc(9)), (e) => e.code === 'validation');
+      await assert.rejects(saves.putChunk(pc, up.uploadId, '1', Buffer.alloc(10)), (e) => e.code === 'validation');
+      await saves.abortUpload(pc, up.uploadId);
+    });
+
+    console.log('\nde-duplication, deletion and quota:');
+    let second;
+    await check('the same content again is a second backup over ONE stored file', async () => {
+      second = (await upload(laptop, big)).backup;
+      assert.notStrictEqual(second.id, first.id);
+      assert.strictEqual(fs.readdirSync(path.join(dir, String(owner))).length, 1);
+      const u = await saves.usageForOwner(owner);
+      assert.strictEqual(u.storedBytes, big.length, 'the quota counted a de-duplicated blob twice');
+    });
+
+    await check('deleting one of two backups keeps the blob; deleting the last removes it', async () => {
+      const blob = path.join(dir, String(owner), sha(big));
+      await saves.deleteForOwner(owner, first.id);
+      assert.ok(fs.existsSync(blob), 'the blob went while a backup still pointed at it');
+      await saves.deleteForOwner(owner, second.id);
+      assert.ok(!fs.existsSync(blob), 'the last backup\'s blob was left on disk');
+    });
+
+    await check('the quota counts stored blobs and uploads in flight', async () => {
+      // Pretend the owner already stores just under the quota (rows only, no files).
+      await db.promises.run(
+        `INSERT INTO save_backups (user_id, agent_name, game_key, game_name, size_bytes, sha256, trigger)
+         VALUES (?, 'x', 'k', 'G', ?, ?, 'manual')`, [owner, saves.DEFAULT_QUOTA_BYTES - 100, 'b'.repeat(64)]);
+      const up = await saves.createUpload(pc, { gameKey: 'k', gameName: 'G', sizeBytes: 60, sha256: 'c'.repeat(64) });
+      await assert.rejects(
+        saves.createUpload(laptop, { gameKey: 'k', gameName: 'G', sizeBytes: 60, sha256: 'd'.repeat(64) }),
+        (e) => e.code === 'quota_exceeded');
+      await saves.abortUpload(pc, up.uploadId);
+      await saves.createUpload(laptop, { gameKey: 'k', gameName: 'G', sizeBytes: 60, sha256: 'd'.repeat(64) });
+      await db.promises.run('DELETE FROM save_backups WHERE user_id = ? AND sha256 = ?', [owner, 'b'.repeat(64)]);
+    });
+
+    await check('a computer may have only three uploads in progress', async () => {
+      await db.promises.run('DELETE FROM save_uploads WHERE user_id = ?', [owner]);
+      for (let i = 0; i < saves.MAX_UPLOADS_PER_AGENT; i++) {
+        await saves.createUpload(pc, { gameKey: 'k', gameName: 'G', sizeBytes: 1, sha256: 'e'.repeat(64) });
+      }
+      await assert.rejects(saves.createUpload(pc, { gameKey: 'k', gameName: 'G', sizeBytes: 1, sha256: 'e'.repeat(64) }),
+        (e) => e.code === 'conflict');
+    });
+
+    console.log('\nrollback safety (Architect review, PR #37):');
+    await check('a completion whose INSERT fails rolls back cleanly, and the retry succeeds', async () => {
+      await db.promises.run('DELETE FROM save_uploads WHERE user_id = ?', [owner]);
+      const bytes = Buffer.from('rollback me');
+      const up = await saves.createUpload(pc, { gameKey: 'boom', gameName: 'G', sizeBytes: bytes.length, sha256: sha(bytes) });
+      await saves.putChunk(pc, up.uploadId, '0', bytes);
+      await db.promises.run("ALTER TABLE save_backups ADD CONSTRAINT test_fail_insert CHECK (game_key <> 'boom')");
+      try {
+        await assert.rejects(saves.completeUpload(pc, up.uploadId), (e) => e.code === '23514');
+      } finally {
+        await db.promises.run('ALTER TABLE save_backups DROP CONSTRAINT test_fail_insert');
+      }
+      assert.ok(fs.existsSync(path.join(dir, '.staging', up.uploadId)), 'the rollback stranded the upload without its file');
+      const backup = await saves.completeUpload(pc, up.uploadId);
+      assert.ok(fs.readFileSync((await saves.openForAgent(pc, backup.id)).file).equals(bytes));
+      assert.ok(!fs.existsSync(path.join(dir, '.staging', up.uploadId)), 'the staged name outlived the commit');
+      await saves.deleteForOwner(owner, backup.id);
+    });
+
+    await check('an upload whose staged file has gone is NOT_FOUND (start again), never a 500 loop', async () => {
+      const bytes = Buffer.from('vanishing');
+      const up = await saves.createUpload(pc, { gameKey: 'k', gameName: 'G', sizeBytes: bytes.length, sha256: sha(bytes) });
+      fs.unlinkSync(path.join(dir, '.staging', up.uploadId));
+      await assert.rejects(saves.putChunk(pc, up.uploadId, '0', bytes), (e) => e.code === 'not_found');
+      await db.promises.run("UPDATE save_uploads SET received = '{0}' WHERE id = ?", [up.uploadId]);
+      await assert.rejects(saves.completeUpload(pc, up.uploadId), (e) => e.code === 'not_found');
+      assert.ok(!(await db.promises.get('SELECT 1 FROM save_uploads WHERE id = ?', [up.uploadId])), 'the dead upload still holds quota');
+    });
+
+    await check('chunks are refused while an upload is being completed', async () => {
+      const bytes = Buffer.from('busy');
+      const up = await saves.createUpload(pc, { gameKey: 'k', gameName: 'G', sizeBytes: bytes.length, sha256: sha(bytes) });
+      await saves.putChunk(pc, up.uploadId, '0', bytes);
+      await db.promises.run('UPDATE save_uploads SET completing = true WHERE id = ?', [up.uploadId]);
+      await assert.rejects(saves.putChunk(pc, up.uploadId, '0', bytes), (e) => e.code === 'conflict');
+      await saves.abortUpload(pc, up.uploadId);
+    });
+
+    await check('the sweeper running alongside completions never removes a blob a backup points at', async () => {
+      // An orphan of the same content is on disk first: without the owner's blob lock the
+      // sweeper can read "unreferenced", the completion link onto it (EEXIST) and commit,
+      // and the sweeper then delete a referenced file. Probabilistic by nature: 8 rounds.
+      for (let round = 0; round < 8; round++) {
+        const bytes = Buffer.from(`race round ${round}`);
+        const blob = path.join(dir, String(owner), sha(bytes));
+        fs.mkdirSync(path.dirname(blob), { recursive: true });
+        fs.writeFileSync(blob, bytes);
+        const up = await saves.createUpload(pc, { gameKey: 'k', gameName: 'G', sizeBytes: bytes.length, sha256: sha(bytes) });
+        await saves.putChunk(pc, up.uploadId, '0', bytes);
+        const [backup] = await Promise.all([saves.completeUpload(pc, up.uploadId), saves.sweep()]);
+        assert.ok(fs.existsSync(blob), `round ${round}: a referenced blob was swept`);
+        await saves.deleteForOwner(owner, backup.id);
+      }
+    });
+
+    await check('unknown upload fields are refused, not ignored', async () => {
+      await assert.rejects(saves.createUpload(pc, { gameKey: 'k', gameName: 'G', sizeBytes: 1, sha256: 'e'.repeat(64), path: '../x' }),
+        (e) => e.code === 'validation');
+    });
+
+    await check('the sweeper never follows a symlink out of the volume', async () => {
+      const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-outside-'));
+      const victim = path.join(outside, 'a'.repeat(64));
+      fs.writeFileSync(victim, 'not yours');
+      fs.symlinkSync(outside, path.join(dir, '999999'));
+      try {
+        await saves.sweep();
+        assert.ok(fs.existsSync(victim), 'the sweeper deleted a file outside SAVES_DIR through a symlink');
+      } finally {
+        fs.unlinkSync(path.join(dir, '999999'));
+        fs.rmSync(outside, { recursive: true, force: true });
+      }
+    });
+
+    console.log('\nunpairing and the sweeper:');
+    await check('unpairing keeps the backups (agent_id SET NULL) and drops its uploads (CASCADE)', async () => {
+      const kept = (await upload(laptop, Buffer.from('laptop save'))).backup;
+      const pcs = await agents.listForOwner(owner);
+      await agents.unpair(owner, pcs.find((p) => p.name === 'Laptop').id);
+      const row = await db.promises.get('SELECT agent_id, agent_name FROM save_backups WHERE id = ?', [kept.id]);
+      assert.strictEqual(row.agent_id, null);
+      assert.strictEqual(row.agent_name, 'Laptop', 'the backup forgot which computer made it');
+      const left = await db.promises.get('SELECT count(*)::int AS n FROM save_uploads WHERE agent_id IS NOT NULL AND user_id = ? AND agent_id NOT IN (SELECT id FROM agents)', [owner]);
+      assert.strictEqual(left.n, 0);
+      assert.ok((await saves.listForAgent(pc)).some((b) => b.id === kept.id), 'the remaining computer cannot see the backup');
+    });
+
+    await check('the sweeper removes expired uploads, old stray staging files and unreferenced blobs -- only those', async () => {
+      await saves.createUpload(pc, { gameKey: 'k', gameName: 'G', sizeBytes: 1, sha256: 'e'.repeat(64) });
+      await db.promises.run("UPDATE save_uploads SET expires_at = now() - interval '1 minute' WHERE user_id = ?", [owner]);
+      const strayOld = path.join(dir, '.staging', 'f'.repeat(32));
+      const strayYoung = path.join(dir, '.staging', '0'.repeat(32));
+      fs.writeFileSync(strayOld, 'x');
+      fs.writeFileSync(strayYoung, 'x');
+      const old = new Date(Date.now() - 60 * 60 * 1000);
+      fs.utimesSync(strayOld, old, old);
+      const orphan = path.join(dir, String(owner), '9'.repeat(64));
+      fs.writeFileSync(orphan, 'nobody points at me');
+      const kept = await db.promises.get('SELECT sha256 FROM save_backups WHERE user_id = ? LIMIT 1', [owner]);
+      const result = await saves.sweep();
+      assert.ok(result.uploads >= 1, `swept ${result.uploads} uploads`);
+      assert.ok(!fs.existsSync(strayOld), 'an old stray staging file survived');
+      assert.ok(fs.existsSync(strayYoung), 'a young staging file (maybe an upload being created) was removed');
+      assert.ok(!fs.existsSync(orphan), 'an unreferenced blob survived');
+      assert.ok(fs.existsSync(path.join(dir, String(owner), kept.sha256)), 'the sweeper removed a referenced blob');
+      assert.strictEqual((await db.promises.get('SELECT count(*)::int AS n FROM save_uploads WHERE user_id = ?', [owner])).n, 0);
+    });
+
+    await check('an upload that would cross the free-disk floor is storage_unavailable (UP-25)', async () => {
+      process.env.SAVES_MIN_FREE_BYTES = String(Number.MAX_SAFE_INTEGER);
+      try {
+        await assert.rejects(saves.createUpload(pc, { gameKey: 'k', gameName: 'G', sizeBytes: 1, sha256: 'e'.repeat(64) }),
+          (e) => e.code === 'storage_unavailable');
+      } finally { process.env.SAVES_MIN_FREE_BYTES = '0'; }
+    });
+
+    await check('with no storage configured every operation is storage_unavailable, never a crash', async () => {
+      delete process.env.SAVES_DIR;
+      try {
+        await assert.rejects(saves.createUpload(pc, { gameKey: 'k', gameName: 'G', sizeBytes: 1, sha256: 'e'.repeat(64) }),
+          (e) => e.code === 'storage_unavailable');
+        assert.deepStrictEqual(await saves.sweep(), { skipped: true });
+      } finally { process.env.SAVES_DIR = dir; }
+    });
+  } finally {
+    await db.promises.run('DELETE FROM users WHERE username = ANY(?::text[])', [names]);
+    fs.rmSync(dir, { recursive: true, force: true });
+    if (previousDir === undefined) delete process.env.SAVES_DIR; else process.env.SAVES_DIR = previousDir;
+    if (previousFloor === undefined) delete process.env.SAVES_MIN_FREE_BYTES; else process.env.SAVES_MIN_FREE_BYTES = previousFloor;
+  }
+
+  console.log(`\n${n - failed}/${n} save-backup checks passed`);
+  await db.close();
+  process.exit(failed ? 1 : 0);
+})().catch((e) => { console.error('HARNESS ERROR:', e); process.exit(1); });
