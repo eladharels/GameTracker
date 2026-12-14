@@ -322,6 +322,11 @@ a fixed colour. Status colours are `gt_status_*`, the web's `--color-status-*` (
   siblings, not a stack, so switching tabs is a Material fade-through instead (90ms out, then
   210ms in from 96% scale: `fade_through_out` / `fade_through_in`). Tapping the current tab
   scrolls it to the top, or closes Game Details
+- A fingerprint prompt survives rotation only on `LoginActivity` (it handles configuration
+  changes itself, MOB-41). In `MainActivity`'s screens, a prompt orphaned by recreation is
+  CANCELLED and the screen says so ("Fingerprint unlock not turned on. Try again.", MOB-50)
+- A result that lands while the app is in the background (a removal, MOB-49) is confirmed and
+  acted on once the screen is started again (`withStarted`), never where nobody sees it
 - Haptics only where a gesture needs confirming: drag start in the backlog, a status change on
   Game Details. A long press buzzes by itself (the platform does it); tab taps do not
 - An empty or failed list says which it is and offers one action (`ScreenStates`): Try again,
@@ -380,11 +385,15 @@ diff: a regeneration only ADDS entries. A changed checksum is a stop sign, not a
 
 **Never regenerate it on the self-hosted runner** (it is the production host, and
 `--write-verification-metadata` runs tests, lint and assemble with a network and no verification
-at all). Regenerate it locally or on a GitHub-hosted runner. PR #15 (MOB-21) did it once on the
+at all). Regenerate it locally or on a GitHub-hosted runner: `.github/workflows/android-verification-metadata.yml`
+(Actions -> "Regenerate Android verification metadata" -> Run workflow, with the branch) does exactly
+that from an empty Gradle home, and prints the result to its log (gzip + base64 between
+`GT-METADATA-BEGIN`/`END`) instead of pushing it. Review the diff, then commit it to the branch. PR #15 (MOB-21) did it once on the
 runner, by a temporary step, as a deliberate exception: that is not a precedent.
-`verify-maven-hashes.yml` then recomputes every hash in the file from its public repository, on a
-GitHub-hosted runner, whenever the file changes: a regeneration is checked by a machine that is
-not the one that produced it.
+`android.yml`'s `verify-hashes` job then recomputes every hash in the file from its public
+repository, on a GitHub-hosted runner: a regeneration is checked by a machine that is not the one
+that produced it. The build, and so the signed publish on `main`, `needs:` it (REV-11; it was a
+separate workflow that ran beside the publish).
 
 ---
 

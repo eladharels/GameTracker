@@ -41,6 +41,17 @@ class CryptoPrompt private constructor(build: (BiometricPrompt.AuthenticationCal
         prompt.authenticate(info, BiometricPrompt.CryptoObject(cipher))
     }
 
+    /**
+     * MOB-50: drops a prompt another instance started. A prompt survives its fragment being
+     * recreated (rotation, a theme change) and then reports to the NEW instance, whose
+     * callbacks are empty: the user touched the sensor and nothing happened. The new screen
+     * cancels it instead; its ERROR_CANCELED reaches no callback.
+     */
+    fun cancel() {
+        clear()
+        prompt.cancelAuthentication()
+    }
+
     private fun clear() {
         onSuccess = null
         onFailure = null

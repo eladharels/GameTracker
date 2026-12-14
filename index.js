@@ -113,7 +113,7 @@ app.set('trust proxy', process.env.TRUST_PROXY ? Number(process.env.TRUST_PROXY)
 // Every in-process rate limit — the login and sudo counters' primitives and the three
 // per-user limiters — lives in rate-limits.js (ROADMAP UP-22): one store, one sweep.
 const {
-  lockoutMinutes, trackFailures, clearFailures,
+  lockoutMinutes, trackFailures, clearFailures, beginAttempt,
   libraryWriteLimit, testNotificationLimit, crackCheckLimit,
 } = require('./rate-limits');
 
@@ -808,6 +808,11 @@ app.post('/api/user/:username/games', authRequired, ownershipRequired, libraryWr
         // fields; the SPA can use them without another round trip.
         res.json({ success: true, status: result.status, coerced: result.coerced });
 
+        // The name AS STORED, as upsertGame returns it: capped and with control characters
+        // collapsed. The raw body value reached email subjects and push bodies uncapped --
+        // a 90 KB multi-line name was sent everywhere, and Telegram (4096) refused it.
+        const notifiedName = result.gameName;
+
         // AFTER the response, and after the write — both deliberate.
         //
         // Before: one notifyEvent ran BEFORE the INSERT (announcing a state change
@@ -829,7 +834,7 @@ app.post('/api/user/:username/games', authRequired, ownershipRequired, libraryWr
         // changed. Chaining also stops two concurrent per-user channel lookups.
         result.events.reduce(
           (prev, event) => prev.then(() =>
-            notifyEvent(event, { gameName, coverUrl }, normalizedUsername, result.status)),
+            notifyEvent(event, { gameName: notifiedName, coverUrl }, normalizedUsername, result.status)),
           Promise.resolve(),
         ).catch((err) => console.error('[Library] Notification dispatch failed:', err?.message || err));
       })
@@ -1395,6 +1400,8 @@ function ownershipRequired(req, res, next) {
 // Now a success only clears that user's own key, and the per-account counter
 // (which an attacker cannot clear without already knowing the password) keeps
 // counting. The account key also throttles an attacker who rotates IPs.
+// The `ip:` prefix is load-bearing: rate-limits.js#loginBudget gives exactly those keys the
+// larger address budget (20; everything else 5, REV-9). Rename it and an address gets 5 again.
 function attemptKeys(clientIP, username) {
   const keys = [`ip:${clientIP}`];
   if (username) keys.push(`user:${String(username).toLowerCase()}`);
@@ -1432,8 +1439,9 @@ const DIRECTORY_KEYS = (userId) => [`sudo-dir:${userId}`];
 const DIRECTORY_MAX_ATTEMPTS = 20;
 const DIRECTORY_WINDOW_MS = 2 * 60 * 1000;
 
-// The login limiter, expressed in terms of the shared primitives in rate-limits.js.
-// Behaviour is unchanged — same keys, same window, same log line.
+// A READ of the login limiter, for the operator scripts and tests that import it. The
+// login route itself reserves a slot with beginAttempt() instead: a read-then-count let
+// concurrent attempts through before any of them was counted.
 const isLockedOut = (clientIP, username) => lockoutMinutes(attemptKeys(clientIP, username));
 
 function trackFailedAttempt(clientIP, username) {
@@ -1441,8 +1449,12 @@ function trackFailedAttempt(clientIP, username) {
   console.log(`[Auth] Failed login attempt from IP ${clientIP} for '${safeForLog(username || 'unknown', 64)}'.`);
 }
 
-// Clear only the keys belonging to the account that actually authenticated.
-const clearFailedAttempts = (clientIP, username) => clearFailures(attemptKeys(clientIP, username));
+// Clear only the key belonging to the account that actually authenticated. NOT the IP's:
+// this cleared attemptKeys(), IP included, which is exactly the reset the comment above
+// says was removed -- four guesses at four accounts, one login to your own, repeat.
+const clearFailedAttempts = (clientIP, username) => {
+  if (username) clearFailures([`user:${String(username).toLowerCase()}`]);
+};
 
 
 // --- Auth Endpoints ---
@@ -1486,8 +1498,11 @@ app.post('/api/auth/login', async (req, res) => {
   // Normalize username to lowercase to prevent case sensitivity issues
   const normalizedUsername = username.toLowerCase();
 
-  // Check rate limiting (per-IP AND per-account — see attemptKeys above)
-  const lockedFor = isLockedOut(clientIP, normalizedUsername);
+  // Check rate limiting (per-IP AND per-account — see attemptKeys above). A RESERVATION,
+  // not a read: the attempt holds its slot until it is counted or cleared, so a burst of
+  // concurrent logins cannot all pass a counter that has not caught up yet.
+  const attempt = beginAttempt(attemptKeys(clientIP, normalizedUsername));
+  const lockedFor = attempt.lockedFor;
   if (lockedFor) {
     console.log(`[Auth] Rate limited: IP ${clientIP} / user '${safeForLog(normalizedUsername, 64)}'. ${lockedFor} minutes remaining.`);
     // Retry-After, as the other two limiters send; the body keeps its {error} shape. The
@@ -1514,6 +1529,8 @@ app.post('/api/auth/login', async (req, res) => {
   } catch (err) {
     console.error('[Auth] Unexpected login failure:', safeForLog(err?.message || err));
     outcome = { status: loginService.OUTCOMES.ERROR, message: 'Authentication error' };
+  } finally {
+    attempt.end();
   }
   switch (outcome.status) {
     case loginService.OUTCOMES.OK:
@@ -2404,8 +2421,11 @@ app.post('/api/admin/test-notification', authRequired, testNotificationLimit, as
     });
     
   } catch (error) {
-    console.error('[Test Notification] Error:', error);
-    res.status(500).json({ error: `Test notification failed: ${error.message}` });
+    // Never the exception text: a 500 does not echo one (services/problem.js). This
+    // answered any signed-in user with the raw database error, table names included.
+    // The status stays the 500 it always was (v1 is frozen); only the text is fixed.
+    console.error('[Test Notification] Error:', error?.message || error);
+    res.status(500).json({ error: 'Test notification failed' });
   }
 });
 
@@ -2497,21 +2517,27 @@ app.post('/api/user/me/tokens', authRequired, (req, res) => {
   // non-admin trigger unbounded bcrypt work: 30 concurrent mints took /api/health
   // from 2ms to 2.5 SECONDS, because bcryptjs is pure JS on the shared event loop.
   // One limiter fixes both, and it must run BEFORE bcrypt to fix the second.
-  const lockedFor = lockoutMinutes(sudoKeys(req.user.id));
-  if (lockedFor) {
+  //
+  // Both budgets are RESERVATIONS held until the check is over (rate-limits.js
+  // beginAttempt): read-then-count let N concurrent mints all pass a counter that only
+  // moved after bcrypt or the bind returned -- N guesses, N binds, whatever the budget.
+  const attempt = beginAttempt(sudoKeys(req.user.id));
+  if (attempt.lockedFor) {
     return res.status(429).json({
-      error: `Too many incorrect password attempts. Try again in ${lockedFor} minutes.`,
+      error: `Too many incorrect password attempts. Try again in ${attempt.lockedFor} minutes.`,
     });
   }
   // The directory-load cap, checked separately and BEFORE the check runs, because for
   // a directory account the check itself is the expensive thing being bounded.
-  const dirLockedFor = lockoutMinutes(
+  const dirAttempt = beginAttempt(
     DIRECTORY_KEYS(req.user.id), DIRECTORY_MAX_ATTEMPTS, DIRECTORY_WINDOW_MS);
-  if (dirLockedFor) {
+  if (dirAttempt.lockedFor) {
+    attempt.end();
     return res.status(429).json({
-      error: `Too many token requests. Try again in ${dirLockedFor} minutes.`,
+      error: `Too many token requests. Try again in ${dirAttempt.lockedFor} minutes.`,
     });
   }
+  const endAttempts = () => { attempt.end(); dirAttempt.end(); };
 
   usersService.verifyPassword(req.user.id, body.password)
     .then((check) => {
@@ -2519,6 +2545,8 @@ app.post('/api/user/me/tokens', authRequired, (req, res) => {
       // exemptions that made the wrong-password counter unable to bound this (faults
       // are not counted, success clears it) are exactly why this is a separate budget.
       if (check.viaDirectory) trackFailures(DIRECTORY_KEYS(req.user.id));
+      // The reservations end in the finally() at the bottom, after this attempt has
+      // been counted or cleared below.
 
       if (!check.ok) {
         // A directory FAULT is not a wrong password and must not be reported as one:
@@ -2585,7 +2613,8 @@ app.post('/api/user/me/tokens', authRequired, (req, res) => {
         res.status(201).json(result);
       });
     })
-    .catch((err) => problem.send(res, err, { log: '[Tokens] Create failed:' }));
+    .catch((err) => problem.send(res, err, { log: '[Tokens] Create failed:' }))
+    .finally(endAttempts);
 });
 
 // Revocation is the whole point of the design — and the reason the list above is
