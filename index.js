@@ -117,6 +117,7 @@ app.set('trust proxy', process.env.TRUST_PROXY ? Number(process.env.TRUST_PROXY)
 const {
   lockoutMinutes, trackFailures, clearFailures, beginAttempt,
   libraryWriteLimit, testNotificationLimit, crackCheckLimit, agentReportLimit, agentGamesLimit,
+  saveChunkLimit, saveTransferLimit, saveChunkInFlight,
 } = require('./rate-limits');
 
 // CORS: browser calls from the web app are same-origin (nginx proxies /api to the
@@ -2411,8 +2412,10 @@ v2Router.post('/agent/uploads', requireAgentScope, agentReportLimit, (req, res) 
 
 // PUT /api/v2/agent/uploads/:uploadId/chunks/:index — raw bytes, at most one chunk. The
 // parser runs AFTER the token and scope checks, so nobody unauthenticated gets a chunk
-// buffered; nginx streams it through (proxy_request_buffering off, frontend/nginx.conf).
-v2Router.put('/agent/uploads/:uploadId/chunks/:index', requireAgentScope,
+// buffered, and after a rate budget and an in-flight cap of 4 per owner, so one token
+// cannot hold hundreds of 8 MiB bodies in memory at once. nginx streams it through
+// (proxy_request_buffering off, frontend/nginx.conf).
+v2Router.put('/agent/uploads/:uploadId/chunks/:index', requireAgentScope, saveChunkLimit, saveChunkInFlight,
   express.raw({ type: () => true, limit: savesService.CHUNK_SIZE }), (req, res) => {
     savesService.putChunk(req.auth.tokenId, req.params.uploadId, req.params.index, req.body)
       .then(() => res.status(204).end())
@@ -2420,21 +2423,21 @@ v2Router.put('/agent/uploads/:uploadId/chunks/:index', requireAgentScope,
   });
 
 // POST /api/v2/agent/uploads/:uploadId/complete — the server hashes what it received.
-v2Router.post('/agent/uploads/:uploadId/complete', requireAgentScope, (req, res) => {
+v2Router.post('/agent/uploads/:uploadId/complete', requireAgentScope, saveTransferLimit, (req, res) => {
   savesService.completeUpload(req.auth.tokenId, req.params.uploadId)
     .then((backup) => res.status(201).json(backup))
     .catch((err) => v2.send(res, err, { log: '[v2] upload complete failed:' }));
 });
 
 // DELETE /api/v2/agent/uploads/:uploadId — abandon an upload and free its reservation.
-v2Router.delete('/agent/uploads/:uploadId', requireAgentScope, (req, res) => {
+v2Router.delete('/agent/uploads/:uploadId', requireAgentScope, saveTransferLimit, (req, res) => {
   savesService.abortUpload(req.auth.tokenId, req.params.uploadId)
     .then(() => res.status(204).end())
     .catch((err) => v2.send(res, err, { log: '[v2] upload abort failed:' }));
 });
 
 // GET /api/v2/agent/backups — the owner's backups, newest first, optionally one game.
-v2Router.get('/agent/backups', requireAgentScope, (req, res) => {
+v2Router.get('/agent/backups', requireAgentScope, saveTransferLimit, (req, res) => {
   const gameKey = typeof req.query.gameKey === 'string' ? req.query.gameKey : undefined;
   savesService.listForAgent(req.auth.tokenId, { gameKey })
     .then((backups) => res.json({ data: backups }))
@@ -2445,7 +2448,7 @@ v2Router.get('/agent/backups', requireAgentScope, (req, res) => {
 // No file extension in the URL and `no-store`: Cloudflare caches by extension and
 // overrides headers (MOB-46), and a cached save would serve one owner's file to a later
 // request for the same URL. The hash goes in a header so the agent verifies before use.
-v2Router.get('/agent/backups/:backupId/content', requireAgentScope, (req, res) => {
+v2Router.get('/agent/backups/:backupId/content', requireAgentScope, saveTransferLimit, (req, res) => {
   const id = parseRouteId(req.params.backupId);
   if (id === null) return v2.send(res, { code: SVC.NOT_FOUND, message: 'no such backup' });
   savesService.openForAgent(req.auth.tokenId, id)

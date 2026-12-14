@@ -593,6 +593,12 @@ check('a raw-body parser appears only on v2 agent routes, AFTER the scope guard 
     withRaw.push(`${Object.keys(l.route.methods)[0].toUpperCase()} ${l.route.path}`);
     const guard = names.indexOf('requireAgentScope');
     assert.ok(guard !== -1 && guard < parser, `${l.route.path} parses raw bytes before requireAgentScope`);
+    // And only after the two bounds on what it buffers (CISO, PR #37): a rate budget and
+    // an in-flight cap per owner. Without the cap, 100 parallel PUTs were 800 MiB of heap.
+    const budget = names.indexOf('saveChunkLimit');
+    const cap = names.indexOf('saveChunkInFlight');
+    assert.ok(guard < budget && budget < parser, `${l.route.path}: saveChunkLimit must sit between the guard and the parser`);
+    assert.ok(guard < cap && cap < parser, `${l.route.path}: saveChunkInFlight must sit between the guard and the parser`);
   }
   assert.deepStrictEqual(withRaw, ['PUT /agent/uploads/:uploadId/chunks/:index']);
   // And nowhere on the app's own (v1) stack.

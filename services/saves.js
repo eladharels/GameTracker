@@ -18,7 +18,12 @@
 //
 // LOCKING. Everything that adds or removes a blob for an owner holds
 // pg_advisory_xact_lock(LOCKS.SAVE_BLOBS, user_id), so the sweeper can never delete a
-// blob between its rename into place and the COMMIT of the row that points at it.
+// blob between its link into place and the COMMIT of the row that points at it.
+//
+// FILES CHANGE ONLY IN A WAY A ROLLBACK CANNOT STRAND. A transaction may ADD a hard link
+// (a rollback leaves an unreferenced blob, which the sweeper removes), but nothing is
+// deleted until the transaction that decided it has committed. Deleting inside one and
+// then rolling back left a row with no file behind it (Architect review, PR #37).
 
 const fs = require('fs');
 const path = require('path');
@@ -39,14 +44,19 @@ const MAX_GAME_NAME = 200;
 const MAX_SOURCE_ROOT = 260;                  // a Windows MAX_PATH
 const MAX_LIST = 500;
 
-// The one tunable read at call time. Production never changes it; the integration test
-// lowers it, because it runs on a tmpfs that may hold less than the floor, and raises it
-// to prove the refusal.
-const limits = { freeDiskFloorBytes: FREE_DISK_FLOOR_BYTES };
+// SAVES_MIN_FREE_BYTES overrides the floor, read at call time. Not passed by either
+// compose file (test/runtime.test.js NOT_PASSED): it exists for the integration test,
+// which runs on a tmpfs that may hold less than 5 GB. Anything not a non-negative integer
+// is ignored.
+function freeDiskFloor() {
+  const raw = process.env.SAVES_MIN_FREE_BYTES;
+  return raw !== undefined && /^[0-9]{1,16}$/.test(raw) ? Number(raw) : FREE_DISK_FLOOR_BYTES;
+}
 
 const SHA256_RE = /^[0-9a-f]{64}$/;
 const UPLOAD_ID_RE = /^[0-9a-f]{32}$/;
 const STAGING = '.staging';
+const UPLOAD_FIELDS = new Set(['gameKey', 'gameName', 'sizeBytes', 'sha256', 'trigger', 'sourceRoot']);
 const STAGING_GRACE_MS = 10 * 60 * 1000;    // a staging file with no row younger than this is left alone
 
 const iso = (v) => (v ? new Date(v).toISOString() : null);
@@ -82,10 +92,16 @@ function freeBytes(dir) {
 // Built ONLY from validated parts: an integer id and a hex hash or upload id.
 function blobPath(dir, userId, sha256) {
   if (!Number.isInteger(userId) || userId <= 0 || !SHA256_RE.test(sha256)) throw new Error('bad blob address');
+  // Every part is validated on the line above: a positive integer, and 64 or 32 hex
+  // characters. No '/', '.' or separator can reach the join, so it cannot leave `dir`.
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal
   return path.join(dir, String(userId), sha256);
 }
 function stagingPath(dir, uploadId) {
   if (!UPLOAD_ID_RE.test(uploadId)) throw new Error('bad upload id');
+  // Every part is validated on the line above: a positive integer, and 64 or 32 hex
+  // characters. No '/', '.' or separator can reach the join, so it cannot leave `dir`.
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal
   return path.join(dir, STAGING, uploadId);
 }
 
@@ -101,6 +117,15 @@ async function hashFile(file) {
   return { size, sha256: hash.digest('hex') };
 }
 
+// A staging file that has gone (the sweeper, an operator) is a NOT_FOUND upload, so the
+// agent starts a fresh one instead of retrying a 500 until the row expires.
+async function openStaged(file, flags) {
+  try { return await fs.promises.open(file, flags); } catch (err) {
+    if (err.code === 'ENOENT') throw notFound('Upload');
+    throw err;
+  }
+}
+
 async function unlinkQuietly(file) {
   try { await fs.promises.unlink(file); } catch (err) { if (err.code !== 'ENOENT') throw err; }
 }
@@ -108,8 +133,7 @@ async function unlinkQuietly(file) {
 // --- the agent behind a token -----------------------------------------------------
 
 async function agentFor(q, tokenId, { lock = false } = {}) {
-  const res = await q(`SELECT id, user_id, name FROM agents WHERE token_id = ?${lock ? ' FOR UPDATE' : ''}`, [tokenId]);
-  const row = res.rows ? res.rows[0] : res;
+  const { rows: [row] } = await q(`SELECT id, user_id, name FROM agents WHERE token_id = ?${lock ? ' FOR UPDATE' : ''}`, [tokenId]);
   if (!row) throw serviceError(CODES.FORBIDDEN, 'this token is not paired with a computer');
   return row;
 }
@@ -119,6 +143,8 @@ const viaPool = async (sql, params) => ({ rows: await db.promises.all(sql, param
 
 function normaliseUpload(body) {
   const b = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
+  const unknown = Object.keys(b).filter((k) => !UPLOAD_FIELDS.has(k));
+  if (unknown.length) throw invalid(`unknown field: ${unknown[0].slice(0, 40)}`, unknown[0].slice(0, 40));
   const gameKey = typeof b.gameKey === 'string' ? b.gameKey.trim() : '';
   if (!gameKey || gameKey.length > MAX_GAME_KEY || /[\u0000-\u001f\u007f-\u009f]/.test(gameKey)) {
     throw invalid(`gameKey must be 1-${MAX_GAME_KEY} printable characters`, 'gameKey');
@@ -151,13 +177,14 @@ const chunkLength = (size, count, index) => (index < count - 1 ? CHUNK_SIZE : si
 
 // --- usage ------------------------------------------------------------------------
 
-// Stored bytes count each distinct blob ONCE (that is what is on disk); uploads in
-// flight are reserved at their declared size.
+// Stored bytes count each distinct blob ONCE (that is what is on disk); uploads are
+// reserved at their declared size until their ROW is gone -- an expired upload's staging
+// file stays on disk until the sweeper runs, so it keeps counting until then.
 async function usage(q, userId) {
   const res = await q(
     `SELECT
        COALESCE((SELECT sum(size_bytes) FROM (SELECT DISTINCT sha256, size_bytes FROM save_backups WHERE user_id = ?) b), 0)::bigint AS stored,
-       COALESCE((SELECT sum(size_bytes) FROM save_uploads WHERE user_id = ? AND expires_at > now()), 0)::bigint AS reserved`,
+       COALESCE((SELECT sum(size_bytes) FROM save_uploads WHERE user_id = ?), 0)::bigint AS reserved`,
     [userId, userId]);
   const row = res.rows[0];
   return { storedBytes: Number(row.stored), reservedBytes: Number(row.reserved), quotaBytes: DEFAULT_QUOTA_BYTES };
@@ -181,7 +208,9 @@ async function createUpload(tokenId, body) {
       throw serviceError(CODES.QUOTA_EXCEEDED,
         `this backup would take your saves past your ${Math.round(use.quotaBytes / 1024 ** 3)} GB quota; delete old backups first`);
     }
-    if (freeBytes(dir) - input.sizeBytes < limits.freeDiskFloorBytes) {
+    // Every owner's uploads in progress will land on the same disk: count them too.
+    const pending = await tx.query('SELECT COALESCE(sum(size_bytes), 0)::bigint AS n FROM save_uploads', []);
+    if (freeBytes(dir) - Number(pending.rows[0].n) - input.sizeBytes < freeDiskFloor()) {
       console.warn('[Saves] Refused an upload: the saves volume is below its free-space floor.');
       throw serviceError(CODES.STORAGE_UNAVAILABLE, 'the server is low on disk space; try again later');
     }
@@ -224,7 +253,8 @@ async function putChunk(tokenId, uploadId, rawIndex, bytes) {
     if (index < 0 || index >= up.chunk_count) throw invalid(`chunk index must be 0-${up.chunk_count - 1}`, 'index');
     const expected = chunkLength(Number(up.size_bytes), up.chunk_count, index);
     if (bytes.length !== expected) throw invalid(`chunk ${index} must be exactly ${expected} bytes`, 'body');
-    const fh = await fs.promises.open(stagingPath(dir, up.id), 'r+');
+    if (up.completing) throw serviceError(CODES.CONFLICT, 'this upload is being completed');
+    const fh = await openStaged(stagingPath(dir, up.id), 'r+');
     try {
       await fh.write(bytes, 0, bytes.length, index * CHUNK_SIZE);
     } finally {
@@ -255,59 +285,80 @@ function backupView(row) {
   };
 }
 
-// Finish: every chunk present, the SERVER's hash and size equal the declared ones, then
-// the staged file becomes the blob (or is dropped if the owner already has that exact
-// content) and the backup row is written -- all under the owner's blob lock.
+// Finish, in three steps so nothing slow runs under a lock and no file is removed
+// before the transaction deciding it commits:
+//   1. a short transaction: every chunk present; mark the upload `completing`, which
+//      refuses further chunks, so the bytes cannot change while they are hashed;
+//   2. hash the staged file with NO transaction open (up to 1 GiB);
+//   3. a short transaction under the owner's blob lock: hard-link the staged file into
+//      place (or find the owner already has that content), insert the backup, delete the
+//      upload. Only AFTER it commits is the staged name unlinked.
+// A rollback in step 3 leaves the staged file and the upload row as they were (retry
+// works) and at worst an unreferenced blob for the sweeper.
 async function completeUpload(tokenId, uploadId) {
   const dir = requireStorage();
-  return db.withTransaction(async (tx) => {
+  const up = await db.withTransaction(async (tx) => {
     const agent = await agentFor((sql, p) => tx.query(sql, p), tokenId);
-    await tx.query('SELECT pg_advisory_xact_lock(?, ?)', [db.LOCKS.SAVE_BLOBS, agent.user_id]);
-    const up = await lockedUpload(tx, agent.id, uploadId);
+    const row = await lockedUpload(tx, agent.id, uploadId);
     const missing = [];
-    const have = new Set(up.received || []);
-    for (let i = 0; i < up.chunk_count && missing.length < 20; i++) if (!have.has(i)) missing.push(i);
+    const have = new Set(row.received || []);
+    for (let i = 0; i < row.chunk_count && missing.length < 20; i++) if (!have.has(i)) missing.push(i);
     if (missing.length) throw invalid(`chunks not received yet: ${missing.join(', ')}`, 'chunks');
+    await tx.query('UPDATE save_uploads SET completing = true, expires_at = ? WHERE id = ?',
+      [new Date(Date.now() + UPLOAD_IDLE_MS).toISOString(), row.id]);
+    return { ...row, agent };
+  });
 
-    const staged = stagingPath(dir, up.id);
-    const actual = await hashFile(staged);
-    if (actual.size !== Number(up.size_bytes) || actual.sha256 !== up.sha256) {
-      // The upload is spent either way: a retry starts a fresh one.
-      await tx.query('DELETE FROM save_uploads WHERE id = ?', [up.id]);
-      await unlinkQuietly(staged);
-      return { mismatch: true };
-    }
+  const staged = stagingPath(dir, up.id);
+  const spend = () => db.promises.run('DELETE FROM save_uploads WHERE id = ?', [up.id]);
+  let actual;
+  try {
+    actual = await hashFile(staged);
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw err;
+    await spend();
+    throw notFound('Upload');
+  }
+  if (actual.size !== Number(up.size_bytes) || actual.sha256 !== up.sha256) {
+    // The upload is spent: committed first, then the file goes, then the caller hears.
+    await spend();
+    await unlinkQuietly(staged);
+    throw invalid('the uploaded bytes do not match the declared size and sha256; start a new upload', 'sha256');
+  }
+
+  const { agent } = up;
+  const backup = await db.withTransaction(async (tx) => {
+    await tx.query('SELECT pg_advisory_xact_lock(?, ?)', [db.LOCKS.SAVE_BLOBS, agent.user_id]);
+    // Still ours, still there: a concurrent completion of the same upload may have won.
+    await lockedUpload(tx, agent.id, up.id);
     const target = blobPath(dir, agent.user_id, up.sha256);
     await fs.promises.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
-    if (fs.existsSync(target)) {
-      await unlinkQuietly(staged);
-    } else {
-      await fs.promises.rename(staged, target);
+    try {
+      await fs.promises.link(staged, target);
+    } catch (err) {
+      if (err.code === 'ENOENT') throw notFound('Upload');
+      if (err.code !== 'EEXIST') throw err; // the owner already has this exact content
     }
     const inserted = await tx.query(
       `INSERT INTO save_backups (user_id, agent_id, agent_name, game_key, game_name, size_bytes, sha256, source_root, trigger)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
       [agent.user_id, agent.id, agent.name, up.game_key, up.game_name, up.size_bytes, up.sha256, up.source_root, up.trigger]);
     await tx.query('DELETE FROM save_uploads WHERE id = ?', [up.id]);
-    return { backup: backupView(inserted.rows[0]) };
-  }).then((out) => {
-    // Thrown AFTER the transaction committed the upload's removal: inside it, the throw
-    // would have rolled the cleanup back and left the upload to be retried as-is.
-    if (out.mismatch) {
-      throw invalid('the uploaded bytes do not match the declared size and sha256; start a new upload', 'sha256');
-    }
-    return out.backup;
+    return backupView(inserted.rows[0]);
   });
+  await unlinkQuietly(staged);
+  return backup;
 }
 
 async function abortUpload(tokenId, uploadId) {
   const dir = requireStorage();
-  await db.withTransaction(async (tx) => {
+  const id = await db.withTransaction(async (tx) => {
     const agent = await agentFor((sql, p) => tx.query(sql, p), tokenId);
     const up = await lockedUpload(tx, agent.id, uploadId);
     await tx.query('DELETE FROM save_uploads WHERE id = ?', [up.id]);
-    await unlinkQuietly(stagingPath(dir, up.id));
+    return up.id;
   });
+  await unlinkQuietly(stagingPath(dir, id));
   return { aborted: true };
 }
 
@@ -355,19 +406,33 @@ async function openForAgent(tokenId, backupId) {
 
 // --- deleting ---------------------------------------------------------------------
 
-// Delete one backup, and its blob when no other backup of this owner points at it.
+// Delete one backup, and its blob when no other backup of this owner points at it. The
+// row goes first, in its own transaction; the file only after that commits, in a second
+// one holding the owner's blob lock that re-checks no row points at it (a completion
+// storing the same content meanwhile would otherwise lose its file). A failure between
+// the two leaves an unreferenced blob, which the sweeper removes.
 async function deleteForOwner(userId, backupId) {
   const dir = requireStorage();
   if (!Number.isInteger(backupId) || backupId <= 0) throw notFound('Backup');
-  await db.withTransaction(async (tx) => {
-    await tx.query('SELECT pg_advisory_xact_lock(?, ?)', [db.LOCKS.SAVE_BLOBS, userId]);
+  const sha = await db.withTransaction(async (tx) => {
     const gone = await tx.query('DELETE FROM save_backups WHERE id = ? AND user_id = ? RETURNING sha256', [backupId, userId]);
     if (!gone.rows.length) throw notFound('Backup');
-    const sha = gone.rows[0].sha256;
-    const still = await tx.query('SELECT 1 FROM save_backups WHERE user_id = ? AND sha256 = ? LIMIT 1', [userId, sha]);
-    if (!still.rows.length) await unlinkQuietly(blobPath(dir, userId, sha));
+    return gone.rows[0].sha256;
+  });
+  await removeIfUnreferenced(dir, userId, sha).catch((err) => {
+    console.error('[Saves] Could not remove an unreferenced blob (the sweeper will):', err.message);
   });
   return { deleted: true };
+}
+
+async function removeIfUnreferenced(dir, userId, sha) {
+  await db.withTransaction(async (tx) => {
+    await tx.query('SELECT pg_advisory_xact_lock(?, ?)', [db.LOCKS.SAVE_BLOBS, userId]);
+    const still = await tx.query('SELECT 1 FROM save_backups WHERE user_id = ? AND sha256 = ? LIMIT 1', [userId, sha]);
+    // Unlinking while holding the lock is safe: no row can come to point at this file
+    // until the lock is released, and this transaction writes nothing that could roll back.
+    if (!still.rows.length) await unlinkQuietly(blobPath(dir, userId, sha));
+  });
 }
 
 // --- the sweeper ------------------------------------------------------------------
@@ -394,7 +459,7 @@ async function sweep() {
       // may be an upload being created right now. Only an old one is a stray.
       let st;
       try { st = await fs.promises.lstat(file); } catch { continue; }
-      if (st.mtimeMs > cutoff) continue;
+      if (!st.isFile() || st.mtimeMs > cutoff) continue;
       await unlinkQuietly(file);
       stats.staging++;
     }
@@ -404,12 +469,17 @@ async function sweep() {
     if (!/^[1-9][0-9]{0,9}$/.test(name)) continue; // owner directories only
     const userId = Number(name);
     const ownerDir = path.join(dir, name);
+    // Only a REAL directory: never follow a symlink out of the volume.
+    const dst = await fs.promises.lstat(ownerDir).catch(() => null);
+    if (!dst || !dst.isDirectory()) continue;
     await db.withTransaction(async (tx) => {
       await tx.query('SELECT pg_advisory_xact_lock(?, ?)', [db.LOCKS.SAVE_BLOBS, userId]);
       const res = await tx.query('SELECT DISTINCT sha256 FROM save_backups WHERE user_id = ?', [userId]);
       const keep = new Set(res.rows.map((r) => r.sha256));
       for (const file of await fs.promises.readdir(ownerDir)) {
         if (keep.has(file)) continue;
+        const fst = await fs.promises.lstat(path.join(ownerDir, file)).catch(() => null);
+        if (!fst || !fst.isFile()) continue;
         await unlinkQuietly(path.join(ownerDir, file));
         stats.blobs++;
       }
@@ -423,7 +493,7 @@ async function sweep() {
 
 module.exports = {
   CHUNK_SIZE, MAX_BACKUP_BYTES, DEFAULT_QUOTA_BYTES, FREE_DISK_FLOOR_BYTES, UPLOAD_IDLE_MS,
-  MAX_UPLOADS_PER_AGENT, TRIGGERS, limits, MAX_GAME_KEY, MAX_GAME_NAME, MAX_SOURCE_ROOT,
+  MAX_UPLOADS_PER_AGENT, TRIGGERS, MAX_GAME_KEY, MAX_GAME_NAME, MAX_SOURCE_ROOT,
   normaliseUpload, chunkCountFor, chunkLength, blobPath, stagingPath,
   createUpload, putChunk, completeUpload, abortUpload,
   listForOwner, listForAgent, usageForOwner, openForAgent, deleteForOwner, sweep,

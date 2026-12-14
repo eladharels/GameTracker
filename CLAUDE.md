@@ -163,7 +163,12 @@ GameTracker/
 │   │                               #   quota (5 GB) + free-disk floor (5 GB) checked BEFORE a byte
 │   │                               #   arrives, owner-only download, delete, and the hourly
 │   │                               #   sweeper. Paths are built only from an integer user id and
-│   │                               #   a server-computed hash. Never opens an archive
+│   │                               #   a server-computed hash. Never opens an archive. A file is
+│   │                               #   only ever REMOVED after the transaction deciding it has
+│   │                               #   committed (completion hard-links, then unlinks the staged
+│   │                               #   name); a rollback can strand an unreferenced blob for the
+│   │                               #   sweeper, never a row without its file. Hashes with no
+│   │                               #   transaction or lock held
 │   ├── session.js                  # The BROWSER session (SEC-14): issue/verify the 12h JWT,
 │   │                               #   the __Host-gt_session cookie strings, the cookie parser,
 │   │                               #   the CSRF rule and the session view. The one owner: the
@@ -1048,7 +1053,9 @@ The `resolveApiKey(envName)` helper checks `settings.json → apikeys` first, th
   1 MB, AFTER the agent token and the rate limit (`LARGE_JSON_ROUTES` in `index.js`). A new
   exception is a reviewed decision. The second: a save-backup CHUNK,
   `PUT /api/v2/agent/uploads/:id/chunks/:n`, raw bytes up to 8 MiB, parsed after
-  `requireAgentScope` (pinned in `test/api-surface.test.js`). nginx allows it 9 MB through
+  `requireAgentScope`, `saveChunkLimit` (400/5 min) and `saveChunkInFlight` (4 at once per
+  owner, `rate-limits.js#perUserConcurrency`: a rate budget alone let 100 parallel PUTs hold
+  800 MiB of heap). The order is pinned in `test/api-surface.test.js`. nginx allows it 9 MB through
   its own regex location; every other route keeps nginx's 1 MB. An external reverse proxy in
   front must allow the same, or uploads fail with its 413 (`OPERATOR_RUNBOOK.md`)
 - **Save backups (AG-2b part 2)**: stored under `SAVES_DIR` (`/home/docker/gametracker/saves`

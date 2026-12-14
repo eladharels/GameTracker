@@ -2745,9 +2745,20 @@ in the plan.
       browser-session v1 routes (`/api/user/me/backups`). The chunk route alone parses raw
       bytes, after the scope guard; nginx allows it 9 MB by its own location.
     - `SAVES_DIR` volume in both compose files; the deploy job prepares the host directory.
-    - Tests: route tiers, the raw parser's position, the adapters acting as the token's
-      computer, the download's no-store headers, `test/integration/saves.test.js` (14 checks),
-      and a smoke step that uploads two chunks through nginx and downloads them intact.
+    - Review fixes (CISO and Architect both rejected the first version):
+      - Chunks are bounded in flight (4 per owner) as well as by rate, before the raw parser.
+      - No file is removed before the transaction deciding it commits: completion hard-links
+        and unlinks the staged name afterwards; deletion unlinks in a second locked
+        transaction.
+      - Hashing runs with no lock held; a `completing` flag refuses chunks meanwhile.
+      - The quota counts expired uploads until swept; the disk floor counts every owner's
+        uploads; the sweeper never follows a symlink; unknown upload fields are refused;
+        the transfer routes share `saveTransferLimit`.
+    - Tests: route tiers, the parser and limiter order, the in-flight cap, the adapters acting
+      as the token's computer, the download's no-store headers,
+      `test/integration/saves.test.js` (20 checks: rollback and retry, a vanished staged
+      file, the sweeper racing completions, a symlink), and a smoke step that uploads two
+      chunks through nginx and downloads them intact.
   - [ ] Part 3: remote commands and the restore rules (R4).
   - [ ] Follow-up (Architect, part 1): a malformed JSON body on any v2 route OTHER than
     `/agent/games` fails in the app-wide parser, before `v2Router`, so it answers v1's

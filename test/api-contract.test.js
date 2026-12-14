@@ -2180,6 +2180,38 @@ checkAsync('v2 save routes act as the TOKEN\'s computer, and the download is nev
   assert.strictEqual(dl.headers['Content-Length'], '3');
 });
 
+check('saveChunkInFlight: a fifth concurrent chunk from one owner is 429, and a closed response frees its slot', () => {
+  const { EventEmitter } = require('events');
+  const { perUserConcurrency } = require('../rate-limits');
+  const limit = perUserConcurrency({ name: 'testInFlight', max: 4, what: 'things' });
+  const mk = () => { const r = v2Res(); const ee = new EventEmitter(); r.on = ee.on.bind(ee); r.emit = ee.emit.bind(ee); r.set = function set(k, v) { this.headers = { ...(this.headers || {}), [k]: v }; return this; }; return r; };
+  const req = { user: { id: 7 }, originalUrl: '/api/v2/agent/uploads/x/chunks/0' };
+  const open = [];
+  for (let i = 0; i < 4; i++) {
+    const res = mk(); let passed = false;
+    limit(req, res, () => { passed = true; });
+    assert.ok(passed, `request ${i + 1} of 4 was refused`);
+    open.push(res);
+  }
+  const fifth = mk(); let passed = false;
+  limit(req, fifth, () => { passed = true; });
+  assert.strictEqual(passed, false);
+  assert.strictEqual(fifth.statusCode, 429);
+  assert.strictEqual(fifth.headers['Retry-After'], '5');
+  // Another owner is unaffected.
+  let other = false;
+  limit({ user: { id: 8 }, originalUrl: req.originalUrl }, mk(), () => { other = true; });
+  assert.ok(other, 'one owner\'s chunks blocked another owner');
+  // A response that ends -- either way, and both events firing -- frees exactly one slot.
+  open[0].emit('finish'); open[0].emit('close');
+  let after = false;
+  limit(req, mk(), () => { after = true; });
+  assert.ok(after, 'a finished request did not free its slot');
+  let again = false;
+  limit(req, mk(), () => { again = true; });
+  assert.strictEqual(again, false, 'finish + close released two slots');
+});
+
 checkAsync('a password SESSION never holds the agent scope (it would pass requireAgentScope)', async () => {
   // index.js#sessionUser records the scopes a session JWT carries. ALL_SCOPES there would
   // include `agent`, and the day anything read a session's scopes on an agent path a

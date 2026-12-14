@@ -51,6 +51,9 @@ CREATE TABLE IF NOT EXISTS save_uploads (
   trigger     TEXT NOT NULL CHECK (trigger IN ('manual', 'scheduled', 'after_exit', 'before_restore')),
   chunk_count INTEGER NOT NULL CHECK (chunk_count > 0),
   received    INTEGER[] NOT NULL DEFAULT '{}',
+  -- Set when completion starts hashing: further chunks are refused, so the bytes
+  -- cannot change between the hash and the store.
+  completing  BOOLEAN NOT NULL DEFAULT false,
   created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
   expires_at  TIMESTAMPTZ NOT NULL
 );

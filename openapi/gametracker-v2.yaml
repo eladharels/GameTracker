@@ -1565,6 +1565,7 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '503': { $ref: '#/components/responses/StorageUnavailable' }
+        '429': { $ref: '#/components/responses/RateLimited' }
 
   /agent/uploads/{uploadId}/chunks/{index}:
     parameters:
@@ -1584,6 +1585,10 @@ paths:
         The raw bytes, exactly `chunkSize` long (the last chunk: the remainder). Sending a
         chunk again replaces it, so a retry after a dropped connection is safe. Each chunk
         extends the upload's expiry by an hour.
+
+        At most 4 chunks per account in flight at once and 400 per 5 minutes (`429` with
+        `Retry-After`). A body over 8 MiB is a problem+json `413`; one over 9 MB is refused
+        by the web server in front before it reaches the API, with a plain `413`.
       requestBody:
         required: true
         content:
@@ -1598,6 +1603,12 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '503': { $ref: '#/components/responses/StorageUnavailable' }
+        '409':
+          description: The upload is being completed; it takes no more chunks.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
 
   /agent/uploads/{uploadId}/complete:
     parameters:
@@ -1623,6 +1634,7 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '503': { $ref: '#/components/responses/StorageUnavailable' }
+        '429': { $ref: '#/components/responses/RateLimited' }
 
   /agent/backups:
     get:
@@ -1658,6 +1670,7 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
 
   /agent/backups/{backupId}/content:
     parameters:
@@ -1689,6 +1702,7 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '503': { $ref: '#/components/responses/StorageUnavailable' }
+        '429': { $ref: '#/components/responses/RateLimited' }
 
 components:
 
