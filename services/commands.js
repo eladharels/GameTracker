@@ -28,6 +28,8 @@ const KINDS = Object.freeze(['restore', 'backup', 'rescan']);
 const PENDING_TTL_MS = 5 * 60 * 1000;      // unclaimed for this long = never delivered
 const CLAIMED_TTL_MS = 30 * 60 * 1000;     // claimed with no result for this long = timed out
 const MAX_LIST = 50;
+// What a command's `state` can read as on the wire (the spec's AgentCommandStatus.state).
+const STATES = Object.freeze(['pending', 'claimed', 'succeeded', 'failed']);
 const MAX_GAME_KEY = 200;
 // What an agent may report as the reason a command failed. CLOSED: the computer's free text
 // never reaches the web app. `timeout` is the server's own, never accepted from an agent.
@@ -98,15 +100,13 @@ async function ownedBackup(q, userId, backupId) {
 // (R4). The check itself is sudo mode in index.js (withPasswordConfirmed, the one
 // implementation); this refuses a restore that did not come through it, so a new route
 // cannot forget it.
-async function create(userId, agentId, body, { passwordConfirmed = false } = {}) {
+// The request's SHAPE, checked with no database and no password. Exported so the route can
+// refuse a malformed restore BEFORE sudo mode spends a password attempt on it (CISO and
+// Architect review, PR #38); create() runs it again, so no caller can skip it.
+function parseCreate(body) {
   const b = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
   const kind = b.kind;
   if (!KINDS.includes(kind)) throw invalid(`kind must be one of: ${KINDS.join(', ')}`, 'kind');
-  if (kind === 'restore' && passwordConfirmed !== true) {
-    throw serviceError(CODES.FORBIDDEN, 'a restore needs your password');
-  }
-  const aId = positiveId(agentId);
-  if (!aId) throw notFound('Computer');
   let backupId = null;
   let gameKey = null;
   if (kind === 'restore') {
@@ -118,6 +118,18 @@ async function create(userId, agentId, body, { passwordConfirmed = false } = {})
       throw invalid(`gameKey must be 1-${MAX_GAME_KEY} printable characters`, 'gameKey');
     }
   }
+  return { kind, backupId, gameKey };
+}
+
+async function create(userId, agentId, body, { passwordConfirmed = false } = {}) {
+  const parsed = parseCreate(body);
+  const { kind, backupId } = parsed;
+  let { gameKey } = parsed;
+  if (kind === 'restore' && passwordConfirmed !== true) {
+    throw serviceError(CODES.FORBIDDEN, 'a restore needs your password');
+  }
+  const aId = positiveId(agentId);
+  if (!aId) throw notFound('Computer');
 
   return db.withTransaction(async (tx) => {
     const q = (sql, p) => tx.query(sql, p);
@@ -137,8 +149,8 @@ async function create(userId, agentId, body, { passwordConfirmed = false } = {})
     }
     const inserted = await tx.query(
       `INSERT INTO agent_commands (user_id, agent_id, kind, backup_id, game_key, expires_at)
-       VALUES (?, ?, ?, ?, ?, ?) RETURNING *`,
-      [userId, aId, kind, backupId, gameKey, new Date(Date.now() + PENDING_TTL_MS).toISOString()]);
+       VALUES (?, ?, ?, ?, ?, now() + (? * interval '1 millisecond')) RETURNING *`,
+      [userId, aId, kind, backupId, gameKey, PENDING_TTL_MS]);
     return commandView(inserted.rows[0]);
   });
 }
@@ -222,12 +234,20 @@ async function reportResult(tokenId, commandId, body) {
         AND c.state = 'claimed' AND c.claimed_at > now() - (? * interval '1 millisecond')
       RETURNING c.*`,
     [b.state, errorCode, id, tokenId, CLAIMED_TTL_MS]);
-  if (!row) throw notFound('Command');
-  return commandView(row);
+  if (row) return commandView(row);
+  // A RETRY of a report that already landed (its response was lost) gets the stored row, not
+  // a 404 the agent would read as "not yours" (Architect, PR #38). Same token, same outcome
+  // only: a different outcome for a finished command is still NOT_FOUND.
+  const done = await db.promises.get(
+    `SELECT c.* FROM agent_commands c JOIN agents a ON c.agent_id = a.id
+      WHERE c.id = ? AND a.token_id = ? AND c.state = ? AND c.error_code IS NOT DISTINCT FROM ?`,
+    [id, tokenId, b.state, errorCode]);
+  if (!done) throw notFound('Command');
+  return commandView(done);
 }
 
 module.exports = {
-  KINDS, PENDING_TTL_MS, CLAIMED_TTL_MS, ERROR_CODES,
+  KINDS, PENDING_TTL_MS, CLAIMED_TTL_MS, ERROR_CODES, STATES,
   commandView, agentView,
-  create, restoreSummary, listForOwner, claimForAgent, reportResult,
+  parseCreate, create, restoreSummary, listForOwner, claimForAgent, reportResult,
 };

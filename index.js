@@ -2855,6 +2855,11 @@ app.get('/api/user/me/agents/:agentId/restore-summary', authRequired, cookieSess
 app.post('/api/user/me/agents/:agentId/commands', authRequired, cookieSessionOnly, agentCommandLimit, (req, res) => {
   const body = req.body || {};
   const agentId = parseRouteId(req.params.agentId);
+  try {
+    commandsService.parseCreate(body);  // the shape first: a malformed restore costs no password attempt
+  } catch (err) {
+    return problem.send(res, err, { log: '[Commands] Queue refused:' });
+  }
   const queue = (opts) => commandsService.create(req.user.id, agentId, body, opts)
     .then((command) => {
       console.log(`[Commands] '${safeForLog(req.user.username, 64)}' queued ${command.kind} ${command.id} for computer ${command.agentId}.`);
@@ -2868,7 +2873,7 @@ app.post('/api/user/me/agents/:agentId/commands', authRequired, cookieSessionOnl
 
 app.get('/api/user/me/commands', authRequired, cookieSessionOnly, (req, res) => {
   const agentId = req.query.agentId === undefined ? undefined : parseRouteId(String(req.query.agentId));
-  commandsService.listForOwner(req.user.id, { agentId: agentId === null ? -1 : agentId })
+  commandsService.listForOwner(req.user.id, { agentId })
     .then((commands) => res.json({ commands }))
     .catch((err) => problem.send(res, err, { log: '[Commands] List failed:' }));
 });

@@ -2360,6 +2360,16 @@ checkAsync('a restore with a wrong or missing password queues NOTHING', async ()
   }
 });
 
+checkAsync('a MALFORMED restore is a 400 before the password is checked (no attempt spent)', async () => {
+  for (const body of [{ kind: 'restore' }, { kind: 'restore', backupId: 'x' }, { kind: 'Restore', backupId: 3 }]) {
+    let verified = 0;
+    const { res, calls } = await callCommand({ ...body, password: 'right' }, { verify: async () => { verified++; return { ok: true }; } });
+    assert.strictEqual(res.statusCode, 400, JSON.stringify(body));
+    assert.strictEqual(verified, 0, `the password was checked for ${JSON.stringify(body)}`);
+    assert.strictEqual(calls.length, 0);
+  }
+});
+
 checkAsync('a confirmed restore is queued for the SESSION\'s user, marked as password-confirmed', async () => {
   const { res, calls, uid } = await callCommand({ kind: 'restore', backupId: 3, password: 'right', userId: 1 });
   assert.strictEqual(res.statusCode, 201);

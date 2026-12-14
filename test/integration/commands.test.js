@@ -87,13 +87,20 @@ async function check(label, fn) { try { await fn(); ok(label); } catch (e) { fai
       assert.deepStrictEqual((await agents.heartbeat(pc.tokenId, {})).commands, [], 'a claimed command was delivered again');
     });
 
-    await check('only the computer that claimed it may report the result, and only once', async () => {
+    await check('only the computer that claimed it may report the result, once; a retry of the SAME report is answered', async () => {
       await assert.rejects(commands.reportResult(laptop.tokenId, first.id, { state: 'succeeded' }), (e) => e.code === 'not_found');
       await assert.rejects(commands.reportResult(pc.tokenId, first.id, { state: 'failed', errorCode: 'rm -rf' }), (e) => e.code === 'validation');
       const done = await commands.reportResult(pc.tokenId, first.id, { state: 'failed', errorCode: 'game_running' });
       assert.strictEqual(done.state, 'failed');
       assert.strictEqual(done.errorCode, 'game_running');
       await assert.rejects(commands.reportResult(pc.tokenId, first.id, { state: 'succeeded' }), (e) => e.code === 'not_found');
+      // A RETRY of the same report (its response was lost) gets the stored row back, and
+      // only to the computer that made it.
+      const retry = await commands.reportResult(pc.tokenId, first.id, { state: 'failed', errorCode: 'game_running' });
+      assert.deepStrictEqual([retry.id, retry.state, retry.errorCode], [first.id, 'failed', 'game_running']);
+      assert.strictEqual(retry.finishedAt, done.finishedAt, 'the retry rewrote the row');
+      await assert.rejects(commands.reportResult(laptop.tokenId, first.id, { state: 'failed', errorCode: 'game_running' }), (e) => e.code === 'not_found');
+      await assert.rejects(commands.reportResult(pc.tokenId, first.id, { state: 'failed', errorCode: 'busy' }), (e) => e.code === 'not_found');
     });
 
     await check('an expired command is never delivered, and reads as failed/expired', async () => {

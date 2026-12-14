@@ -181,9 +181,11 @@ library access: **a rollback would be a privilege escalation.**
   through v1's `authRequired`.
 - Creating a command checks that the backup and the agent both belong to the caller and that the
   agent was seen in the last 90 s; it is rate-limited per user (`perUserLimit`).
-- A command is claimed with one atomic `UPDATE … SET state='claimed' WHERE id=$1 AND
+- A command is claimed by the heartbeat with one atomic `UPDATE … SET state='claimed' WHERE
   agent_id=<the token's agent> AND state='pending' AND expires_at>now() RETURNING`: delivered
-  once, only to its agent, never after it expires.
+  once, only to its agent, never after it expires. (As built in AG-2b part 3 it claims every
+  pending command for that agent rather than one id; with one open command per computer the
+  two are the same.)
 - A backup download with an agent token is owner-only; another user's backup id is the same 404
   as an unknown one.
 - The agent restores only a backup id that arrived in a command it claimed: no replay.

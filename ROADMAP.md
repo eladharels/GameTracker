@@ -2778,6 +2778,25 @@ in the plan.
       CHECKs, the backup cascade, the summary's ownership), and a smoke step that runs a
       remote restore through nginx.
     - Also: an unknown upload field is no longer echoed in the 400 (Architect, PR #37).
+    - Review fixes (both approved; these are their non-blocking notes): a malformed restore is
+      a 400 before the password is checked, so it spends no attempt; a retried result report
+      gets the stored row instead of a 404; expiry uses the database clock alone; the spec's
+      command enums are cross-checked against the service in `test/openapi.test.js`.
+  - [ ] Follow-ups from the part 3 reviews:
+    - A computer that claims a command and never reports (or whose heartbeat response was
+      lost) blocks new commands for 30 minutes, and there is no cancel. Add a cancel for the
+      owner, or re-delivery (AG-5).
+    - The restore summary promises "current saves are backed up first". AG-5's restore
+      round-trip test must assert the `before_restore` backup exists before anything is
+      replaced, or the dialog says something untrue (CISO).
+    - The owner is to be NOTIFIED of a remote restore (R4); with no confirmation on the PC
+      (R9) that notice is how a restore by a stolen session plus password would be seen (CISO).
+    - Deleting a backup cascades away a finished restore's history row; `ON DELETE SET NULL`
+      with the CHECK relaxed for finished rows would keep it (Architect).
+    - `commands.js` and `agents.js` require each other (the heartbeat's require is lazy). Move
+      `ONLINE_WINDOW_MS` into a small shared module to remove the cycle (Architect).
+    - `withPasswordConfirmed`'s log and 429 texts still say "mint"; generalise them now that
+      pairing and restores use it too.
   - [ ] Follow-up (Architect, part 1): a malformed JSON body on any v2 route OTHER than
     `/agent/games` fails in the app-wide parser, before `v2Router`, so it answers v1's
     `{error}` envelope instead of problem+json. Fix by giving `/api/v2` its own parser
