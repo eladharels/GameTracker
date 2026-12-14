@@ -42,7 +42,9 @@ the Android app not involved.
 
 ### The agent (Windows)
 
-- **C# / .NET 8, WPF**, one self-contained `.exe`. A per-user app started at logon with a tray
+- **C# / .NET 10, WPF**, one self-contained `.exe`. (Planned as .NET 8; its support ended on
+  2026-11-10, so AG-3 targets .NET 10 LTS. The CLI built in CI is framework-dependent; the
+  self-contained single file comes with the installer, AG-6.) A per-user app started at logon with a tray
   icon, **not** a Windows service: saves live in the user's profile, which a service account
   does not see. WPF so the window can follow the web app's dark theme and accent colour.
 - **Installed games**, read from the launchers' own records: Steam (`libraryfolders.vdf`,
@@ -250,9 +252,24 @@ PC-side setting planned for this is not built.
 | 1 — Spike | Run Ludusavi's CLI: JSON output, zip layout, custom roots and games, restore preview, and the path check | Done: [`SPIKE.md`](SPIKE.md) |
 | 2a — Scope hardening | R1: an unknown or empty stored scope is refused, never read as library. Nothing else | Shipped and deployed **alone**, before 2b |
 | 2b — Backend foundation | The `agent` scope (R2, its CHECK-widening migration), tables, services, v2 spec + routes, storage (R3), chunked upload (R7), v1 browser routes (R4) | Unit, contract, surface and integration tests; smoke test uploads a backup |
-| 3 — Agent MVP | .NET project + Windows CI, pairing, heartbeat, installed-games scan, manual backup + upload, the window's top bar, Overview and Settings | A Windows CI job runs a backup against the smoke stack |
+| 3 — Agent MVP | .NET project + Windows CI, pairing, heartbeat, installed-games scan, manual backup + upload, the window's top bar, Overview and Settings | A Windows CI job runs a backup against the smoke stack. **As built (part 1):** against a backend + Postgres started on the GitHub-hosted runner, because the smoke stack lives on the production host |
 | 4 — Web app | Computers page, installed badges, backup list per game | UI/UX review |
 | 5 — Restore | Local restore; remote restore with the online gate, sudo, expiry, notification; the safety backup; R5 | Restore round-trip test; refusal tests (offline, expired, outside paths, both tampered cases, ADS, junction) |
 | 6 — Automation | Scheduled and after-exit backups, retention, quota, installer, signed auto-update (R6) | Retention and quota tests; published, signed installer |
 
 Every phase: CISO and Architect review; UI/UX for the web app and the agent window.
+
+## As built: AG-3 part 1 (core + CLI), and where it differs from this plan
+
+- **Matching games to Ludusavi titles** is by exact normalised name (letters and digits,
+  lowercased, compatibility-normalised), then `find --steam-id` for Steam games. SPIKE finding 8
+  used `find --normalized` with a minimum score; fuzzy matching was left out because a wrong
+  match backs up another game's saves. Revisit with real libraries.
+- **`sourceRoot`** is the Windows profile folder (`%USERPROFILE%`), per SPIKE finding 6.
+- **The agent's files** are in `%LOCALAPPDATA%\GameTracker Agent` (not roaming): `settings.json`
+  (what the owner chose; never reset when damaged), `state.json` (rebuilt by a scan; a damaged
+  one is set aside), `token.bin` (DPAPI, current user), `ludusavi\` (its config and manifest)
+  and `work\` (the local copy of the latest backup, and packs on their way out).
+- **Restore** is refused (`failed` / `other`) until AG-5.
+- **Commands**: every claimed command is answered, whatever fails. A backup that finds no saves
+  reports `failed` / `backup_failed`, never `succeeded`.

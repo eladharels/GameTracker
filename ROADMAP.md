@@ -2804,6 +2804,33 @@ in the plan.
 
 ### [ ] AG-3 Agent MVP: pairing, heartbeat, installed-games scan, backup + upload, the window
 
+- [x] **Part 1: the core library, the `gt-agent` CLI and the Windows CI job** (PR #39). .NET 10
+  (.NET 8's support ended 2026-11-10). See `agent/README.md`. In scope: pairing as a browser does
+  it, the DPAPI token, Steam/Epic/GOG/Ubisoft/folder/custom scanning, Ludusavi pinned by zip and
+  exe hash, deterministic packing, chunked upload, the heartbeat with counts, `rescan` and
+  `backup` commands. NOT in scope: the window (part 2), scheduled or after-exit backups (AG-6),
+  restore (AG-5: refused as `failed`/`other`). `agent.yml` runs it end to end on a GitHub-hosted
+  Windows runner with the real Ludusavi and the real backend.
+  CISO and Architect reviews; every blocking finding was fixed in the PR. Follow-ups:
+  - [ ] **Before AG-5 (CISO):** the Ludusavi manifest is fetched unpinned (`manifest update`).
+    It decides what a backup reads, and in AG-5 it is the restore allow-list (SPIKE finding 7).
+    Pin or verify it, or bound the allow-list independently of it.
+  - [ ] **Part 2 (Architect):** a single-instance lock (a named mutex) so the tray and a
+    `gt-agent` run cannot share state.json and Ludusavi's work folder; a busy/activity state
+    and upload progress for the window (the uploader already takes an `IProgress`);
+    `Changed` should carry an immutable snapshot.
+  - [ ] `Summary().Changed` counts Ludusavi's `Different` only: a game whose local backup was
+    made but whose upload failed reads as unchanged. Count `zip sha != last uploaded` too.
+  - [ ] A lost `complete` response makes the agent abort and re-upload later, and the server
+    adds a second `save_backups` row for the same content. Look the hash up in
+    `GET /agent/backups` before uploading again.
+  - [ ] When Ludusavi is missing or fails, the scan reports nothing, though the launcher list
+    does not depend on it. Report the games with `hasSaves: false` and the error.
+  - [ ] CI uses the runner image's .NET 10 SDK (checked by name). Pin it with
+    `actions/setup-dotnet` by SHA, and add a supported-.NET floor check like the Node one.
+  - [ ] The installer (AG-6): self-contained single file, code-signed (R6).
+- [ ] **Part 2: the WPF window and tray** (UI/UX review).
+
 ### [ ] AG-4 Web app: Computers page, installed badges, backups per game
 
 ### [ ] AG-5 Restore: local, and from the web only while the agent is online
