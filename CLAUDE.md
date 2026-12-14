@@ -846,7 +846,9 @@ The `resolveApiKey(envName)` helper checks `settings.json → apikeys` first, th
   plaintext — a database dump yields no working credentials), revoked by DELETEing one row. Two
   scopes only, `library` and `admin`. **A scope may only NARROW the privilege read from `users`,
   never grant it**: a library-scoped token held by an admin is not an admin, and an admin-scoped
-  token held by a non-admin does not become one. **The two are independent — `admin` does not
+  token held by a non-admin does not become one. **A stored scope this release does not know grants nothing**, and a
+  token left with no known scope is refused (`parseScopes`, ROADMAP AG-2a): it used to read as
+  `library`, so a rollback past a release adding a scope would have widened those tokens. **The two are independent — `admin` does not
   imply `library`** (ROADMAP SEC-12): on v2 an admin-only token reaches exactly the `admin`
   operations; on v1 exactly the `requirePermission`-gated routes — NOT `GET/POST /api/settings`,
   which decide admin inline and so refuse it (fail closed; use v2 `PATCH /settings`). The set is

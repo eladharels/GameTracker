@@ -49,8 +49,8 @@ Severity: **P0** means fix first. After that, sections are ordered by impact.
 | FE — Frontend | 24 | 24 |
 | UP — Tidying & upkeep | 26 | 25 |
 | REV — Review, 2026-12 | 14 | 14 |
-| AG — Game-save agent | 7 | 1 |
-| **Total** | **110** | **102** |
+| AG — Game-save agent | 7 | 2 |
+| **Total** | **110** | **103** |
 
 ---
 
@@ -2706,10 +2706,16 @@ in the plan.
   without writing, so the agent checks the preview before restoring. Windows-only questions
   (registry, junctions, OneDrive, locked files) are listed for AG-3/AG-5.
 
-### [ ] AG-2a Refuse an unknown or empty stored token scope (ships alone, before AG-2b)
+### [x] AG-2a Refuse an unknown or empty stored token scope (ships alone, before AG-2b)
 - **Why first:** `services/auth.js#parseScopes` reads an unknown scope as `["library"]`. Once
   AG-2b stores `["agent"]`, a deploy that rolls back to the previous image would read every agent
   token as a library token. Ship this, deploy it, then AG-2b (`agent/PLAN.md` R1).
+- **Done (2026-12-14):** `parseScopes` now returns only the scopes this release knows, and `[]`
+  for anything malformed. `verifyToken` refuses a token left with none (401, the same `null` as
+  an unknown token) before touching `last_used_at`. Known scopes next to unknown ones are kept,
+  the unknown ones dropped. Tests: `helpers.test.js` "grants NOTHING (AG-2a)" and "refused
+  (AG-2a, rollback safety)"; both fail on the old code. Migration 003's CHECK still allows only
+  the three known values, so no row today is affected.
 
 ### [ ] AG-2b Backend: `agent` scope, migrations, services, v2 + v1 routes, storage, chunked upload
 - Against `agent/PLAN.md` R2, R3, R4, R7 and R8.
@@ -2823,3 +2829,4 @@ review was needed. **Not yet validated on GameTracker-stg.**
 | REV-1 to REV-8 | PR (this branch) | 2026-12-11 | Login IP counter no longer reset by a success; concurrent login/sudo attempts reserve a slot; stored name in notifications; stale-deploy chunks 404 with a reload prompt; library undo/refetch races; npm advisories cleared |
 | REV-9 to REV-14 | PR (this branch) | 2026-12-13 | Address login budget 20 (account 5); deploy and rollback wait for every service, Postgres pulled; APK publish waits for the hash recompute; gitleaks allowlist anchored; migrations have no statement timeout; Android MOB-48 to MOB-52 |
 | AG-1 | PR (this branch) | 2026-12-14 | Ludusavi 0.31.0 spike: CLI/JSON, zip layout, redirects for another PC, and a tampered backup restores anywhere unless the preview is checked (`agent/SPIKE.md`) |
+| AG-2a | PR (this branch) | 2026-12-14 | An unknown, empty or malformed stored token scope grants nothing and the token is refused, so rolling back past AG-2b cannot turn an `agent` token into a `library` one |

@@ -3863,16 +3863,45 @@ check('authorize() emits the same shape the JWT path does', () => {
     ['can_manage_users', 'display_name', 'id', 'origin', 'username']);
 });
 
-check('a malformed scopes column falls back to LEAST privilege', () => {
-  // Read on every authenticated request. A parse failure that defaulted to admin
-  // would turn one corrupt row into privilege escalation.
-  for (const bad of ['', 'not json', '{}', 'null', '[]', '["nonsense"]', '["ADMIN"]']) {
-    assert.deepStrictEqual(authService.parseScopes(bad), ['library'],
-      `parseScopes(${JSON.stringify(bad)}) did not fall back to library-only`);
+check('a malformed or unknown scopes column grants NOTHING (AG-2a)', () => {
+  // Read on every authenticated request. It used to fall back to ["library"]: a grant,
+  // which a rollback past a release that stores a newer scope would hand to every such
+  // token. Unknown, empty and malformed values now parse to no scopes at all.
+  for (const bad of ['', 'not json', '{}', 'null', '[]', '["nonsense"]', '["ADMIN"]', '["agent"]', '"library"']) {
+    assert.deepStrictEqual(authService.parseScopes(bad), [],
+      `parseScopes(${JSON.stringify(bad)}) granted a scope`);
   }
   assert.deepStrictEqual(authService.parseScopes('["admin"]'), ['admin']);
   // An unknown scope alongside a real one is dropped, not honoured.
   assert.deepStrictEqual(authService.parseScopes('["admin","root","library"]'), ['admin', 'library']);
+});
+
+checkAsync('a token whose stored scope this release does not know is refused (AG-2a, rollback safety)', async () => {
+  const originalGet = dbModule.promises.get;
+  const originalRun = dbModule.promises.run;
+  let touched = 0;
+  dbModule.promises.run = async () => { touched += 1; return { changes: 1 }; };
+  try {
+    for (const scopes of ['["agent"]', '[]', 'garbage', '["agent","nonsense"]']) {
+      dbModule.promises.get = async () => ({
+        id: 1, user_id: 1, scopes, expires_at: null, last_used_at: null,
+        username: 'jane', can_manage_users: 1, origin: 'local', display_name: 'Jane',
+      });
+      assert.strictEqual(await authService.verifyToken('gt_pat_whatever'), null,
+        `a token stored with scopes ${scopes} was accepted`);
+    }
+    assert.strictEqual(touched, 0, 'a refused token had its last_used_at updated');
+    // The control: a known scope still verifies, and only the known part is kept.
+    dbModule.promises.get = async () => ({
+      id: 1, user_id: 1, scopes: '["agent","library"]', expires_at: null, last_used_at: null,
+      username: 'jane', can_manage_users: 1, origin: 'local', display_name: 'Jane',
+    });
+    const ok = await authService.verifyToken('gt_pat_whatever');
+    assert.deepStrictEqual(ok && ok.scopes, ['library']);
+  } finally {
+    dbModule.promises.get = originalGet;
+    dbModule.promises.run = originalRun;
+  }
 });
 
 check('normaliseScopes refuses an empty result rather than minting a useless token', () => {
@@ -4030,7 +4059,8 @@ checkAsync('an admin-scoped token is refused for a non-admin account', async () 
 checkAsync('an UNPARSEABLE expiry is treated as expired, not as absent', async () => {
   // The dangerous half of this is that the naive check passes: Date.parse of junk is
   // NaN and `NaN <= Date.now()` is false, so a corrupt expires_at reads as "never
-  // expires". parseScopes fails closed on the same class of input on the same row.
+  // expires". parseScopes fails closed on the same class of input on the same row (no scopes,
+  // and verifyToken refuses the token).
   const originalGet = dbModule.promises.get;
   const originalRun = dbModule.promises.run;
   dbModule.promises.run = async () => ({ changes: 1 });

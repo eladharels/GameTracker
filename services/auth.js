@@ -86,17 +86,21 @@ function normaliseScopes(requested, { strict = false } = {}) {
 }
 
 // Stored scopes are parsed defensively: this column is read on every authenticated
-// request, and malformed JSON must not throw the request away. Falling back to the
-// LEAST privilege is the only safe direction — a parse failure that defaulted to
-// admin would turn a corrupt row into a privilege escalation.
+// request, and malformed JSON must not throw the request away. An unknown, empty or
+// malformed value parses to NO scopes, and verifyToken refuses a token with none.
+//
+// It used to fall back to ["library"]. That was the least privilege of the two scopes
+// this release knows, but it is still a grant: once a later release stores a scope this
+// one does not know (AG-2b adds "agent"), a deploy that rolls back to this image would
+// have read every such token as a LIBRARY token. A rollback must never widen a token
+// (ROADMAP AG-2a, agent/PLAN.md R1). Unknown scopes alongside known ones are dropped.
 function parseScopes(raw) {
   try {
     const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [SCOPES.LIBRARY];
-    const kept = parsed.filter((s) => ALL_SCOPES.includes(s));
-    return kept.length ? kept : [SCOPES.LIBRARY];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((s) => ALL_SCOPES.includes(s));
   } catch {
-    return [SCOPES.LIBRARY];
+    return [];
   }
 }
 
@@ -240,11 +244,16 @@ async function verifyToken(presented) {
     if (Number.isNaN(expiresAt) || expiresAt <= Date.now()) return null;
   }
 
+  // No scope this release recognises: refused exactly like an unknown token (see
+  // parseScopes). Checked before touch(), so a refused token's last_used_at stays put.
+  const scopes = parseScopes(row.scopes);
+  if (scopes.length === 0) return null;
+
   await touch(row.id, row.last_used_at);
 
   return {
     tokenId: row.id,
-    scopes: parseScopes(row.scopes),
+    scopes,
     // Returned because /api/v2/me is specified to report token expiry (D10); reading
     // the column for the check above and then dropping it would force a second query.
     expiresAt: row.expires_at || null,
