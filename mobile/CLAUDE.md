@@ -11,7 +11,8 @@ GameTracker Mobile is the **native Android companion app** for the GameTracker p
 - **Language**: Kotlin
 - **Platform**: Android (Native)
 - **Minimum SDK**: API 24 (Android 7.0 Nougat)
-- **Target / Compile SDK**: API 36 (Android 16)
+- **Target SDK**: API 36 (Android 16). **Compile SDK**: API 37 (OkHttp 5 and Glide 5 require it;
+  compiling against 37 does not change runtime behaviour, targeting it would)
 - **JVM Target**: Java 11
 - **Build System**: Gradle with Kotlin DSL (`build.gradle.kts`)
 - **UI Framework**: XML layouts and Fragments. No Compose (MOB-22: theme files; MOB-21: plugin and dependencies)

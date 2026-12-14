@@ -77,7 +77,8 @@ env:
   # together, so the properties file alone would check a new distribution against itself, and
   # phase 1 would run it with a network. Dependabot never edits this file.
   GRADLE_DISTRIBUTION_SHA256: 9c0f7faeeb306cb14e4279a3e084ca6b596894089a0638e68a07c945a32c9e14
-  ANDROID_PLATFORM: 'platforms;android-36'
+  # compileSdk 37 (app/build.gradle.kts). The SDK package carries the minor: android-37 does not exist.
+  ANDROID_PLATFORM: 'platforms;android-37.0'
   # AGP's DEFAULT build-tools version: AGP 9.4 asks for 36.0.0 and sdkDownload=false cannot fetch
   # it. The regeneration workflow passed on a hosted runner that ships it preinstalled; this did not.
   ANDROID_BUILD_TOOLS: 'build-tools;36.0.0'
