@@ -381,6 +381,27 @@ check('every PR-triggered job is gated to same-repo PRs; no pull_request_target 
   assert.ok(WORKFLOW_FILES.includes('docker-build-deploy.yml'), 'the deploy workflow was not found -- the scan is broken');
 });
 
+// agent.yml downloads and RUNS a third-party binary (Ludusavi) by design, so it must never
+// reach the self-hosted runner, which is the production host. Its zip pin is the one in
+// agent/ludusavi.json -- the same file the agent embeds -- so the two cannot drift.
+check('the Windows agent workflow is GitHub-hosted and checks the Ludusavi pins from agent/ludusavi.json', () => {
+  const f = 'agent.yml';
+  assert.ok(WORKFLOW_FILES.includes(f), `${f} is missing`);
+  const wf = loadWorkflow(f);
+  assert.deepStrictEqual(wf.permissions, { contents: 'read' }, `${f} asks for more than read access`);
+  const text = fs.readFileSync(path.join(WORKFLOW_DIR, f), 'utf8');
+  assert.ok(!/secrets\.|git push|environment:/.test(text), `${f} can reach a secret or push`);
+  for (const [name, job] of Object.entries(wf.jobs)) {
+    assert.strictEqual(job['runs-on'], 'windows-latest', `${f} / ${name} does not run on GitHub-hosted Windows`);
+  }
+  const pin = JSON.parse(fs.readFileSync(path.join(ROOT, 'agent/ludusavi.json'), 'utf8'));
+  assert.ok(/^[0-9a-f]{64}$/.test(pin.zipSha256) && /^[0-9a-f]{64}$/.test(pin.exeSha256), 'agent/ludusavi.json pins are not SHA-256s');
+  const job = wf.jobs['windows-agent'];
+  assert.strictEqual(job.env.LUDUSAVI_ZIP_SHA256, pin.zipSha256, `${f}'s LUDUSAVI_ZIP_SHA256 is not agent/ludusavi.json's zipSha256`);
+  const run = job.steps.map(stepRun).join('\n');
+  assert.ok(/exeSha256/.test(run) && /ludusavi\.exe does not match/.test(run), `${f} does not check the exe against its pin`);
+});
+
 // android.yml builds third-party code (Gradle plugins, kapt processors, lint jars) on the
 // production host. The isolation and the pins are the whole control, so each is asserted.
 check('android.yml: path-filtered, containerised, pinned, and never a deploy dependency', () => {

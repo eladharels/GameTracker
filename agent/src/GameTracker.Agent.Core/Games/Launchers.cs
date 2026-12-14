@@ -58,8 +58,11 @@ public static class Launchers
             var root = Vdf.Parse(ReadBounded(file));
             var folders = root["libraryfolders"] ?? root["LibraryFolders"];
             if (folders is null) return libraries;
-            foreach (var (_, entry) in folders.Children)
+            foreach (var (key, entry) in folders.Children)
             {
+                // Libraries are numbered; the old format also carries TimeNextStatsReport and
+                // ContentStatsID beside them, which are not paths.
+                if (key.Length == 0 || !key.All(char.IsAsciiDigit)) continue;
                 // New format: { "path" "D:\\SteamLibrary" ... }; old format: "1" "D:\\SteamLibrary".
                 var path = entry.Value ?? entry.Str("path");
                 if (!string.IsNullOrWhiteSpace(path) && !libraries.Contains(path, StringComparer.OrdinalIgnoreCase))

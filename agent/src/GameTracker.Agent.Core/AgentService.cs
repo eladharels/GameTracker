@@ -254,8 +254,11 @@ public sealed class AgentService : IDisposable
                 ?? throw new LudusaviException("Ludusavi's backup folder for this game was not found.");
             var zip = BackupPacker.NewestZip(folder) ?? throw new LudusaviException("Ludusavi made no backup file.");
             var zipSha = BackupPacker.Sha256(zip);
+            // The local backup now matches the saves, so "changed since the last backup" is
+            // over for this game until the next scan says otherwise.
             if (zipSha == game.LastUploadedZipSha256)
             {
+                game.Change = "Same";
                 return Record(state, gameKey, game, new BackupReport(gameKey, BackupOutcome.Unchanged, null), null);
             }
             var packed = BackupPacker.Pack(folder, Path.Combine(_files.PackDir, Guid.NewGuid().ToString("N") + ".gtsave"));
@@ -266,6 +269,7 @@ public sealed class AgentService : IDisposable
                 game.LastUploadedZipSha256 = zipSha;
                 game.LastBackupId = saved.Id;
                 game.LastBackupAt = saved.CreatedAt;
+                game.Change = "Same";
                 _log($"Backed up {game.Name} ({FormatBytes(saved.SizeBytes)}).");
                 return Record(state, gameKey, game, new BackupReport(gameKey, BackupOutcome.Uploaded, saved), null);
             }

@@ -61,7 +61,7 @@ public sealed class LudusaviRunner
     public async Task<LudusaviResult> PreviewBackupAsync(CancellationToken ct = default)
     {
         var (stdout, _) = await RunAsync(
-            ["--config", _configDir, "backup", "--preview", "--api", "--no-manifest-update"], DefaultTimeout, ct).ConfigureAwait(false);
+            Offline("backup", "--preview", "--api"), DefaultTimeout, ct).ConfigureAwait(false);
         return Parse(stdout);
     }
 
@@ -69,10 +69,7 @@ public sealed class LudusaviRunner
     public async Task<LudusaviResult> BackupAsync(string backupPath, IReadOnlyList<string> titles, CancellationToken ct = default)
     {
         if (titles.Count == 0) throw new ArgumentException("Name at least one game.", nameof(titles));
-        var args = new List<string>
-        {
-            "--config", _configDir, "backup", "--force", "--api", "--no-manifest-update", "--path", backupPath, "--",
-        };
+        var args = Offline("backup", "--force", "--api", "--path", backupPath, "--");
         args.AddRange(titles);
         var (stdout, _) = await RunAsync(args, DefaultTimeout, ct).ConfigureAwait(false);
         return Parse(stdout);
@@ -85,7 +82,7 @@ public sealed class LudusaviRunner
         try
         {
             var (stdout, _) = await RunAsync(
-                ["--config", _configDir, "find", "--api", "--no-manifest-update", "--steam-id", steamAppId],
+                Offline("find", "--api", "--steam-id", steamAppId),
                 TimeSpan.FromSeconds(60), ct).ConfigureAwait(false);
             var result = Parse(stdout);
             return result.Games.Keys.FirstOrDefault();
@@ -95,6 +92,16 @@ public sealed class LudusaviRunner
             // `find` exits non-zero when nothing matches.
             return null;
         }
+    }
+
+    /// <summary>The agent's config and NO manifest download, then the command. Both are
+    /// Ludusavi's GLOBAL options, so they go before the sub-command (0.31 refuses them after
+    /// it). Only <see cref="ManifestUpdateAsync"/> may touch the network.</summary>
+    private List<string> Offline(params string[] command)
+    {
+        var args = new List<string> { "--config", _configDir, "--no-manifest-update" };
+        args.AddRange(command);
+        return args;
     }
 
     internal static LudusaviResult Parse(string stdout)
