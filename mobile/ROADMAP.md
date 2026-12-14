@@ -1294,7 +1294,9 @@ Severity is stated in each item's heading.
   1. Password sign-in with fingerprint unlock on: press Home while it says "Signing in…" (the
      30-day token mint), come back. The fingerprint prompt appears; touch it. You land signed in.
   2. Same, but cancel the prompt on return. Fingerprint unlock turns off, a toast says where to
-     turn it back on, and you are still signed in (on the 12-hour session).
+     turn it back on, and you are still signed in (on the 12-hour session). On the web, My
+     Account -> API Tokens shows no "Android app" token for this sign-in (it was revoked).
+     Turn fingerprint unlock back on in Profile before the next steps.
   3. Close the app from Recents, reopen: one fingerprint prompt, then the library.
   4. Profile -> turn on fingerprint unlock, and rotate while the prompt is up. It says
      "Fingerprint unlock not turned on. Try again." and the switch is off. Turn it on again
