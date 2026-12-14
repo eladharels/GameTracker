@@ -39,4 +39,6 @@ androidx-biometric = { group = "androidx.biometric", name = "biometric", version
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
-kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
+# AGP 9 compiles Kotlin itself (built-in Kotlin): the kotlin-android plugin is gone. Parcelize
+# is still a Kotlin compiler plugin, applied by id, and its version pins the Kotlin toolchain.
+kotlin-parcelize = { id = "org.jetbrains.kotlin.plugin.parcelize", version.ref = "kotlin" }
