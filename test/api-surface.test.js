@@ -195,6 +195,10 @@ const EXPECTED = {
   // Save backups (AG-2b part 2): the browser lists and deletes them; same narrow door.
   'GET /api/user/me/backups': 'browser-session',
   'DELETE /api/user/me/backups/:backupId': 'browser-session',
+  // Remote commands (AG-2b part 3): a restore also re-checks the password (R4).
+  'GET /api/user/me/agents/:agentId/restore-summary': 'browser-session',
+  'POST /api/user/me/agents/:agentId/commands': 'browser-session',
+  'GET /api/user/me/commands': 'browser-session',
 
   // --- authenticated ---
   'GET /api/all-users': 'auth',
@@ -357,6 +361,7 @@ const EXPECTED_V2 = {
   'DELETE /api/v2/agent/uploads/:uploadId': 'pat-agent',
   'GET /api/v2/agent/backups': 'pat-agent',
   'GET /api/v2/agent/backups/:backupId/content': 'pat-agent',
+  'POST /api/v2/agent/commands/:commandId/result': 'pat-agent',
   'GET /api/v2/jobs/:jobId': 'pat',
   'POST /api/v2/jobs': 'pat-admin:can_manage_users',
 };

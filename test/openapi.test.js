@@ -700,6 +700,7 @@ check('the operation inventory is pinned', () => {
     'PATCH /me/notifications updateMyNotificationSettings',
     'PATCH /settings updateSettings',
     'PATCH /users/{userId} updateUser',
+    'POST /agent/commands/{commandId}/result reportAgentCommandResult',
     'POST /agent/heartbeat agentHeartbeat',
     'POST /agent/uploads createSaveUpload',
     'POST /agent/uploads/{uploadId}/complete completeSaveUpload',

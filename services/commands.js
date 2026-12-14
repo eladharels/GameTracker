@@ -1,0 +1,233 @@
+// Remote commands for a paired computer (ROADMAP AG-2b part 3, agent/PLAN.md R4 and R9).
+// Promise-based, no req/res: the browser routes check the session and (for a restore) the
+// password, then call in here; the agent routes pass req.auth.tokenId and nothing else.
+//
+// THE RULES (R4):
+//   - Creating a command: the computer AND the backup belong to the caller, and the
+//     computer was seen within agents.ONLINE_WINDOW_MS. An offline computer cannot be given
+//     work -- the owner asked that the web app offer a restore only while the agent is up.
+//   - One open command per computer at a time (pending or claimed): a second click is a
+//     CONFLICT, never a queue of restores that would run back to back.
+//   - Delivery is one atomic UPDATE ... WHERE agent_id = <the token's computer> AND
+//     state = 'pending' AND expires_at > now() RETURNING: exactly once, only to its own
+//     computer, never after it expired.
+//   - A result is accepted once, from that computer, for a command it claimed.
+//
+// A command carries ids, never a path or a program (migration 010). What a restore may write
+// on the computer is the AGENT's rule (R5), not something the server can widen.
+//
+// R9 (owner decision): no confirmation on the PC. The web app shows an "are you sure?"
+// summary instead -- restoreSummary() is what it renders, so the dialog describes the SAME
+// backup and computer this service will act on.
+
+const db = require('../db');
+const { serviceError, CODES } = require('./errors');
+const { ONLINE_WINDOW_MS } = require('./agents');
+
+const KINDS = Object.freeze(['restore', 'backup', 'rescan']);
+const PENDING_TTL_MS = 5 * 60 * 1000;      // unclaimed for this long = never delivered
+const CLAIMED_TTL_MS = 30 * 60 * 1000;     // claimed with no result for this long = timed out
+const MAX_LIST = 50;
+const MAX_GAME_KEY = 200;
+// What an agent may report as the reason a command failed. CLOSED: the computer's free text
+// never reaches the web app. `timeout` is the server's own, never accepted from an agent.
+const ERROR_CODES = Object.freeze([
+  'busy', 'game_running', 'unknown_game', 'ludusavi_missing', 'backup_failed',
+  'download_failed', 'hash_mismatch', 'unsafe_archive', 'restore_failed', 'other',
+]);
+
+const iso = (v) => (v ? new Date(v).toISOString() : null);
+const invalid = (message, field) => serviceError(CODES.VALIDATION, message, { field });
+const notFound = (what) => serviceError(CODES.NOT_FOUND, `${what} not found`);
+const positiveId = (v) => (Number.isInteger(v) && v > 0 ? v : null);
+
+// What the owner sees. `state` folds the two time limits in, so no reader has to.
+function commandView(row, now = Date.now()) {
+  let state = row.state;
+  let errorCode = row.error_code || null;
+  if (state === 'pending' && new Date(row.expires_at).getTime() <= now) {
+    state = 'failed'; errorCode = 'expired';
+  } else if (state === 'claimed' && row.claimed_at && new Date(row.claimed_at).getTime() + CLAIMED_TTL_MS <= now) {
+    state = 'failed'; errorCode = 'timeout';
+  }
+  return {
+    id: Number(row.id),
+    agentId: row.agent_id,
+    kind: row.kind,
+    backupId: row.backup_id || null,
+    gameKey: row.game_key || null,
+    state,
+    errorCode,
+    createdAt: iso(row.created_at),
+    claimedAt: iso(row.claimed_at),
+    finishedAt: iso(row.finished_at),
+  };
+}
+
+// What the agent receives: ids and a key, nothing it could execute.
+function agentView(row) {
+  return {
+    id: Number(row.id),
+    kind: row.kind,
+    backupId: row.backup_id || null,
+    gameKey: row.game_key || null,
+  };
+}
+
+// The caller's computer, locked, and whether it is online now. Another account's computer
+// is the same NOT_FOUND as one that does not exist.
+async function ownedAgent(tx, userId, agentId) {
+  const res = await tx.query(
+    `SELECT id, name, (last_seen_at IS NOT NULL AND last_seen_at > now() - (? * interval '1 millisecond')) AS online
+       FROM agents WHERE id = ? AND user_id = ? FOR UPDATE`,
+    [ONLINE_WINDOW_MS, agentId, userId]);
+  if (!res.rows.length) throw notFound('Computer');
+  return res.rows[0];
+}
+
+async function ownedBackup(q, userId, backupId) {
+  const res = await q('SELECT id, game_key, game_name, size_bytes, agent_name, created_at FROM save_backups WHERE id = ? AND user_id = ?',
+    [backupId, userId]);
+  if (!res.rows.length) throw notFound('Backup');
+  return res.rows[0];
+}
+
+// Queue one command. The computer row is locked first, so two clicks serialise and the
+// second sees the first as open.
+// A RESTORE overwrites saves on the computer, so it needs the caller's password re-checked
+// (R4). The check itself is sudo mode in index.js (withPasswordConfirmed, the one
+// implementation); this refuses a restore that did not come through it, so a new route
+// cannot forget it.
+async function create(userId, agentId, body, { passwordConfirmed = false } = {}) {
+  const b = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
+  const kind = b.kind;
+  if (!KINDS.includes(kind)) throw invalid(`kind must be one of: ${KINDS.join(', ')}`, 'kind');
+  if (kind === 'restore' && passwordConfirmed !== true) {
+    throw serviceError(CODES.FORBIDDEN, 'a restore needs your password');
+  }
+  const aId = positiveId(agentId);
+  if (!aId) throw notFound('Computer');
+  let backupId = null;
+  let gameKey = null;
+  if (kind === 'restore') {
+    backupId = positiveId(b.backupId);
+    if (!backupId) throw invalid('backupId is required for a restore', 'backupId');
+  } else if (kind === 'backup') {
+    gameKey = typeof b.gameKey === 'string' ? b.gameKey.trim() : '';
+    if (!gameKey || gameKey.length > MAX_GAME_KEY || /[\u0000-\u001f\u007f-\u009f]/.test(gameKey)) {
+      throw invalid(`gameKey must be 1-${MAX_GAME_KEY} printable characters`, 'gameKey');
+    }
+  }
+
+  return db.withTransaction(async (tx) => {
+    const q = (sql, p) => tx.query(sql, p);
+    const agent = await ownedAgent(tx, userId, aId);
+    if (kind === 'restore') gameKey = (await ownedBackup(q, userId, backupId)).game_key;
+    if (!agent.online) {
+      throw serviceError(CODES.CONFLICT, `${agent.name} is offline; a command can only be sent to a computer that is online`);
+    }
+    const open = await tx.query(
+      `SELECT 1 FROM agent_commands
+        WHERE agent_id = ?
+          AND ((state = 'pending' AND expires_at > now())
+            OR (state = 'claimed' AND claimed_at > now() - (? * interval '1 millisecond')))
+        LIMIT 1`, [aId, CLAIMED_TTL_MS]);
+    if (open.rows.length) {
+      throw serviceError(CODES.CONFLICT, `${agent.name} is already working on a command; wait for it to finish`);
+    }
+    const inserted = await tx.query(
+      `INSERT INTO agent_commands (user_id, agent_id, kind, backup_id, game_key, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?) RETURNING *`,
+      [userId, aId, kind, backupId, gameKey, new Date(Date.now() + PENDING_TTL_MS).toISOString()]);
+    return commandView(inserted.rows[0]);
+  });
+}
+
+// What the "are you sure?" dialog says (R9), read from the same rows create() will use.
+async function restoreSummary(userId, agentId, backupId) {
+  const aId = positiveId(agentId);
+  const bId = positiveId(backupId);
+  if (!aId) throw notFound('Computer');
+  if (!bId) throw notFound('Backup');
+  const q = async (sql, p) => ({ rows: await db.promises.all(sql, p) });
+  const agents = await q(
+    `SELECT id, name, (last_seen_at IS NOT NULL AND last_seen_at > now() - (? * interval '1 millisecond')) AS online
+       FROM agents WHERE id = ? AND user_id = ?`, [ONLINE_WINDOW_MS, aId, userId]);
+  if (!agents.rows.length) throw notFound('Computer');
+  const backup = await ownedBackup(q, userId, bId);
+  const installed = await q('SELECT 1 FROM agent_games WHERE agent_id = ? AND game_key = ? LIMIT 1', [aId, backup.game_key]);
+  return {
+    computer: { id: agents.rows[0].id, name: agents.rows[0].name, online: !!agents.rows[0].online },
+    backup: {
+      id: backup.id,
+      gameKey: backup.game_key,
+      gameName: backup.game_name,
+      sizeBytes: Number(backup.size_bytes),
+      madeOn: backup.agent_name || null,
+      createdAt: iso(backup.created_at),
+    },
+    installedOnComputer: installed.rows.length > 0,
+    // Stated by the server so every client says the same thing.
+    effects: [
+      'The game\'s current saves on this computer are backed up first.',
+      'Then they are replaced by this backup.',
+      'Close the game on that computer before restoring.',
+    ],
+  };
+}
+
+async function listForOwner(userId, { agentId } = {}) {
+  const params = [userId];
+  let where = 'user_id = ?';
+  if (agentId !== undefined) {
+    const aId = positiveId(agentId);
+    if (!aId) throw notFound('Computer');
+    where += ' AND agent_id = ?';
+    params.push(aId);
+  }
+  const rows = await db.promises.all(
+    `SELECT * FROM agent_commands WHERE ${where} ORDER BY created_at DESC, id DESC LIMIT ${MAX_LIST}`, params);
+  return rows.map((r) => commandView(r));
+}
+
+// Delivery. Called by the heartbeat: claims every pending command for THIS computer in one
+// statement, so a command is delivered once even when two heartbeats race.
+async function claimForAgent(agentId) {
+  const rows = await db.promises.all(
+    `UPDATE agent_commands SET state = 'claimed', claimed_at = now()
+      WHERE agent_id = ? AND state = 'pending' AND expires_at > now()
+      RETURNING *`, [agentId]);
+  return rows.sort((a, b) => Number(a.id) - Number(b.id)).map(agentView);
+}
+
+// The computer's report. Once, for a command THIS computer claimed and has not timed out.
+async function reportResult(tokenId, commandId, body) {
+  const id = positiveId(commandId);
+  if (!id) throw notFound('Command');
+  const b = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
+  const unknown = Object.keys(b).filter((k) => k !== 'state' && k !== 'errorCode');
+  if (unknown.length) throw invalid('unknown field in the result', 'body');
+  if (b.state !== 'succeeded' && b.state !== 'failed') throw invalid('state must be succeeded or failed', 'state');
+  let errorCode = null;
+  if (b.state === 'failed') {
+    errorCode = b.errorCode === undefined || b.errorCode === null ? 'other' : b.errorCode;
+    if (!ERROR_CODES.includes(errorCode)) throw invalid(`errorCode must be one of: ${ERROR_CODES.join(', ')}`, 'errorCode');
+  } else if (b.errorCode !== undefined && b.errorCode !== null) {
+    throw invalid('errorCode is only for a failed command', 'errorCode');
+  }
+  const row = await db.promises.get(
+    `UPDATE agent_commands c SET state = ?, error_code = ?, finished_at = now()
+       FROM agents a
+      WHERE c.id = ? AND c.agent_id = a.id AND a.token_id = ?
+        AND c.state = 'claimed' AND c.claimed_at > now() - (? * interval '1 millisecond')
+      RETURNING c.*`,
+    [b.state, errorCode, id, tokenId, CLAIMED_TTL_MS]);
+  if (!row) throw notFound('Command');
+  return commandView(row);
+}
+
+module.exports = {
+  KINDS, PENDING_TTL_MS, CLAIMED_TTL_MS, ERROR_CODES,
+  commandView, agentView,
+  create, restoreSummary, listForOwner, claimForAgent, reportResult,
+};

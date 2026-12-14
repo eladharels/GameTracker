@@ -2096,7 +2096,7 @@ checkAsync('v2: an agent token passes no guard but its own, and others cannot pa
       }
     }
   }
-  assert.strictEqual(agentRoutes, 9, 'the agent route count changed');
+  assert.strictEqual(agentRoutes, 10, 'the agent route count changed');
   const authService = require('../services/auth');
   for (const scope of ['self', 'instance']) {
     assert.notStrictEqual(authService.scopeForJob({ scope }), 'agent');
@@ -2323,6 +2323,76 @@ checkAsync('a confirmed password pairs for the SESSION\'s user, and answers 201 
   assert.strictEqual(res.statusCode, 201);
   assert.deepStrictEqual(calls, [[uid, 'Gaming PC']]);
   assertKeys(res.body, ['agent', 'token'], 'POST /api/user/me/agents 201');
+});
+
+console.log('POST /api/user/me/agents/:agentId/commands (remote commands — a restore needs the password, R4):');
+let nextCmdUid = 6000;
+async function callCommand(body, { verify, agentId = '7' } = {}) {
+  const usersService = require('../services/users');
+  const commandsService = require('../services/commands');
+  const realVerify = usersService.verifyPassword;
+  const realCreate = commandsService.create;
+  const calls = [];
+  usersService.verifyPassword = verify || (async () => ({ ok: true }));
+  commandsService.create = async (userId, aId, b, opts) => {
+    calls.push({ userId, agentId: aId, kind: b.kind, opts: opts || {} });
+    return { id: 1, agentId: aId, kind: b.kind };
+  };
+  const uid = nextCmdUid++;
+  const res = recordingRes();
+  try {
+    await handlerFor('post', '/api/user/me/agents/:agentId/commands')(
+      { body, params: { agentId }, user: { id: uid, username: 'someone', can_manage_users: false } }, res);
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+  } finally {
+    usersService.verifyPassword = realVerify;
+    commandsService.create = realCreate;
+  }
+  return { res, calls, uid };
+}
+
+checkAsync('a restore with a wrong or missing password queues NOTHING', async () => {
+  for (const reason of ['wrong_password', 'missing']) {
+    const { res, calls } = await callCommand({ kind: 'restore', backupId: 3 }, { verify: async () => ({ ok: false, reason }) });
+    assert.strictEqual(res.statusCode, 403);
+    assert.strictEqual(calls.length, 0, `a restore was queued after '${reason}'`);
+  }
+});
+
+checkAsync('a confirmed restore is queued for the SESSION\'s user, marked as password-confirmed', async () => {
+  const { res, calls, uid } = await callCommand({ kind: 'restore', backupId: 3, password: 'right', userId: 1 });
+  assert.strictEqual(res.statusCode, 201);
+  assert.deepStrictEqual(calls, [{ userId: uid, agentId: 7, kind: 'restore', opts: { passwordConfirmed: true } }]);
+});
+
+checkAsync('a backup or rescan needs no password and is NEVER marked password-confirmed', async () => {
+  for (const kind of ['backup', 'rescan']) {
+    let verified = 0;
+    const { res, calls } = await callCommand({ kind, gameKey: 'steam:620' }, { verify: async () => { verified++; return { ok: true }; } });
+    assert.strictEqual(res.statusCode, 201);
+    assert.strictEqual(verified, 0);
+    assert.deepStrictEqual(calls[0].opts, {}, `${kind} carried passwordConfirmed`);
+  }
+});
+
+checkAsync('the service itself refuses a restore that did not come through the password check', async () => {
+  const commandsService = require('../services/commands');
+  await assert.rejects(commandsService.create(1, 7, { kind: 'restore', backupId: 3 }), (e) => e.code === 'forbidden');
+  await assert.rejects(commandsService.create(1, 7, { kind: 'restore', backupId: 3 }, { passwordConfirmed: 'yes' }), (e) => e.code === 'forbidden');
+});
+
+checkAsync('v2 command results act as the TOKEN\'s computer', async () => {
+  const commandsService = require('../services/commands');
+  const real = commandsService.reportResult;
+  const seen = [];
+  commandsService.reportResult = async (tokenId, id, body) => { seen.push([tokenId, id]); return { id }; };
+  try {
+    const handler = routeChain(v2Stack(), 'post', '/agent/commands/:commandId/result').stack.slice(-1)[0].handle;
+    handler({ auth: { tokenId: 42, scopes: ['agent'] }, params: { commandId: '5' }, body: { state: 'succeeded', agentId: 99 } }, v2Res());
+    await new Promise((r) => setImmediate(r));
+  } finally { commandsService.reportResult = real; }
+  assert.deepStrictEqual(seen, [[42, 5]]);
 });
 
 // The async cases run last. A rejection here must fail the process — an async

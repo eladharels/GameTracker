@@ -144,7 +144,9 @@ const viaPool = async (sql, params) => ({ rows: await db.promises.all(sql, param
 function normaliseUpload(body) {
   const b = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
   const unknown = Object.keys(b).filter((k) => !UPLOAD_FIELDS.has(k));
-  if (unknown.length) throw invalid(`unknown field: ${unknown[0].slice(0, 40)}`, unknown[0].slice(0, 40));
+  // The caller's key is never echoed back (Architect review, PR #37): it is attacker-chosen
+  // text that would otherwise reach logs and a problem+json `detail` verbatim.
+  if (unknown.length) throw invalid('the upload has a field this server does not accept', 'body');
   const gameKey = typeof b.gameKey === 'string' ? b.gameKey.trim() : '';
   if (!gameKey || gameKey.length > MAX_GAME_KEY || /[\u0000-\u001f\u007f-\u009f]/.test(gameKey)) {
     throw invalid(`gameKey must be 1-${MAX_GAME_KEY} printable characters`, 'gameKey');

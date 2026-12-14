@@ -2759,7 +2759,25 @@ in the plan.
       `test/integration/saves.test.js` (20 checks: rollback and retry, a vanished staged
       file, the sweeper racing completions, a symlink), and a smoke step that uploads two
       chunks through nginx and downloads them intact.
-  - [ ] Part 3: remote commands and the restore rules (R4).
+  - [x] **Part 3 (2026-12-14): remote commands and the restore rules (R4, R9).**
+    - Migration 010 adds `agent_commands` (restore/backup/rescan; a restore must name a
+      backup, CHECKed; deleting the backup cancels the restore).
+    - `services/commands.js`: queue only for an online computer the account owns, one open
+      command per computer (row lock); a restore takes the game from the backup and needs the
+      password re-check, refused by the service itself without it. The heartbeat claims in
+      one atomic UPDATE, so a command is delivered once; only the claiming computer may
+      report, once, from a closed set of error codes; 5 min unclaimed reads `expired`, 30 min
+      claimed `timeout`.
+    - R9 (owner decision): no confirmation on the PC. The web app shows an "are you sure?"
+      dialog from `restore-summary`, with the password field in the same dialog.
+    - Three browser-session v1 routes and one v2 route (`/agent/commands/:id/result`,
+      `pat-agent`). `agentCommandLimit` 30 per 5 min.
+    - Tests: route tiers, the password gate on the adapter AND in the service, the heartbeat
+      claim acting as the token's computer, `test/integration/commands.test.js` (11 checks:
+      the offline gate, two concurrent queues, two racing heartbeats, expiry, timeout, the
+      CHECKs, the backup cascade, the summary's ownership), and a smoke step that runs a
+      remote restore through nginx.
+    - Also: an unknown upload field is no longer echoed in the 400 (Architect, PR #37).
   - [ ] Follow-up (Architect, part 1): a malformed JSON body on any v2 route OTHER than
     `/agent/games` fails in the app-wide parser, before `v2Router`, so it answers v1's
     `{error}` envelope instead of problem+json. Fix by giving `/api/v2` its own parser
@@ -2876,4 +2894,5 @@ review was needed. **Not yet validated on GameTracker-stg.**
 | AG-1 | PR #35 | 2026-12-14 | Ludusavi 0.31.0 spike: CLI/JSON, zip layout, redirects for another PC, and a tampered backup restores anywhere unless the preview is checked (`agent/SPIKE.md`) |
 | AG-2a | PR #35 | 2026-12-14 | An unknown, empty or malformed stored token scope grants nothing and the token is refused, so rolling back past AG-2b cannot turn an `agent` token into a `library` one |
 | AG-2b (part 1) | PR #36 | 2026-12-14 | The `agent` scope, pairing a computer (browser session + password, token and computer in one transaction), heartbeat, installed-games report; the agent token reaches `/api/v2/agent/*` and nothing else |
-| AG-2b (part 2) | PR (this branch) | 2026-12-14 | Save backups: chunked upload where the server's hash decides, per-owner de-duplicated storage with a quota and a free-disk floor, owner-only download, the browser's list and delete, and the sweeper |
+| AG-2b (part 2) | PR #37 | 2026-12-14 | Save backups: chunked upload where the server's hash decides, per-owner de-duplicated storage with a quota and a free-disk floor, owner-only download, the browser's list and delete, and the sweeper |
+| AG-2b (part 3) | PR (this branch) | 2026-12-14 | Remote commands: restore, backup and rescan queued from the browser for an online computer, a password re-check and an "are you sure?" summary before a restore, delivered once by the heartbeat, a result only from the computer that claimed it |
