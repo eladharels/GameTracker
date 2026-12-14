@@ -2050,7 +2050,7 @@ components:
       description: Supply `gameId` OR `name`, not both.
       properties:
         gameId: { $ref: '#/components/schemas/GameRef' }
-        name: { type: string, minLength: 1, maxLength: 400, description: Resolved server-side; ambiguity is a 409, never a guess. }
+        name: { type: string, minLength: 1, maxLength: 400, description: 'Resolved server-side; ambiguity is a 409, never a guess.' }
         status:
           # $ref with siblings: legal in OpenAPI 3.1 (JSON Schema 2020-12) and
           # deliberate — an allOf wrapper would hide the enum from a generator, which is
@@ -2264,7 +2264,7 @@ components:
       type: object
       required: [total]
       properties:
-        total: { type: integer, description: Rows matching the filter, ignoring paging. }
+        total: { type: integer, description: 'Rows matching the filter, ignoring paging.' }
         limit: { type: integer }
         nextCursor:
           type: [string, 'null']
@@ -2288,7 +2288,7 @@ components:
         scopes:
           type: array
           items: { type: string, enum: [library, admin, agent] }
-        tokenExpiresAt: { type: [string, 'null'], format: date-time, description: Null when the token has no expiry. Revocation, not expiry, is the safety mechanism. }
+        tokenExpiresAt: { type: [string, 'null'], format: date-time, description: 'Null when the token has no expiry. Revocation, not expiry, is the safety mechanism.' }
       additionalProperties: false
 
     SystemStatus:
@@ -2342,7 +2342,7 @@ components:
         narrower than `User` — every credential on the instance can read this.
       required: [username, displayName]
       properties:
-        username: { type: string, description: Lowercase, and what share operations take. }
+        username: { type: string, description: 'Lowercase, and what share operations take.' }
         displayName: { type: string, description: For rendering; falls back to the username. }
       additionalProperties: false
 
@@ -2372,12 +2372,12 @@ components:
       properties:
         id: { type: integer }
         name: { type: string }
-        hint: { type: [string, 'null'], description: Last four characters of the secret, so a token in a config file can be matched to its row. }
+        hint: { type: [string, 'null'], description: 'Last four characters of the secret, so a token in a config file can be matched to its row.' }
         scopes:
           type: array
           items: { type: string, enum: [library, admin, agent] }
         createdAt: { type: string, format: date-time }
-        lastUsedAt: { type: [string, 'null'], format: date-time, description: Advisory, and updated at most once a minute. }
+        lastUsedAt: { type: [string, 'null'], format: date-time, description: 'Advisory, and updated at most once a minute.' }
         expiresAt: { type: [string, 'null'], format: date-time }
       additionalProperties: false
 
@@ -2385,7 +2385,7 @@ components:
       type: object
       required: [name]
       properties:
-        name: { type: string, minLength: 1, maxLength: 60, description: Unique per account, so a revocation list is unambiguous. }
+        name: { type: string, minLength: 1, maxLength: 60, description: 'Unique per account, so a revocation list is unambiguous.' }
         scopes:
           type: array
           items: { type: string, enum: [library, admin] }
@@ -2771,7 +2771,7 @@ components:
         sizeBytes: { type: integer, minimum: 1, maximum: 1073741824, description: At most 1 GiB. }
         sha256: { type: string, pattern: '^[0-9a-fA-F]{64}$' }
         trigger: { $ref: '#/components/schemas/SaveTrigger' }
-        sourceRoot: { type: [string, 'null'], maxLength: 260, description: Where on the computer the saves were found, for display. }
+        sourceRoot: { type: [string, 'null'], maxLength: 260, description: 'Where on the computer the saves were found, for display.' }
       additionalProperties: false
 
     SaveUpload:
@@ -2793,7 +2793,7 @@ components:
         gameName: { type: string, maxLength: 200 }
         sizeBytes: { type: integer, minimum: 1 }
         sha256: { type: string, pattern: '^[0-9a-f]{64}$' }
-        agentName: { type: [string, 'null'], description: The computer that made it, as named when it was stored. }
+        agentName: { type: [string, 'null'], description: 'The computer that made it, as named when it was stored.' }
         sourceRoot: { type: [string, 'null'], maxLength: 260 }
         trigger: { $ref: '#/components/schemas/SaveTrigger' }
         pinned: { type: boolean }
@@ -2804,7 +2804,7 @@ components:
       type: object
       required: [id, kind, status, scope]
       properties:
-        id: { type: string, description: Unguessable, not sequential — see getJob on why the 404 depends on it. }
+        id: { type: string, description: 'Unguessable, not sequential — see getJob on why the 404 depends on it.' }
         scope:
           type: string
           description: |

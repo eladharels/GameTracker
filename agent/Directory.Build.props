@@ -1,0 +1,21 @@
+<Project>
+  <!-- Every project in the agent. Warnings are errors: the agent runs unattended on a PC the
+       server does not control, so a nullable or platform warning is treated as the bug it is. -->
+  <PropertyGroup>
+    <LangVersion>14</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AnalysisLevel>10.0-recommended</AnalysisLevel>
+    <EnforceCodeStyleInBuild>false</EnforceCodeStyleInBuild>
+    <Deterministic>true</Deterministic>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- Supply chain: every package is pinned by version AND content hash in packages.lock.json,
+         and CI restores in locked mode, so a changed or substituted package fails the build. -->
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <RestoreLockedMode Condition="'$(CI)' == 'true'">true</RestoreLockedMode>
+    <Version>0.1.0</Version>
+    <Company>GameTracker</Company>
+    <Product>GameTracker Agent</Product>
+  </PropertyGroup>
+</Project>

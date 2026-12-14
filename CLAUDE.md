@@ -36,6 +36,15 @@ GameTracker is a self-hosted, multi-user **game library management web applicati
 - **Styling**: Custom CSS, glassmorphism dark theme, 6 accent color presets (Violet default, Blue, Emerald, Amber, Rose, Cyan)
 - **Entry point**: `frontend/src/App.jsx` (~260 lines — the shell and the routes. Every page extracted from it is in `src/pages/`; `StatsPage`, `SharedLibrary` and `ApiDocsPage` were always separate files in `src/`, FE-10)
 
+### Windows agent (`agent/`, ROADMAP AG-3)
+- **.NET 10** (LTS, supported to 2028-11-14), C#. .NET 8 was NOT used: its support ended on
+  2026-11-10. Retarget before 2028-11, as `MIN_SUPPORTED_MAJOR` is for Node
+- Core library + the `gt-agent` CLI today; a WPF window + tray in AG-3 part 2, hosting the SAME
+  `AgentService` and `AgentSetup` (never a second copy of their rules)
+- Bundles **Ludusavi 0.31.0**, pinned by zip AND exe SHA-256 in `agent/ludusavi.json` (the ONE
+  pin: embedded in the agent, checked by CI, held equal by runtime.test.js)
+- NuGet: `nuget.org` only, lock files, locked-mode restore in CI
+
 ### Infrastructure
 - **Containerization**: Docker + docker-compose
 - **Backend port**: 3000
@@ -410,12 +419,22 @@ GameTracker/
 │                                   #   It first recomputes every dependency hash on a
 │                                   #   GITHUB-HOSTED runner (`verify-hashes`), and the build
 │                                   #   and publish `needs:` that (REV-11)
-│   └── android-verification-metadata.yml  # MANUAL, GitHub-hosted only, read-only: regenerates
+│   ├── android-verification-metadata.yml  # MANUAL, GitHub-hosted only, read-only: regenerates
 │                                   #   mobile/gradle/verification-metadata.xml for one dependabot/
 │                                   #   or claude/ branch from an empty Gradle home (and an SDK of only
 │                                   #   android.yml's packages) and prints it to
 │                                   #   the log. Commits nothing; a person reviews and pushes. Never
 │                                   #   the production host (runtime.test.js)
+│   └── agent.yml                   # The Windows agent: GitHub-hosted windows-latest ONLY, never
+│                                   #   the production host (it downloads and RUNS Ludusavi).
+│                                   #   Read-only, no secrets, never a deploy dependency. Builds
+│                                   #   and unit-tests agent/, checks the Ludusavi zip pin (and
+│                                   #   GitHub's own asset digest) BEFORE extracting and the exe
+│                                   #   pin after, then runs the backend + a throwaway Postgres ON
+│                                   #   THE RUNNER (the smoke stack lives on the production host)
+│                                   #   and drives the real gt-agent: pair, scan, backup, an
+│                                   #   unchanged re-backup, a two-chunk backup checked from the
+│                                   #   stored blob, a queued rescan, a revoked token (exit 3)
 ├── .github/scripts/
 │   └── wait-stack-healthy.sh       # The deploy's AND the rollback's health gate: every
 │                                   #   compose service healthy, then / and /api/health
@@ -537,7 +556,24 @@ GameTracker/
 │                                   #   0.31 really does. Key rule from the spike: Ludusavi does
 │                                   #   NOT confine a restore (a tampered backup writes anywhere),
 │                                   #   so the agent checks `restore --preview` before restoring.
-│                                   #   Excluded from the backend image by .dockerignore
+│                                   #   Excluded from the backend image by .dockerignore.
+│   │                               #   README.md: layout, CLI, the rules the code keeps, the
+│   │                               #   Ludusavi pin and how to upgrade it
+│   ├── src/GameTracker.Agent.Core  # Everything but a UI: Api/ (server client, pairing as a
+│   │                               #   browser does it, https-or-loopback only, no redirects),
+│   │                               #   Games/ (launcher scanners, bounded VDF parser), Ludusavi/
+│   │                               #   (the runner: exe hashed from a held handle, ArgumentList,
+│   │                               #   stdin closed; the YAML config: every value quoted, custom
+│   │                               #   folders as ESCAPED globs), Backup/ (deterministic pack,
+│   │                               #   chunked upload), Storage/ (%LOCALAPPDATA%, DPAPI token,
+│   │                               #   flushed atomic JSON), AgentService (scan, backup, the
+│   │                               #   heartbeat loop; a claimed command is ALWAYS answered),
+│   │                               #   AgentSetup (pairing and folder rules, shared by hosts)
+│   ├── src/GameTracker.Agent.Cli   # gt-agent: a thin host. Exit 0 ok, 1 failed, 2 usage, 3 not paired
+│   ├── tests/                      # xunit: no network, registry or Ludusavi. `cd agent && dotnet test`
+│   ├── ludusavi.json               # THE Ludusavi pin (version, URL, zip + exe SHA-256). The
+│   │                               #   all-zero placeholder is refused by the agent and the tests
+│   └── ci/check-backup.js          # CI only: opens a stored backup and checks its contents
 ├── mcp/                            # The MCP server — a SEPARATE container and a separate
 │                                   #   npm package. Exposes 16 task-shaped tools over
 │                                   #   /api/v2 for AI clients. HOLDS NO CREDENTIALS: every
@@ -1368,6 +1404,15 @@ cleanup-pr-images  (needs: build-images + the 3 Trivy jobs + smoke-test + deploy
 > removes them: the deploy job's prune is `docker image prune -f`, which is dangling-only, and
 > these carry a tag. This runner has already failed a build once with "You don't have enough
 > free space in /var/cache/apt/archives/".
+
+> **The Windows agent job (`agent.yml`) is the one workflow that runs a third-party binary on
+> purpose (Ludusavi), so it runs on GitHub-hosted `windows-latest` and NEVER on this host.**
+> `test/runtime.test.js` pins that, plus `permissions: contents: read`, no `secrets.`, and its
+> `LUDUSAVI_ZIP_SHA256` equal to `agent/ludusavi.json` (neither may be the zero placeholder).
+> Its end-to-end step starts the backend and a throwaway Postgres on the runner instead of the
+> smoke stack, which lives here. The Ludusavi pin was taken by trust on first use (the release
+> publishes no checksum files); every run also compares it with GitHub's own digest of the
+> asset. The procedure for a new Ludusavi version is in `agent/README.md`.
 
 > **The Android job (`android.yml`) runs on this same production host, so Gradle never runs on
 > the host.** A Gradle build executes third-party code: plugins, `kapt` processors, and the

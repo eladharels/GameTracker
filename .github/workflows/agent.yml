@@ -1,0 +1,215 @@
+# The Windows game-save agent (agent/, ROADMAP AG-3): build, unit tests, and an END-TO-END
+# backup on a real Windows machine: the backend and Postgres run on the same runner, the
+# agent pairs with them, scans, backs a game up with the pinned Ludusavi, and the stored
+# backup is checked from the database side.
+#
+# GitHub-HOSTED only (windows-latest). Never the self-hosted runner: that is the production
+# host, and this job downloads and runs a third-party binary (Ludusavi) by design.
+#
+# Ludusavi is pinned twice, and both pins live in agent/ludusavi.json: the release zip's
+# SHA-256 (checked here before anything is extracted; test/runtime.test.js holds this file's
+# LUDUSAVI_ZIP_SHA256 equal to it) and the exe's SHA-256 (embedded in the agent, which
+# refuses to run any other binary). The release publishes no checksums, so the first pin
+# was taken on a GitHub-hosted runner (trust on first use, recorded in agent/README.md).
+name: Windows agent
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'agent/**'
+      - '.github/workflows/agent.yml'
+      - 'index.js'
+      - 'services/**'
+      - 'migrations/**'
+      - 'openapi/**'
+      - 'db.js'
+      - 'rate-limits.js'
+      - 'settings-store.js'
+      - 'user-rules.js'
+      - 'schema-migrate.js'
+      - 'package.json'
+      - 'package-lock.json'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'agent/**'
+      - '.github/workflows/agent.yml'
+      - 'index.js'
+      - 'services/**'
+      - 'migrations/**'
+      - 'openapi/**'
+      - 'db.js'
+      - 'rate-limits.js'
+      - 'settings-store.js'
+      - 'user-rules.js'
+      - 'schema-migrate.js'
+      - 'package.json'
+      - 'package-lock.json'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-agent:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+      CI: 'true'
+      LUDUSAVI_ZIP_SHA256: 'f47a8ad8c708f01d2eb124704973beffab205e292f5287a10fc4a101f8d68706'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+
+      - name: Build and unit-test the agent
+        working-directory: agent
+        run: |
+          set -euo pipefail
+          # The image's own SDK; global.json takes any 10.0 feature band. If the image ever
+          # lacks one, this fails here, by name, rather than building with another major.
+          dotnet --list-sdks
+          dotnet --list-sdks | grep -q '^10\.0\.' || { echo "no .NET 10 SDK on this runner image"; exit 1; }
+          # CI=true turns on RestoreLockedMode: packages must match packages.lock.json.
+          dotnet restore GameTracker.Agent.sln
+          dotnet build GameTracker.Agent.sln -c Release --no-restore
+          dotnet test GameTracker.Agent.sln -c Release --no-build
+
+      - name: Download Ludusavi and check both pins
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          LUDUSAVI_DIR="${RUNNER_TEMP}/ludusavi"
+          rm -rf "${LUDUSAVI_DIR}" && mkdir -p "${LUDUSAVI_DIR}"
+          URL="$(node -e "process.stdout.write(require('./agent/ludusavi.json').zipUrl)")"
+          case "${URL}" in https://github.com/mtkennerly/ludusavi/releases/download/*) ;; *) echo "unexpected Ludusavi URL"; exit 1 ;; esac
+          ZIP="${LUDUSAVI_DIR}/ludusavi.zip"
+          curl -fsSL --retry 3 -o "${ZIP}" "${URL}"
+          # Hashes are read from stdin: Git Bash prefixes "\\" to the hash of a Windows path.
+          echo "downloaded zip sha256: $(sha256sum < "${ZIP}" | cut -d' ' -f1)"
+          echo "${LUDUSAVI_ZIP_SHA256}  ${ZIP}" | sha256sum -c -
+          # Cross-check with the digest GitHub computed when the asset was uploaded: it is
+          # independent of this download, so a pin taken from a tampered transfer would differ.
+          TAG="v$(node -e "process.stdout.write(require('./agent/ludusavi.json').version)")"
+          ASSET="$(basename "${URL}")"
+          gh api "repos/mtkennerly/ludusavi/releases/tags/${TAG}" \
+            --jq ".assets[] | select(.name == \"${ASSET}\") | \"\\(.digest // \"none\") \\(.updated_at)\"" > "${LUDUSAVI_DIR}/asset.txt"
+          read -r DIGEST UPDATED < "${LUDUSAVI_DIR}/asset.txt"
+          echo "GitHub asset digest: ${DIGEST} (uploaded ${UPDATED})"
+          if [ "${DIGEST}" = "none" ]; then
+            echo "::warning::GitHub records no digest for ${ASSET}; the pin rests on the first download alone."
+          else
+            test "${DIGEST}" = "sha256:${LUDUSAVI_ZIP_SHA256}" || { echo "the pinned zip hash is not GitHub's digest of the asset"; exit 1; }
+          fi
+          # Git Bash has no unzip; Windows' own bsdtar reads zip archives.
+          mkdir -p "${LUDUSAVI_DIR}/bin"
+          /c/Windows/System32/tar.exe -x -f "${ZIP}" -C "${LUDUSAVI_DIR}/bin" ludusavi.exe
+          EXE_SHA="$(sha256sum < "${LUDUSAVI_DIR}/bin/ludusavi.exe" | cut -d' ' -f1)"
+          PINNED="$(node -e "process.stdout.write(require('./agent/ludusavi.json').exeSha256)")"
+          echo "ludusavi.exe sha256: ${EXE_SHA}"
+          test "${EXE_SHA}" = "${PINNED}" || { echo "ludusavi.exe does not match agent/ludusavi.json exeSha256"; exit 1; }
+          echo "LUDUSAVI_EXE=${LUDUSAVI_DIR}/bin/ludusavi.exe" >> "$GITHUB_ENV"
+
+      - name: End-to-end backup against a backend on this runner
+        env:
+          PGHOST: localhost
+          PGPORT: '5432'
+          PGUSER: postgres
+          PGDATABASE: gametracker
+          JWT_SECRET: windows-agent-ci-secret-0123456789
+          ROOT_PASSWORD: windows-agent-ci-root-password
+          SESSION_COOKIE_INSECURE: '1'
+          SAVES_MIN_FREE_BYTES: '1'
+          PORT: '3000'
+        run: |
+          set -euo pipefail
+          W="${RUNNER_TEMP}/e2e"
+          rm -rf "${W}" && mkdir -p "${W}/settings" "${W}/saves" "${W}/cache" "${W}/agent"
+          echo '{}' > "${W}/settings/settings.json"
+
+          # Postgres: the runner's own install, a fresh cluster in RUNNER_TEMP, local trust only.
+          "${PGBIN}/initdb" -D "${W}/pg" -U postgres -A trust -E UTF8 > "${W}/initdb.log"
+          "${PGBIN}/pg_ctl" -D "${W}/pg" -o "-p 5432 -c listen_addresses=localhost" -l "${W}/pg.log" -w start
+          "${PGBIN}/createdb" gametracker
+
+          npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+          SETTINGS_DIR="${W}/settings" SAVES_DIR="${W}/saves" CACHE_DIR="${W}/cache" \
+            node index.js > "${W}/backend.log" 2>&1 &
+          for i in $(seq 1 60); do
+            curl -sf http://localhost:3000/api/health > /dev/null && break
+            sleep 1
+          done
+          curl -sf http://localhost:3000/api/health || { cat "${W}/backend.log"; exit 1; }
+
+          cd agent
+          dotnet publish src/GameTracker.Agent.Cli -c Release --no-restore -o "${W}/bin" > /dev/null
+          A=("${W}/bin/gt-agent.exe" --data-dir "${W}/agent" --ludusavi "${LUDUSAVI_EXE}")
+          # Native psql prints CRLF; strip the CR so `test "$(psqlq ...)" = "8"` compares text.
+          psqlq() { "${PGBIN}/psql" -Atqc "$1" | tr -d '\r'; }
+
+          # A custom game whose folder name holds glob characters, next to a DECOY file that
+          # the unescaped glob would also match. Only the real save may be backed up.
+          GAME="${W}/game-saves/My Game [GOTY]"
+          mkdir -p "${GAME}/slot1"
+          printf 'level 3\n' > "${GAME}/slot1/save.dat"
+          printf 'decoy!\n' > "${W}/game-saves/My Game G"
+
+          GT_AGENT_PASSWORD="${ROOT_PASSWORD}" "${A[@]}" pair --server http://localhost:3000 --user root --name "CI Windows"
+          test -s "${W}/agent/token.bin"
+          if grep -q gt_pat_ "${W}/agent/token.bin"; then echo "the token is stored in plain text"; exit 1; fi
+          "${A[@]}" add-custom "My Game [GOTY]" "${GAME}"
+          "${A[@]}" scan
+          "${A[@]}" status
+          KEY='custom:My Game [GOTY]'
+          test "$(psqlq "select save_bytes from agent_games where game_key = '${KEY}'")" = "8"
+
+          "${A[@]}" backup "${KEY}"
+          OUT="$("${A[@]}" backup "${KEY}")"
+          case "${OUT}" in *Unchanged*) ;; *) echo "a second backup uploaded again: ${OUT}"; exit 1 ;; esac
+          test "$(psqlq "select count(*) from save_backups where game_key = '${KEY}'")" = "1"
+
+          printf 'level 4\n' > "${GAME}/slot1/save.dat"
+          # Incompressible and over one 8 MiB chunk, so the next upload is sent in two.
+          head -c 9437184 /dev/urandom > "${GAME}/slot1/big.bin"
+          "${A[@]}" scan
+          "${A[@]}" backup "${KEY}"
+          test "$(psqlq "select count(*) from save_backups where game_key = '${KEY}'")" = "2"
+
+          # The newest stored blob holds the NEW save and nothing from the decoy.
+          SHA="$(psqlq "select sha256 from save_backups where game_key = '${KEY}' order by id desc limit 1")"
+          UID_="$(psqlq "select user_id from save_backups where game_key = '${KEY}' order by id desc limit 1")"
+          node ci/check-backup.js "${W}/saves/${UID_}/${SHA}" 'level 4' 'decoy!'
+          test "$(psqlq "select size_bytes > 8388608 from save_backups where sha256 = '${SHA}'")" = "t"
+
+          # A web-app command: a rescan is done and reported; a restore (AG-5) is refused.
+          AID="$(psqlq "select id from agents where name = 'CI Windows'")"
+          psqlq "insert into agent_commands(user_id, agent_id, kind, state, expires_at) values (${UID_}, ${AID}, 'rescan', 'pending', now() + interval '5 minutes')"
+          "${A[@]}" run --once
+          test "$(psqlq "select state from agent_commands where kind = 'rescan'")" = "succeeded"
+          test "$(psqlq "select summary->>'changed' from agents where id = ${AID}")" = "0"
+
+          # Revoking the token stops the agent (exit 3), and it says so.
+          psqlq "delete from api_tokens where id = (select token_id from agents where id = ${AID})"
+          set +e; "${A[@]}" run --once; CODE=$?; set -e
+          test "${CODE}" = "3"
+          echo "Windows agent end-to-end: OK"
+
+      - name: Backend log
+        if: failure()
+        run: cat "${RUNNER_TEMP}/e2e/backend.log" || true

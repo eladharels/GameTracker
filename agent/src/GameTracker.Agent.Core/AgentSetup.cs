@@ -1,0 +1,90 @@
+using GameTracker.Agent.Api;
+using GameTracker.Agent.Games;
+using GameTracker.Agent.Storage;
+
+namespace GameTracker.Agent;
+
+/// <summary>
+/// What the owner sets up: pairing, the game folders and the custom games. One copy for
+/// every host, so the CLI and the window (AG-3 part 2) cannot apply different rules.
+/// </summary>
+public static class AgentSetup
+{
+    /// <summary>Pairs, then keeps the token (DPAPI) and the pairing in settings.json.</summary>
+    public static async Task<PairResult> PairAsync(
+        AgentFiles files, ITokenStore tokens, HttpClient http, ServerAddress server,
+        string username, string password, string computerName, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(files);
+        ArgumentNullException.ThrowIfNull(tokens);
+        var paired = await Pairing.PairAsync(http, server, username, password, computerName, ct).ConfigureAwait(false);
+        try
+        {
+            tokens.Save(paired.Token);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
+        {
+            throw new IOException($"The token could not be saved on this computer ({e.Message}). {Pairing.MayBePaired}", e);
+        }
+        var settings = files.LoadSettings();
+        settings.Server = server.ToString();
+        settings.ComputerName = paired.AgentName;
+        settings.AgentId = paired.AgentId;
+        settings.Username = username.Trim().ToLowerInvariant();
+        files.SaveSettings(settings);
+        return paired;
+    }
+
+    /// <summary>Adds a folder whose sub-folders are games. Returns its full path.</summary>
+    public static string AddGameFolder(AgentFiles files, string folder)
+    {
+        ArgumentNullException.ThrowIfNull(files);
+        var full = CheckFolder(folder);
+        var settings = files.LoadSettings();
+        if (!settings.GameFolders.Contains(full, StringComparer.OrdinalIgnoreCase)) settings.GameFolders.Add(full);
+        files.SaveSettings(settings);
+        return full;
+    }
+
+    /// <summary>Adds (or replaces) a custom game backed up from one save folder.</summary>
+    public static CustomGame AddCustomGame(AgentFiles files, string name, string saveFolder)
+    {
+        ArgumentNullException.ThrowIfNull(files);
+        var clean = name?.Trim() ?? "";
+        if (InstalledGame.Create(GameSources.Custom, clean, clean) is null) throw new ArgumentException("That name cannot be used.");
+        var game = new CustomGame(clean, CheckFolder(saveFolder));
+        var settings = files.LoadSettings();
+        settings.CustomGames.RemoveAll(c => string.Equals(c.Name, clean, StringComparison.Ordinal));
+        settings.CustomGames.Add(game);
+        files.SaveSettings(settings);
+        return game;
+    }
+
+    /// <summary>A folder that exists and is not a drive, the user's whole profile, or one of
+    /// the system folders: backing one of those up by mistake would upload far more than
+    /// saves, and the 1 GB cap would be the only stop.</summary>
+    public static string CheckFolder(string? folder)
+    {
+        if (string.IsNullOrWhiteSpace(folder)) throw new ArgumentException("Name a folder.");
+        var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
+        if (!Directory.Exists(full)) throw new ArgumentException($"{full} does not exist.");
+        var refused = new[]
+        {
+            Path.GetPathRoot(full),
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+            Path.GetDirectoryName(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)),
+        };
+        foreach (var r in refused)
+        {
+            if (string.IsNullOrEmpty(r)) continue;
+            if (string.Equals(Path.TrimEndingDirectorySeparator(r), full, StringComparison.OrdinalIgnoreCase) || full.Length <= 3)
+            {
+                throw new ArgumentException($"{full} is too broad. Choose the game's own folder.");
+            }
+        }
+        return full;
+    }
+}

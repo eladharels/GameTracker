@@ -287,7 +287,7 @@ check('CI installs tools from a private dir, checksum-verified every run, and ne
         assert.ok(!/(?:\s|=)["']?\/tmp(?:\/|["'\s]|$)/m.test(run), `${where} uses a fixed /tmp path`);
         // ANY extraction of a downloaded archive, root install or not (android.yml review):
         // a pinned SHA-256 must be checked first, fed by name to sha256sum -c.
-        const extract = run.search(/\btar -x|\bunzip\b/);
+        const extract = run.search(/\btar(?:\.exe)? -x|\bunzip\b|Expand-Archive/);
         if (extract >= 0) {
           const verify = run.search(/sha256sum -c/);
           assert.ok(verify >= 0 && verify < extract, `${where} extracts an archive without checking a pinned SHA-256 first`);
@@ -379,6 +379,54 @@ check('every PR-triggered job is gated to same-repo PRs; no pull_request_target 
     }
   }
   assert.ok(WORKFLOW_FILES.includes('docker-build-deploy.yml'), 'the deploy workflow was not found -- the scan is broken');
+});
+
+// agent.yml downloads and RUNS a third-party binary (Ludusavi) by design, so it must never
+// reach the self-hosted runner, which is the production host. Its zip pin is the one in
+// agent/ludusavi.json -- the same file the agent embeds -- so the two cannot drift.
+check('the Windows agent workflow is GitHub-hosted and checks the Ludusavi pins from agent/ludusavi.json', () => {
+  const f = 'agent.yml';
+  assert.ok(WORKFLOW_FILES.includes(f), `${f} is missing`);
+  const wf = loadWorkflow(f);
+  assert.deepStrictEqual(wf.permissions, { contents: 'read' }, `${f} asks for more than read access`);
+  const text = fs.readFileSync(path.join(WORKFLOW_DIR, f), 'utf8');
+  assert.ok(!/secrets\.|git push|environment:/.test(text), `${f} can reach a secret or push`);
+  for (const [name, job] of Object.entries(wf.jobs)) {
+    assert.strictEqual(job['runs-on'], 'windows-latest', `${f} / ${name} does not run on GitHub-hosted Windows`);
+  }
+  const pin = JSON.parse(fs.readFileSync(path.join(ROOT, 'agent/ludusavi.json'), 'utf8'));
+  // Not the all-zero placeholder an upgrade uses on its branch: that must never merge
+  // (CISO review, AG-3 part 1). The agent refuses it too (LudusaviPin.IsSha256).
+  for (const k of ['zipSha256', 'exeSha256']) {
+    assert.ok(/^[0-9a-f]{64}$/.test(pin[k]) && /[1-9a-f]/.test(pin[k]), `agent/ludusavi.json ${k} is not a real SHA-256`);
+  }
+  const job = wf.jobs['windows-agent'];
+  assert.strictEqual(job.env.LUDUSAVI_ZIP_SHA256, pin.zipSha256, `${f}'s LUDUSAVI_ZIP_SHA256 is not agent/ludusavi.json's zipSha256`);
+  const run = job.steps.map(stepRun).join('\n');
+  assert.ok(/exeSha256/.test(run) && /ludusavi\.exe does not match/.test(run), `${f} does not check the exe against its pin`);
+});
+
+// The agent's .NET, like the images' Node: a supported LTS, never one past its end of
+// support. .NET 8 ended 2026-11-10, which is why AG-3 shipped on 10. Raise the floor when
+// .NET 10 reaches its end (2028-11-14): no test notices a date by itself.
+check('the Windows agent targets a supported .NET (floor 10)', () => {
+  const MIN_DOTNET_MAJOR = 10;
+  // Every project under agent/, found rather than listed: a new one (the part-2 window)
+  // must not escape the floor because nobody added it here.
+  const projects = [];
+  (function walk(dir) {
+    for (const e of fs.readdirSync(path.join(ROOT, dir), { withFileTypes: true })) {
+      if (e.isDirectory() && !['bin', 'obj'].includes(e.name)) walk(path.join(dir, e.name));
+      else if (e.isFile() && e.name.endsWith('.csproj')) projects.push(path.join(dir, e.name));
+    }
+  })('agent');
+  assert.ok(projects.length >= 3, `found only ${projects.length} agent projects`);
+  for (const p of projects) {
+    const tfm = /<TargetFramework>net(\d+)\.0(?:-windows)?<\/TargetFramework>/.exec(fs.readFileSync(path.join(ROOT, p), 'utf8'));
+    assert.ok(tfm && Number(tfm[1]) >= MIN_DOTNET_MAJOR, `${p} targets an unsupported .NET`);
+  }
+  const sdk = JSON.parse(fs.readFileSync(path.join(ROOT, 'agent/global.json'), 'utf8')).sdk.version;
+  assert.ok(Number(sdk.split('.')[0]) >= MIN_DOTNET_MAJOR, `agent/global.json pins SDK ${sdk}`);
 });
 
 // android.yml builds third-party code (Gradle plugins, kapt processors, lint jars) on the
