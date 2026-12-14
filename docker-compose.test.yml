@@ -58,6 +58,7 @@ services:
     volumes:
       - ${SMOKE_DATA_DIR:-/tmp/gametracker-smoke-data}/settings.json:/app/settings.json
       - ${SMOKE_DATA_DIR:-/tmp/gametracker-smoke-data}/sent_notifications.json:/app/sent_notifications.json
+      - ${SMOKE_DATA_DIR:-/tmp/gametracker-smoke-data}/saves:/app/saves
     environment:
       - PORT=3000
       - NODE_ENV=production
@@ -67,6 +68,7 @@ services:
       - PGUSER=gametracker
       - PGPASSWORD=smoke-test-not-a-real-password
       - CACHE_DIR=/app/cache
+      - SAVES_DIR=/app/saves
       - IGDB_CLIENT_ID=${IGDB_CLIENT_ID:-smoke-test-dummy}
       - IGDB_BEARER_TOKEN=${IGDB_BEARER_TOKEN:-smoke-test-dummy}
       - RAWG_API_KEY=${RAWG_API_KEY:-smoke-test-dummy}

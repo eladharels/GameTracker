@@ -1507,6 +1507,189 @@ paths:
         '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '429': { $ref: '#/components/responses/RateLimited' }
 
+  /agent/uploads:
+    post:
+      tags: [agent]
+      operationId: createSaveUpload
+      x-implemented: true
+      x-required-scope: agent
+      summary: Start uploading one save backup
+      description: |
+        Declares the backup's size and SHA-256 before any byte is sent, so the owner's
+        quota (5 GB) and the server's free-disk floor are checked first. The answer says
+        how many chunks to send and how large each one is; every chunk but the last is
+        exactly `chunkSize` bytes.
+
+        The server never answers "already stored": it hashes what it receives and keeps
+        one copy per owner and content on its own. At most 3 uploads per computer at once;
+        an upload with no chunk for an hour expires.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SaveUploadCreate' }
+      responses:
+        '201':
+          description: Started.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SaveUpload' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: |
+            `quota_exceeded`: the backup would take the owner past their quota. `conflict`:
+            this computer already has 3 uploads in progress.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '503': { $ref: '#/components/responses/StorageUnavailable' }
+
+  /agent/uploads/{uploadId}:
+    parameters:
+      - $ref: '#/components/parameters/UploadId'
+    delete:
+      tags: [agent]
+      operationId: abortSaveUpload
+      x-implemented: true
+      x-required-scope: agent
+      summary: Abandon an upload
+      description: Frees its quota reservation and its staged bytes. Only the computer that started it may.
+      responses:
+        '204':
+          description: Abandoned.
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/StorageUnavailable' }
+
+  /agent/uploads/{uploadId}/chunks/{index}:
+    parameters:
+      - $ref: '#/components/parameters/UploadId'
+      - name: index
+        in: path
+        required: true
+        description: Zero-based chunk number, below the upload's `chunkCount`.
+        schema: { type: integer, minimum: 0, maximum: 9999 }
+    put:
+      tags: [agent]
+      operationId: putSaveUploadChunk
+      x-implemented: true
+      x-required-scope: agent
+      summary: Send one chunk
+      description: |
+        The raw bytes, exactly `chunkSize` long (the last chunk: the remainder). Sending a
+        chunk again replaces it, so a retry after a dropped connection is safe. Each chunk
+        extends the upload's expiry by an hour.
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, contentMediaType: application/octet-stream }
+      responses:
+        '204':
+          description: Stored.
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '503': { $ref: '#/components/responses/StorageUnavailable' }
+
+  /agent/uploads/{uploadId}/complete:
+    parameters:
+      - $ref: '#/components/parameters/UploadId'
+    post:
+      tags: [agent]
+      operationId: completeSaveUpload
+      x-implemented: true
+      x-required-scope: agent
+      summary: Finish an upload and store the backup
+      description: |
+        Every chunk must have arrived. The server hashes the bytes it received; if the
+        size or SHA-256 differs from what was declared the upload is discarded (`400`,
+        field `sha256`) and a new one must be started.
+      responses:
+        '201':
+          description: Stored.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SaveBackup' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/StorageUnavailable' }
+
+  /agent/backups:
+    get:
+      tags: [agent]
+      operationId: listSaveBackups
+      x-implemented: true
+      x-required-scope: agent
+      summary: List the owner's save backups
+      description: |
+        Newest first, at most 500. Backups belong to the ACCOUNT, not the computer: any of
+        the owner's paired computers sees all of them, so a new PC can restore an old
+        one's saves.
+      parameters:
+        - name: gameKey
+          in: query
+          required: false
+          description: Only this game's backups.
+          schema: { type: string, minLength: 1, maxLength: 200 }
+      responses:
+        '200':
+          description: The backups.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    maxItems: 500
+                    items: { $ref: '#/components/schemas/SaveBackup' }
+                additionalProperties: false
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /agent/backups/{backupId}/content:
+    parameters:
+      - name: backupId
+        in: path
+        required: true
+        schema: { type: integer, minimum: 1 }
+    get:
+      tags: [agent]
+      operationId: downloadSaveBackup
+      x-implemented: true
+      x-required-scope: agent
+      summary: Download a backup's bytes
+      description: |
+        Exactly the bytes that were uploaded; the server never opens them. The
+        `X-Content-SHA256` header carries the stored hash: verify it before restoring.
+        Another account's backup is a `404`, the same as one that does not exist.
+      responses:
+        '200':
+          description: The archive.
+          headers:
+            X-Content-SHA256:
+              description: The SHA-256 the server computed when the backup was stored.
+              schema: { type: string, pattern: '^[0-9a-f]{64}$' }
+          content:
+            application/octet-stream:
+              schema: { type: string, contentMediaType: application/octet-stream }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/StorageUnavailable' }
+
 components:
 
   securitySchemes:
@@ -1521,6 +1704,14 @@ components:
 
         v1 session JWTs are not accepted by v2 — a JWT carries no scope, so honouring one
         would make the admin boundary bypassable by logging in with a password.
+
+  parameters:
+    UploadId:
+      name: uploadId
+      in: path
+      required: true
+      description: Returned by createSaveUpload; 32 hex characters, unguessable.
+      schema: { type: string, pattern: '^[0-9a-f]{32}$' }
 
   responses:
     Unauthorized:
@@ -1581,6 +1772,18 @@ components:
         application/problem+json:
           schema: { $ref: '#/components/schemas/Problem' }
 
+    StorageUnavailable:
+      description: |
+        `storage_unavailable`: the server has no save storage configured, the volume is
+        not writable, or it is too low on disk space to accept this backup. Try later.
+      headers:
+        Retry-After:
+          description: Seconds to wait, when the server suggests one.
+          schema: { type: integer }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+
     BadRequest:
       description: The request was malformed or failed validation. `code` says which class of problem; `errors` names the fields.
       content:
@@ -1633,7 +1836,7 @@ components:
           description: |
             The machine-readable class. v1 had no equivalent, so a client could not tell
             a validation failure from an unknown user without matching on English.
-          enum: [validation, unauthenticated, forbidden, not_found, unknown_users, not_shared, not_in_backlog, conflict, rate_limited, payload_too_large, provider_unavailable, settings_unreadable, internal]
+          enum: [validation, unauthenticated, forbidden, not_found, unknown_users, not_shared, not_in_backlog, conflict, rate_limited, payload_too_large, quota_exceeded, storage_unavailable, provider_unavailable, settings_unreadable, internal]
           x-expose:
             # Must agree with PROBLEMS[code].expose in services/problem.js for every code
             # that exists there; the CI gate asserts it. The four codes with no v1
@@ -1655,6 +1858,9 @@ components:
             rate_limited: true
             # The limit is the operation's own, published in its description.
             payload_too_large: true
+            # Both say what to do (delete old backups; try later) and name nothing internal.
+            quota_exceeded: true
+            storage_unavailable: true
             provider_unavailable: false
             settings_unreadable: false
             internal: false
@@ -2466,6 +2672,49 @@ components:
         ludusaviTitle: { type: [string, 'null'], maxLength: 200 }
         hasSaves: { type: boolean, default: false }
         saveBytes: { type: [integer, 'null'], minimum: 0 }
+      additionalProperties: false
+
+    SaveTrigger:
+      type: string
+      description: Why the backup was taken.
+      enum: [manual, scheduled, after_exit, before_restore]
+
+    SaveUploadCreate:
+      type: object
+      required: [gameKey, gameName, sizeBytes, sha256]
+      properties:
+        gameKey: { type: string, minLength: 1, maxLength: 200, description: The same key the games report uses. }
+        gameName: { type: string, minLength: 1, maxLength: 200 }
+        sizeBytes: { type: integer, minimum: 1, maximum: 1073741824, description: At most 1 GiB. }
+        sha256: { type: string, pattern: '^[0-9a-fA-F]{64}$' }
+        trigger: { $ref: '#/components/schemas/SaveTrigger' }
+        sourceRoot: { type: [string, 'null'], maxLength: 260, description: Where on the computer the saves were found, for display. }
+      additionalProperties: false
+
+    SaveUpload:
+      type: object
+      required: [uploadId, chunkSize, chunkCount, expiresAt]
+      properties:
+        uploadId: { type: string, pattern: '^[0-9a-f]{32}$' }
+        chunkSize: { type: integer, minimum: 1 }
+        chunkCount: { type: integer, minimum: 1, maximum: 128 }
+        expiresAt: { type: string, format: date-time }
+      additionalProperties: false
+
+    SaveBackup:
+      type: object
+      required: [id, gameKey, gameName, sizeBytes, sha256, agentName, sourceRoot, trigger, pinned, createdAt]
+      properties:
+        id: { type: integer }
+        gameKey: { type: string, maxLength: 200 }
+        gameName: { type: string, maxLength: 200 }
+        sizeBytes: { type: integer, minimum: 1 }
+        sha256: { type: string, pattern: '^[0-9a-f]{64}$' }
+        agentName: { type: [string, 'null'], description: The computer that made it, as named when it was stored. }
+        sourceRoot: { type: [string, 'null'], maxLength: 260 }
+        trigger: { $ref: '#/components/schemas/SaveTrigger' }
+        pinned: { type: boolean }
+        createdAt: { type: string, format: date-time }
       additionalProperties: false
 
     Job:

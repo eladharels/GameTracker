@@ -2096,7 +2096,7 @@ checkAsync('v2: an agent token passes no guard but its own, and others cannot pa
       }
     }
   }
-  assert.strictEqual(agentRoutes, 3, 'the agent route count changed');
+  assert.strictEqual(agentRoutes, 9, 'the agent route count changed');
   const authService = require('../services/auth');
   for (const scope of ['self', 'instance']) {
     assert.notStrictEqual(authService.scopeForJob({ scope }), 'agent');
@@ -2123,6 +2123,61 @@ checkAsync('v2 agent routes act as the TOKEN\'s computer, never one named in the
     await call('put', '/agent/games');
   } finally { Object.assign(agentsService, real); }
   assert.deepStrictEqual(seen.map((c) => c[1]), [42, 42, 42], 'an agent route used an id other than the token\'s');
+});
+
+checkAsync('v2 save routes act as the TOKEN\'s computer, and the download is never cacheable (AG-2b part 2)', async () => {
+  const saves = require('../services/saves');
+  const names = ['createUpload', 'putChunk', 'completeUpload', 'abortUpload', 'listForAgent', 'openForAgent'];
+  const real = Object.fromEntries(names.map((n) => [n, saves[n]]));
+  const seen = [];
+  const fs = require('fs');
+  const os = require('os');
+  const path = require('path');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-dl-'));
+  const file = path.join(tmp, 'blob');
+  fs.writeFileSync(file, 'abc');
+  saves.createUpload = async (t) => { seen.push(t); return { uploadId: 'x' }; };
+  saves.putChunk = async (t) => { seen.push(t); };
+  saves.completeUpload = async (t) => { seen.push(t); return { id: 1 }; };
+  saves.abortUpload = async (t) => { seen.push(t); };
+  saves.listForAgent = async (t) => { seen.push(t); return []; };
+  saves.openForAgent = async (t) => { seen.push(t); return { file, sizeBytes: 3, sha256: 'a'.repeat(64) }; };
+  let dl;
+  try {
+    const call = async (method, p, params) => {
+      const handler = routeChain(v2Stack(), method, p).stack.slice(-1)[0].handle;
+      const res = v2Res();
+      res.set = function set(h) { this.headers = { ...(this.headers || {}), ...h }; return this; };
+      handler({ auth: { tokenId: 42, scopes: ['agent'] }, user: { id: 7 }, query: {},
+        body: Buffer.from('x'), params: { uploadId: 'f'.repeat(32), index: '0', backupId: '5', ...params } }, res);
+      await new Promise((r) => setImmediate(r));
+      return res;
+    };
+    await call('post', '/agent/uploads');
+    await call('put', '/agent/uploads/:uploadId/chunks/:index');
+    await call('post', '/agent/uploads/:uploadId/complete');
+    await call('delete', '/agent/uploads/:uploadId');
+    await call('get', '/agent/backups');
+    // The download pipes into res; give it a writable sink.
+    const { PassThrough } = require('stream');
+    const handler = routeChain(v2Stack(), 'get', '/agent/backups/:backupId/content').stack.slice(-1)[0].handle;
+    const sink = new PassThrough();
+    const chunks = [];
+    sink.on('data', (c) => chunks.push(c));
+    sink.set = function set(h) { this.headers = h; return this; };
+    handler({ auth: { tokenId: 42, scopes: ['agent'] }, params: { backupId: '5' } }, sink);
+    await new Promise((r) => sink.on('end', r));
+    dl = { headers: sink.headers, body: Buffer.concat(chunks).toString() };
+  } finally {
+    Object.assign(saves, real);
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+  assert.deepStrictEqual(seen, [42, 42, 42, 42, 42, 42], 'a save route used an id other than the token\'s');
+  assert.strictEqual(dl.body, 'abc');
+  assert.strictEqual(dl.headers['Cache-Control'], 'private, no-store');
+  assert.strictEqual(dl.headers['Content-Type'], 'application/octet-stream');
+  assert.strictEqual(dl.headers['X-Content-SHA256'], 'a'.repeat(64));
+  assert.strictEqual(dl.headers['Content-Length'], '3');
 });
 
 checkAsync('a password SESSION never holds the agent scope (it would pass requireAgentScope)', async () => {

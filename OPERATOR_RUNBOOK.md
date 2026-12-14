@@ -14,6 +14,29 @@ docker compose -f docker-compose.yaml exec backend node <script> [args]
 
 ---
 
+## AG-2b: game-save backups (the Windows agent)
+
+The deploy job creates `/home/docker/gametracker/saves` (owner 1000:1000, mode 0700) and
+mounts it at `/app/saves`. Nothing else is needed for it to work, but three things are yours:
+
+1. **The external reverse proxy's body limit.** An agent uploads saves in 8 MiB chunks to
+   `PUT /api/v2/agent/uploads/<id>/chunks/<n>`. The frontend's nginx allows 9 MB on exactly
+   that path. A proxy in front of it (Cloudflare, Nginx Proxy Manager, Traefik...) must allow
+   at least 9 MB too, or every upload fails with the PROXY's 413. Cloudflare's free plan
+   allows 100 MB per request, which is enough. Allow it on that path only if your proxy can.
+2. **Disk.** Each account may store 5 GB, and an upload is refused while the volume would
+   drop below 5 GB free (UP-25's floor). Watch it with
+   `du -sh /home/docker/gametracker/saves` and `df -h /home/docker/gametracker`.
+3. **Backups of the backups.** The directory is deliberately outside `data/`. Include it in
+   your host backup if you want saves to survive losing the disk. Files are named
+   `<user id>/<sha256>`; the rows describing them are in Postgres (`save_backups`), so back
+   up both together.
+
+Never delete files inside it by hand: the hourly sweeper removes only files no row points
+at, and a row whose file is gone answers 404 to a restore.
+
+---
+
 ## UP-25: after the full disk (2026-09-26)
 
 On 2026-09-26 the host's `/` reached **100%, with 0 bytes free**. It was mostly BuildKit build

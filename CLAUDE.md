@@ -157,6 +157,13 @@ GameTracker/
 │   │                               #   Agent-side calls take req.auth.tokenId, never an id from
 │   │                               #   the request. Everything the agent sends is validated in
 │   │                               #   shape and bounded (R8)
+│   ├── saves.js                    # Save backups (AG-2b part 2, R3/R7): chunked upload (8 MiB
+│   │                               #   chunks, 1 GiB max, 3 in flight per computer), the SERVER's
+│   │                               #   hash decides, one blob per owner+content under SAVES_DIR,
+│   │                               #   quota (5 GB) + free-disk floor (5 GB) checked BEFORE a byte
+│   │                               #   arrives, owner-only download, delete, and the hourly
+│   │                               #   sweeper. Paths are built only from an integer user id and
+│   │                               #   a server-computed hash. Never opens an archive
 │   ├── session.js                  # The BROWSER session (SEC-14): issue/verify the 12h JWT,
 │   │                               #   the __Host-gt_session cookie strings, the cookie parser,
 │   │                               #   the CSRF rule and the session view. The one owner: the
@@ -347,7 +354,8 @@ GameTracker/
 │   └── v1-shapes.js                # The published v1 key sets, ONE copy shared by the pins,
 │                                   #   the Android gate and library-shape.test.js
 ├── schema-migrate.js               # Ordered transactional migration runner (fatal on error)
-├── migrations/                     # Numbered .sql schema migrations. 008 adds agents and
+├── migrations/                     # Numbered .sql schema migrations. 009 adds save_backups
+│                                   #   and save_uploads. 008 adds agents and
 │                                   #   agent_games (the Windows agent). 007 widens the
 │                                   #   api_tokens.scopes CHECK by '["agent"]' alone. 006 adds
 │                                   #   sent_reminders (the reminder dedupe log). 005 adds
@@ -536,7 +544,7 @@ GameTracker/
 │                                   #   node:18-slim /health answered 200 while EVERY MCP
 │                                   #   call returned -32700 for a full deploy cycle
 ├── openapi/
-│   └── gametracker-v2.yaml         # The v2 contract, OpenAPI 3.1, 38 operations, ALL of them
+│   └── gametracker-v2.yaml         # The v2 contract, OpenAPI 3.1, 44 operations, ALL of them
 │                                   #   now live (`x-implemented: true`). It is the SOURCE for
 │                                   #   the routes, not a description of them: the drift gate in
 │                                   #   api-surface.test.js fails if an operation is marked
@@ -608,7 +616,7 @@ GameTracker/
 >
 > The spec is the SOURCE: an operation marked `x-implemented: true` in
 > `openapi/gametracker-v2.yaml` must exist on the router, and every v2 route must be such an
-> operation. Both directions are enforced. All 38 are now implemented, so the practical
+> operation. Both directions are enforced. All 44 are now implemented, so the practical
 > effect is that a NEW v2 route requires a spec change first.
 >
 > **`requireAdminScope` is repeated per admin route, never applied with a path-scoped
@@ -627,7 +635,7 @@ GameTracker/
 > it would silently demote a game already in the library on every re-add.
 
 > **Every new route must be added to `test/api-surface.test.js`.** It walks the live Express
-> router and asserts the authorization tier of all 92 routes — public / auth / browser-session /
+> router and asserts the authorization tier of all 100 routes — public / auth / browser-session /
 > owner-or-admin / admin / self-only / pat / pat-library / pat-agent / pat-admin — derived from the middleware chain, not from the path. CI
 > fails on a route that is not in the inventory, on a tier that changed, and on any
 > unauthenticated route outside the two-item allowlist (`GET /api/health`,
@@ -793,8 +801,19 @@ GameTracker/
 | `agents` | One paired Windows computer. `token_id` is UNIQUE, FK to `api_tokens` **ON DELETE CASCADE**: the computer's identity IS its token, so revoking the token unpairs it. `user_id` cascades with the account. `last_seen_at` decides "online" (90 s, `services/agents.js#ONLINE_WINDOW_MS`). `summary` is the last heartbeat's validated counts (JSONB) |
 | `agent_games` | What the computer reported as installed. Replaced wholesale by each report; `(agent_id, game_key)` primary key; `game_key` is TEXT; cascades with the agent and the account |
 
+### `save_backups` and `save_uploads` (migration 009, ROADMAP AG-2b part 2)
+| Table | Notes |
+|---|---|
+| `save_backups` | One stored backup. Belongs to the ACCOUNT: `agent_id` is **ON DELETE SET NULL** (unpairing keeps the backups; `agent_name` remembers which computer made it), `user_id` cascades. `sha256` is the SERVER's hash and names the file `<SAVES_DIR>/<user_id>/<sha256>`, so two backups of identical content share one file |
+| `save_uploads` | An upload in progress: an unguessable 32-hex id, the declared size and hash, `received` chunk indexes, `expires_at` (an hour after the last chunk). Cascades with the computer AND the account; the sweeper deletes the staging files the cascade cannot |
+
+> **A cascade removes rows, never files.** The hourly sweeper (`services/saves.js#sweep`,
+> scheduled in `index.js`) is what reclaims the disk: expired uploads, staging files with no
+> row (older than 10 minutes), and blobs no backup points at. Everything that adds or
+> removes a blob holds `pg_advisory_xact_lock(LOCKS.SAVE_BLOBS, user_id)`.
+
 > Nothing for the agent goes on `user_games` (its `SELECT *` feeds the frozen v1 response).
-> Backups (`save_backups`) and remote commands (`agent_commands`) arrive in AG-2b's later parts.
+> Remote commands (`agent_commands`) arrive in AG-2b part 3.
 
 ### `user_shares`
 | Column | Type | Notes |
@@ -1027,7 +1046,18 @@ The `resolveApiKey(envName)` helper checks `settings.json → apikeys` first, th
 - **Request bodies**: `express.json()`'s 100 kB default everywhere, with ONE exception:
   `PUT /api/v2/agent/games` (a computer's installed-games list) is parsed on its own route at
   1 MB, AFTER the agent token and the rate limit (`LARGE_JSON_ROUTES` in `index.js`). A new
-  exception is a reviewed decision; save uploads will be raw chunks on their own route (R7)
+  exception is a reviewed decision. The second: a save-backup CHUNK,
+  `PUT /api/v2/agent/uploads/:id/chunks/:n`, raw bytes up to 8 MiB, parsed after
+  `requireAgentScope` (pinned in `test/api-surface.test.js`). nginx allows it 9 MB through
+  its own regex location; every other route keeps nginx's 1 MB. An external reverse proxy in
+  front must allow the same, or uploads fail with its 413 (`OPERATOR_RUNBOOK.md`)
+- **Save backups (AG-2b part 2)**: stored under `SAVES_DIR` (`/home/docker/gametracker/saves`
+  on the host, 1000:1000 0700, prepared by the deploy job; unset = every save operation is
+  503 `storage_unavailable`). The browser lists and deletes them through
+  `GET /api/user/me/backups` and `DELETE /api/user/me/backups/:id` (browser-session); a paired
+  computer uploads, lists and downloads through `/api/v2/agent/uploads` and
+  `/api/v2/agent/backups`. Downloads are `Cache-Control: private, no-store` with no file
+  extension in the URL (Cloudflare caches by extension, MOB-46)
 - **Paired computers (ROADMAP AG-2b)**: `GET/POST /api/user/me/agents` and
   `DELETE /api/user/me/agents/:agentId` are narrow-door v1 routes at tier `browser-session`:
   pairing mints a non-expiring token, so a library PAT reaching v1 (the Android app's, the
@@ -1209,7 +1239,8 @@ smoke-test  (needs: build-images + secret-scan + semgrep + frontend-quality)
        MCP:      POST http://127.0.0.1:3199/mcp → a real `initialize` handshake
        E2E:      a REAL PAT minted in the stack → v2 401/read/write, and MCP `whoami`
                  through to the backend (UP-7)
-       The seven test/integration/ suites against the real Postgres
+       The nine test/integration/ suites against the real Postgres, and a save backup
+       uploaded in chunks and downloaded through nginx (AG-2b)
        Teardown: if: always() — guaranteed cleanup
 
 deploy  (needs: ALL 8 upstream jobs)   [push to main ONLY — see the guard below]
@@ -1375,7 +1406,7 @@ cleanup-pr-images  (needs: build-images + the 3 Trivy jobs + smoke-test + deploy
 | Vite build | `frontend-quality` | Build failure |
 | `npm test` | `frontend-quality` | Any failed assertion in `test/helpers.test.js`, `test/runtime.test.js`, `test/api-surface.test.js`, `test/api-contract.test.js` or `test/openapi.test.js` |
 | ESLint (backend) | `frontend-quality` | Any error from `eslint.config.mjs`. **`no-undef` is the one that earns its keep**: a refactor deleted two `const` declarations whose every reference sat inside a try/catch, and the DRM cache silently stopped working for a whole deploy cycle |
-| Smoke test | `smoke-test` | Backend health ≠ 200, frontend ≠ 200, the MCP `initialize` handshake not returning a RESULT, an unauthenticated `/api/user/:u/stats` answering anything but 401, any of the seven `test/integration/` suites failing against the real Postgres, or the end-to-end check with a REAL library-scoped PAT minted in the stack (v2 401/read/write, MCP `whoami` through to the backend) failing (UP-7), or `/download/gametracker.apk` not served as that exact file with its download headers while other `/download/` paths are not 404 (MOB-40). Scratch files live in a per-run `mktemp -d` (`SMOKE_TMP`), never a fixed `/tmp` path on this production host |
+| Smoke test | `smoke-test` | Backend health ≠ 200, frontend ≠ 200, the MCP `initialize` handshake not returning a RESULT, an unauthenticated `/api/user/:u/stats` answering anything but 401, any of the nine `test/integration/` suites failing against the real Postgres, or the end-to-end check with a REAL library-scoped PAT minted in the stack (v2 401/read/write, MCP `whoami` through to the backend) failing (UP-7), or `/download/gametracker.apk` not served as that exact file with its download headers while other `/download/` paths are not 404 (MOB-40). Scratch files live in a per-run `mktemp -d` (`SMOKE_TMP`), never a fixed `/tmp` path on this production host |
 | `npm test` (MCP) | `frontend-quality` | Any failed assertion in `mcp/test/tools.test.js` — the tool inventory is pinned there like the route tiers are |
 | `npm test` (frontend) | `frontend-quality` | Any failed component test in `frontend/src/*.test.jsx` (Vitest + jsdom): the detail dialog's focus handling, the login page's errors and session notice, stale search responses (FE-2), the library's crack checks, status rollback and card accessibility (FE-1/5/6), keyboard backlog reordering and whole-backlog positions (FE-23/24), the undo window and refetch races (REV-5), the shared library's stale answers (REV-6), and a page whose code fails to load or blocked storage never blanking the app (REV-4/6) |
 

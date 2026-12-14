@@ -46,6 +46,7 @@ const jobRunner = require('./services/job-runner');
 const usersService = require('./services/users');
 const authService = require('./services/auth');
 const agentsService = require('./services/agents');
+const savesService = require('./services/saves');
 // The browser session cookie (SEC-14). Its mode is decided ONCE, at startup, and a typo in
 // SESSION_COOKIE_INSECURE is fatal rather than silently picking either (sign-off cond. 10).
 const sessionService = require('./services/session');
@@ -554,6 +555,18 @@ if (isServerProcess) {
     }
   }, 30000);
 }
+
+// Save backups (AG-2b part 2): a database cascade removes rows, never files, so this is
+// what reclaims the disk after an unpaired computer's abandoned upload or a deleted
+// account. Hourly, and once shortly after startup; server process only.
+function sweepSaves(label) {
+  schemaReady
+    .then(() => savesService.sweep())
+    .then((s) => { if (!s.skipped && (s.uploads || s.staging || s.blobs)) console.log(`[Saves] ${label}: removed ${s.uploads} expired uploads, ${s.staging} staging files, ${s.blobs} unreferenced blobs`); })
+    .catch((err) => console.error(`[Saves] ${label} failed:`, err.message));
+}
+scheduleWhenServer('23 * * * *', () => sweepSaves('hourly sweep'));
+if (isServerProcess) setTimeout(() => sweepSaves('startup sweep'), 60000);
 
 // Admin: manually trigger CrackWatch cache refresh
 app.post('/api/admin/refresh-crackwatch-cache', authRequired, requirePermission('can_manage_users'), async (req, res) => {
@@ -2384,6 +2397,76 @@ v2Router.put('/agent/games', requireAgentScope, agentGamesLimit, express.json({ 
     .catch((err) => v2.send(res, err, { log: '[v2] agent games report failed:' }));
 });
 
+// --- save backups: upload in chunks, list, download (AG-2b part 2, R3 + R7) ----------
+// Every route is the token's computer's; an upload is bound to the computer that
+// created it, and backups are the OWNER's (any of their computers may list and download
+// them -- a restore on a new PC needs the old one's).
+
+// POST /api/v2/agent/uploads — declare size and hash; quota and disk floor checked here.
+v2Router.post('/agent/uploads', requireAgentScope, agentReportLimit, (req, res) => {
+  savesService.createUpload(req.auth.tokenId, req.body)
+    .then((result) => res.status(201).json(result))
+    .catch((err) => v2.send(res, err, { log: '[v2] upload create failed:' }));
+});
+
+// PUT /api/v2/agent/uploads/:uploadId/chunks/:index — raw bytes, at most one chunk. The
+// parser runs AFTER the token and scope checks, so nobody unauthenticated gets a chunk
+// buffered; nginx streams it through (proxy_request_buffering off, frontend/nginx.conf).
+v2Router.put('/agent/uploads/:uploadId/chunks/:index', requireAgentScope,
+  express.raw({ type: () => true, limit: savesService.CHUNK_SIZE }), (req, res) => {
+    savesService.putChunk(req.auth.tokenId, req.params.uploadId, req.params.index, req.body)
+      .then(() => res.status(204).end())
+      .catch((err) => v2.send(res, err, { log: '[v2] upload chunk failed:' }));
+  });
+
+// POST /api/v2/agent/uploads/:uploadId/complete — the server hashes what it received.
+v2Router.post('/agent/uploads/:uploadId/complete', requireAgentScope, (req, res) => {
+  savesService.completeUpload(req.auth.tokenId, req.params.uploadId)
+    .then((backup) => res.status(201).json(backup))
+    .catch((err) => v2.send(res, err, { log: '[v2] upload complete failed:' }));
+});
+
+// DELETE /api/v2/agent/uploads/:uploadId — abandon an upload and free its reservation.
+v2Router.delete('/agent/uploads/:uploadId', requireAgentScope, (req, res) => {
+  savesService.abortUpload(req.auth.tokenId, req.params.uploadId)
+    .then(() => res.status(204).end())
+    .catch((err) => v2.send(res, err, { log: '[v2] upload abort failed:' }));
+});
+
+// GET /api/v2/agent/backups — the owner's backups, newest first, optionally one game.
+v2Router.get('/agent/backups', requireAgentScope, (req, res) => {
+  const gameKey = typeof req.query.gameKey === 'string' ? req.query.gameKey : undefined;
+  savesService.listForAgent(req.auth.tokenId, { gameKey })
+    .then((backups) => res.json({ data: backups }))
+    .catch((err) => v2.send(res, err, { log: '[v2] backup list failed:' }));
+});
+
+// GET /api/v2/agent/backups/:backupId/content — the stored bytes, exactly as uploaded.
+// No file extension in the URL and `no-store`: Cloudflare caches by extension and
+// overrides headers (MOB-46), and a cached save would serve one owner's file to a later
+// request for the same URL. The hash goes in a header so the agent verifies before use.
+v2Router.get('/agent/backups/:backupId/content', requireAgentScope, (req, res) => {
+  const id = parseRouteId(req.params.backupId);
+  if (id === null) return v2.send(res, { code: SVC.NOT_FOUND, message: 'no such backup' });
+  savesService.openForAgent(req.auth.tokenId, id)
+    .then(({ file, sizeBytes, sha256 }) => {
+      res.set({
+        'Content-Type': 'application/octet-stream',
+        'Content-Length': String(sizeBytes),
+        'Cache-Control': 'private, no-store',
+        'Content-Disposition': `attachment; filename="backup-${id}.bin"`,
+        'X-Content-SHA256': sha256,
+      });
+      const stream = fs.createReadStream(file);
+      stream.on('error', (err) => {
+        console.error('[v2] backup download failed:', err.message);
+        res.destroy(err);
+      });
+      stream.pipe(res);
+    })
+    .catch((err) => v2.send(res, err, { log: '[v2] backup download failed:' }));
+});
+
 // An unknown /api/v2 path, answered in v2's format. Without this the app-level
 // terminal handler replies `{"error":"Not found"}` as application/json — the v1
 // envelope, on a surface whose entire contract says problem+json, so a generated
@@ -2741,6 +2824,25 @@ app.delete('/api/user/me/agents/:agentId', authRequired, cookieSessionOnly, (req
     })
     .catch((err) => problem.send(res, err, {
       log: '[Agents] Unpair failed:', messages: { [SVC.NOT_FOUND]: 'Computer not found' },
+    }));
+});
+
+// Save backups, the browser's side (AG-2b part 2): the list with storage used, and
+// deleting one (which frees its blob when nothing else points at it). browser-session,
+// like the computers routes. Restoring is AG-2b part 3, with its own rules (R4).
+app.get('/api/user/me/backups', authRequired, cookieSessionOnly, (req, res) => {
+  Promise.all([savesService.listForOwner(req.user.id), savesService.usageForOwner(req.user.id)])
+    .then(([backups, usage]) => res.json({ backups, usage }))
+    .catch((err) => problem.send(res, err, { log: '[Saves] List failed:' }));
+});
+
+app.delete('/api/user/me/backups/:backupId', authRequired, cookieSessionOnly, (req, res) => {
+  const id = parseRouteId(req.params.backupId);
+  if (id === null) return res.status(404).json({ error: 'Backup not found' });
+  savesService.deleteForOwner(req.user.id, id)
+    .then(() => res.status(204).end())
+    .catch((err) => problem.send(res, err, {
+      log: '[Saves] Delete failed:', messages: { [SVC.NOT_FOUND]: 'Backup not found' },
     }));
 });
 
