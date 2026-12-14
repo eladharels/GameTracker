@@ -49,7 +49,8 @@ Severity: **P0** means fix first. After that, sections are ordered by impact.
 | FE — Frontend | 24 | 24 |
 | UP — Tidying & upkeep | 26 | 25 |
 | REV — Review, 2026-12 | 14 | 14 |
-| **Total** | **103** | **101** |
+| AG — Game-save agent | 6 | 0 |
+| **Total** | **109** | **101** |
 
 ---
 
@@ -2687,6 +2688,27 @@ code. Reviewed by CISO, Architect and UI/UX (all APPROVE).
 - Five findings, recorded there as MOB-48 to MOB-52.
 - **Fixed:** all five; see `mobile/ROADMAP.md`. Not built here (no Android SDK in this
   environment); `android.yml` builds and tests them.
+
+## AG — Game-save agent (new feature, 2026-12)
+
+A Windows agent that finds installed games, backs their saves up to the server and restores
+them, with a status window, reporting to the web app. The design and the owner's decisions are
+in [`agent/PLAN.md`](agent/PLAN.md). One item per phase; each is one reviewed PR.
+
+### [ ] AG-1 Spike: Ludusavi's CLI, backup format and restore preview
+- Run the pinned Ludusavi release; record its `--api` output, the zip layout, custom roots and
+  games, and what a restore preview reports, in [`agent/SPIKE.md`](agent/SPIKE.md). List what
+  only a Windows run can answer.
+
+### [ ] AG-2 Backend: migrations, `agent` scope, services, v2 + v1 routes, storage, chunked upload
+
+### [ ] AG-3 Agent MVP: pairing, heartbeat, installed-games scan, backup + upload, the window
+
+### [ ] AG-4 Web app: Computers page, installed badges, backups per game
+
+### [ ] AG-5 Restore: local, and from the web only while the agent is online
+
+### [ ] AG-6 Automation: schedules, retention, quota, installer, auto-update
 
 ## Suggested order of work
 
