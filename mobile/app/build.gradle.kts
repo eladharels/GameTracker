@@ -18,7 +18,9 @@ fun apiBaseField(url: String): String {
 
 android {
     namespace = "ink.etech.gametracker"
-    compileSdk = 36
+    // 37: OkHttp 5 and Glide 5 require compiling against it (their AAR metadata says so). The
+    // app still TARGETS 36 below, so its runtime behaviour on a phone does not change.
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "ink.etech.gametracker"

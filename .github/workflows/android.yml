@@ -77,7 +77,7 @@ env:
   # together, so the properties file alone would check a new distribution against itself, and
   # phase 1 would run it with a network. Dependabot never edits this file.
   GRADLE_DISTRIBUTION_SHA256: 9c0f7faeeb306cb14e4279a3e084ca6b596894089a0638e68a07c945a32c9e14
-  ANDROID_PLATFORM: 'platforms;android-36'
+  ANDROID_PLATFORM: 'platforms;android-37'
   ANDROID_BUILD_TOOLS: 'build-tools;35.0.0'
   # One set of cache volumes per partition. Never shared between PRs and main.
   VOLUME_PARTITION: ${{ github.event_name == 'push' && 'main' || 'pr' }}
