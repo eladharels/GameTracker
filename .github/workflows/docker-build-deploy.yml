@@ -12,7 +12,8 @@ on:
   # of this trigger shipped without it -- a CISO review caught that before merge.
   #
   #   1. EVERY JOB IS GATED TO SAME-REPO PULL REQUESTS. This repository is PUBLIC and the
-  #      runner is self-hosted -- and it is the production host itself: `deploy` brings up
+  #      runner (for every job but `semgrep`, which is GitHub-hosted) is self-hosted -- and
+  #      it is the production host itself: `deploy` brings up
   #      docker-compose.yaml on it and health-checks localhost:3000. A fork PR that runs
   #      here reaches the live database, JWT_SECRET, the LDAP bind password and a Docker
   #      socket, through `npm ci` scripts, a PR-authored Dockerfile's RUN lines, or the
@@ -229,15 +230,17 @@ jobs:
     # has (the cached install vanished and the job died `pip3: command not found`). The
     # pinned --target install below is unchanged; on a fresh VM it simply reinstalls.
     runs-on: ubuntu-latest
-    # SAME-REPO ONLY. This repository is PUBLIC and every job here runs on a
+    # SAME-REPO ONLY. This repository is PUBLIC and the OTHER jobs here run on a
     # SELF-HOSTED runner that is the production host itself -- the deploy job brings up
     # docker-compose.yaml on it and health-checks localhost:3000. Without this line a
     # `pull_request` trigger means anyone on the internet can fork, open a PR, and run
     # code beside the live database, JWT_SECRET and the LDAP bind password. A fork PR
     # skips every job instead; a branch inside this repo needs push access, which is
     # already enough to deploy, so this keeps the pre-existing trust boundary exactly
-    # where it was. See the CISO note in CLAUDE.md -- the deploy guard and the image tag
-    # do NOT cover this; they prevent accidents, not attacks.
+    # where it was. This job is GitHub-hosted, but keeps the gate: it is pinned on every
+    # job, and a fork PR has no business spending this repo's minutes. See the CISO note
+    # in CLAUDE.md -- the deploy guard and the image tag do NOT cover this; they prevent
+    # accidents, not attacks.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     continue-on-error: false
     steps:
@@ -247,18 +250,19 @@ jobs:
           persist-credentials: false
 
       # PINNED and ISOLATED, like Gitleaks and Trivy above (ROADMAP SEC-3). This was an
-      # unversioned `pip3 install semgrep` behind `if ! command -v semgrep` -- so on this
-      # PERSISTENT runner whatever `semgrep` came first on PATH was trusted for ever: a
-      # stale version, or a stub dropped there by anything that ever ran on the host,
-      # would turn SAST green permanently while CI reported success.
+      # unversioned `pip3 install semgrep` behind `if ! command -v semgrep` -- so on the
+      # PERSISTENT self-hosted runner it then used, whatever `semgrep` came first on PATH
+      # was trusted for ever: a stale version, or a stub dropped there by anything that
+      # ever ran on the host, would turn SAST green permanently while CI reported success.
+      # The job is GitHub-hosted now (a fresh VM each run), and the pin still holds.
       #
       # Now the pinned version lives in its own directory, keyed by version, and is
       # run by ABSOLUTE PATH through a generated wrapper, never looked up on PATH. The
       # version is verified, and a mismatch fails the job. Bump SEMGREP_VERSION
       # deliberately -- it must be a real release on pypi.org/project/semgrep.
       #
-      # `pip install --target`, NOT a venv: the runner has no python3-venv (ensurepip),
-      # so `python3 -m venv` failed the first run of this step. The wrapper sets
+      # `pip install --target`, NOT a venv: the self-hosted runner had no python3-venv
+      # (ensurepip), so `python3 -m venv` failed the first run of this step. The wrapper sets
       # PYTHONPATH to the pinned tree (ahead of system site-packages), disables the user
       # site, and puts the tree's own bin/ first on PATH -- semgrep execs `pysemgrep`
       # by name, and without that it found none, or whichever one PATH offered.
