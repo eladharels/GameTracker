@@ -497,6 +497,12 @@ GameTracker/
 │                                   #   The v1 client the freeze exists for: the Android gate in
 │                                   #   test/ checks its models and routes. Excluded from the
 │                                   #   backend image by .dockerignore (the smoke stage proves it)
+├── agent/                          # The Windows game-save agent (ROADMAP AG-*): PLAN.md is the
+│                                   #   design and the owner's decisions, SPIKE.md what Ludusavi
+│                                   #   0.31 really does. Key rule from the spike: Ludusavi does
+│                                   #   NOT confine a restore (a tampered backup writes anywhere),
+│                                   #   so the agent checks `restore --preview` before restoring.
+│                                   #   Excluded from the backend image by .dockerignore
 ├── mcp/                            # The MCP server — a SEPARATE container and a separate
 │                                   #   npm package. Exposes 16 task-shaped tools over
 │                                   #   /api/v2 for AI clients. HOLDS NO CREDENTIALS: every

@@ -3,7 +3,7 @@
 A Windows program that runs on the owner's PC, finds the games installed there, backs up their
 save files to the GameTracker server, restores them on request, and reports to the web app.
 
-Status: **planned**, owner-approved 2026-12-14. Phase 1 (the Ludusavi spike) is in
+Status: owner-approved 2026-12-14. Phase 1 (the Ludusavi spike) is done:
 [`SPIKE.md`](SPIKE.md). Items are tracked as `AG-*` in the root [`ROADMAP.md`](../ROADMAP.md).
 
 ---

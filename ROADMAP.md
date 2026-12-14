@@ -49,8 +49,8 @@ Severity: **P0** means fix first. After that, sections are ordered by impact.
 | FE — Frontend | 24 | 24 |
 | UP — Tidying & upkeep | 26 | 25 |
 | REV — Review, 2026-12 | 14 | 14 |
-| AG — Game-save agent | 6 | 0 |
-| **Total** | **109** | **101** |
+| AG — Game-save agent | 6 | 1 |
+| **Total** | **109** | **102** |
 
 ---
 
@@ -2695,10 +2695,15 @@ A Windows agent that finds installed games, backs their saves up to the server a
 them, with a status window, reporting to the web app. The design and the owner's decisions are
 in [`agent/PLAN.md`](agent/PLAN.md). One item per phase; each is one reviewed PR.
 
-### [ ] AG-1 Spike: Ludusavi's CLI, backup format and restore preview
+### [x] AG-1 Spike: Ludusavi's CLI, backup format and restore preview
 - Run the pinned Ludusavi release; record its `--api` output, the zip layout, custom roots and
   games, and what a restore preview reports, in [`agent/SPIKE.md`](agent/SPIKE.md). List what
   only a Windows run can answer.
+- **Done (2026-12-14):** Ludusavi 0.31.0. Key results: start it with stdin closed (it hung
+  otherwise); backups hold absolute paths, so a restore on another PC needs a redirect the agent
+  sets; **a tampered backup restores anywhere**, and `restore --preview` shows every target
+  without writing, so the agent checks the preview before restoring. Windows-only questions
+  (registry, junctions, OneDrive, locked files) are listed for AG-3/AG-5.
 
 ### [ ] AG-2 Backend: migrations, `agent` scope, services, v2 + v1 routes, storage, chunked upload
 
@@ -2810,3 +2815,4 @@ review was needed. **Not yet validated on GameTracker-stg.**
 | SEC-17 | this batch | 2026-09-26 | Gitleaks/Trivy installs: private mktemp dir + pinned SHA-256 checked before `sudo install` |
 | REV-1 to REV-8 | PR (this branch) | 2026-12-11 | Login IP counter no longer reset by a success; concurrent login/sudo attempts reserve a slot; stored name in notifications; stale-deploy chunks 404 with a reload prompt; library undo/refetch races; npm advisories cleared |
 | REV-9 to REV-14 | PR (this branch) | 2026-12-13 | Address login budget 20 (account 5); deploy and rollback wait for every service, Postgres pulled; APK publish waits for the hash recompute; gitleaks allowlist anchored; migrations have no statement timeout; Android MOB-48 to MOB-52 |
+| AG-1 | PR (this branch) | 2026-12-14 | Ludusavi 0.31.0 spike: CLI/JSON, zip layout, redirects for another PC, and a tampered backup restores anywhere unless the preview is checked (`agent/SPIKE.md`) |
