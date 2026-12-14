@@ -385,7 +385,10 @@ diff: a regeneration only ADDS entries. A changed checksum is a stop sign, not a
 
 **Never regenerate it on the self-hosted runner** (it is the production host, and
 `--write-verification-metadata` runs tests, lint and assemble with a network and no verification
-at all). Regenerate it locally or on a GitHub-hosted runner. PR #15 (MOB-21) did it once on the
+at all). Regenerate it locally or on a GitHub-hosted runner: `.github/workflows/android-verification-metadata.yml`
+(Actions -> "Regenerate Android verification metadata" -> Run workflow, with the branch) does exactly
+that from an empty Gradle home, and prints the result to its log (gzip + base64 between
+`GT-METADATA-BEGIN`/`END`) instead of pushing it. Review the diff, then commit it to the branch. PR #15 (MOB-21) did it once on the
 runner, by a temporary step, as a deliberate exception: that is not a precedent.
 `android.yml`'s `verify-hashes` job then recomputes every hash in the file from its public
 repository, on a GitHub-hosted runner: a regeneration is checked by a machine that is not the one
