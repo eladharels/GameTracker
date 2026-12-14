@@ -530,6 +530,30 @@ check('no container script in a workflow is cut short by a quote inside it', () 
   assert.ok(blocks >= 3, `found ${blocks} container scripts -- the scan is broken`);
 });
 
+// Regenerating verification-metadata.xml runs the build with a network and NO verification, so
+// it must never run on the production host (mobile/CLAUDE.md). This workflow exists to do it
+// elsewhere: GitHub-hosted only, manual only, read-only, and it commits nothing itself.
+check('the metadata regeneration runs GitHub-hosted, manual-only, read-only, and pushes nothing', () => {
+  const f = 'android-verification-metadata.yml';
+  assert.ok(WORKFLOW_FILES.includes(f), `${f} is missing`);
+  const wf = loadWorkflow(f);
+  const on = wf.on || wf[true];
+  assert.deepStrictEqual(Object.keys(on), ['workflow_dispatch'], `${f} runs on something other than a manual dispatch`);
+  assert.deepStrictEqual(wf.permissions, { contents: 'read' }, `${f} asks for more than read access`);
+  const text = fs.readFileSync(path.join(WORKFLOW_DIR, f), 'utf8');
+  assert.ok(!/secrets\.|git push|environment:/.test(text), `${f} can reach a secret or push`);
+  for (const [name, job] of Object.entries(wf.jobs)) {
+    assert.strictEqual(job['runs-on'], 'ubuntu-latest', `${f} / ${name} would run on the production host`);
+    for (const st of job.steps || []) {
+      assert.ok(!/\$\{\{\s*inputs\./.test(st.run || ''), `${f} / ${name} interpolates an input into a shell`);
+      if (/actions\/checkout@/.test(st.uses || '')) assert.strictEqual(st.with['persist-credentials'], false, `${f} keeps the checkout token`);
+    }
+  }
+  assert.ok(/--write-verification-metadata sha256/.test(text) && /GRADLE_USER_HOME="\$\(mktemp -d/.test(text),
+    `${f} does not regenerate from an EMPTY Gradle home (a warm cache leaves parent POMs unrecorded)`);
+  assert.ok(/grep -Eqx '\(dependabot\/gradle\/mobile\|claude\)\//.test(text), `${f} accepts any branch`);
+});
+
 // MOB-40: the release APK. ONE file, at ONE URL, signed where build code cannot reach the key.
 // Every property below fails silently: a second copy, a PR run that publishes, a key handed to
 // the Gradle container, or a URL that answers with the SPA's index.html all "work".

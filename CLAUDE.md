@@ -363,7 +363,7 @@ GameTracker/
 │                                   #   keep — see the CI table below
 ├── .github/workflows/
 │   ├── docker-build-deploy.yml     # CI: scan → build → smoke test → deploy
-│   └── android.yml                 # The Android app: build, JVM tests, lint, release APK.
+│   ├── android.yml                 # The Android app: build, JVM tests, lint, release APK.
 │                                   #   mobile/** only; NEVER a deploy dependency. Gradle runs
 │                                   #   ONLY in a digest-pinned, cap-dropped container (no socket,
 │                                   #   $HOME, .git or secrets), with every download pinned and
@@ -375,6 +375,11 @@ GameTracker/
 │                                   #   It first recomputes every dependency hash on a
 │                                   #   GITHUB-HOSTED runner (`verify-hashes`), and the build
 │                                   #   and publish `needs:` that (REV-11)
+│   └── android-verification-metadata.yml  # MANUAL, GitHub-hosted only, read-only: regenerates
+│                                   #   mobile/gradle/verification-metadata.xml for one dependabot/
+│                                   #   or claude/ branch from an empty Gradle home and prints it to
+│                                   #   the log. Commits nothing; a person reviews and pushes. Never
+│                                   #   the production host (runtime.test.js)
 ├── .github/scripts/
 │   └── wait-stack-healthy.sh       # The deploy's AND the rollback's health gate: every
 │                                   #   compose service healthy, then / and /api/health
