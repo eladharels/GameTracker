@@ -1375,10 +1375,13 @@ jobs:
           python3 -c 'import json,sys;a=json.loads(sys.argv[1]);b=json.loads(sys.argv[2]);assert [c["id"] for c in a["commands"]]==['"$CMD"'] and a["commands"][0]["kind"]=="restore" and b["commands"]==[], (a,b)' "$HB1" "$HB2" \
             || { echo "[smoke] ERROR: the heartbeat did not deliver the command exactly once: $HB1 / $HB2"; exit 1; }
           RES=$(code -X POST "${A[@]}" -H 'content-type: application/json' "$BASE/api/v2/agent/commands/$CMD/result" -d '{"state":"succeeded"}')
+          # A retry of the same report is answered with the stored row; a DIFFERENT outcome is not.
           AGAIN=$(code -X POST "${A[@]}" -H 'content-type: application/json' "$BASE/api/v2/agent/commands/$CMD/result" -d '{"state":"succeeded"}')
-          STATE=$(curl -s "${S[@]}" "$BASE/api/user/me/commands?agentId=$AGENT_ID" | python3 -c 'import json,sys;print([c["state"] for c in json.load(sys.stdin)["commands"] if c["id"]=='"$CMD"'][0])')
-          echo "[smoke] restore: no password -> $NOPW, result -> $RES, again -> $AGAIN, state -> $STATE"
-          [ "$RES" -eq 200 ] && [ "$AGAIN" -eq 404 ] && [ "$STATE" = succeeded ] || { echo "[smoke] ERROR: command result round-trip"; exit 1; }
+          OTHER=$(code -X POST "${A[@]}" -H 'content-type: application/json' "$BASE/api/v2/agent/commands/$CMD/result" -d '{"state":"failed","errorCode":"busy"}')
+          curl -s -o ${SMOKE_TMP}/sv-cmds.json "${S[@]}" "$BASE/api/user/me/commands?agentId=$AGENT_ID"
+          STATE=$(python3 -c 'import json,sys;print([c["state"] for c in json.load(open(sys.argv[1]))["commands"] if c["id"]=='"$CMD"'][0])' ${SMOKE_TMP}/sv-cmds.json)
+          echo "[smoke] restore: no password -> $NOPW, result -> $RES, retry -> $AGAIN, other outcome -> $OTHER, state -> $STATE"
+          [ "$RES" -eq 200 ] && [ "$AGAIN" -eq 200 ] && [ "$OTHER" -eq 404 ] && [ "$STATE" = succeeded ] || { echo "[smoke] ERROR: command result round-trip"; exit 1; }
 
           LIB=$(code "-H" "Authorization: Bearer $AGENT_TOKEN" "$BASE/api/user/me/backups")
           LIST=$(curl -s "${S[@]}" "$BASE/api/user/me/backups")
