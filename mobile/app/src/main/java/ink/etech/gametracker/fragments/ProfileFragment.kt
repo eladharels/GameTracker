@@ -19,6 +19,7 @@ import androidx.core.view.ViewCompat
 import androidx.fragment.app.Fragment
 import ink.etech.gametracker.ApiClient
 import ink.etech.gametracker.CalendarHelper
+import ink.etech.gametracker.CrashReport
 import ink.etech.gametracker.LoginActivity
 import ink.etech.gametracker.MainActivity
 import ink.etech.gametracker.R
@@ -47,7 +48,7 @@ class ProfileFragment : Fragment() {
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
         setupProfileInfo(view)
-        setupBiometricToggle(view)
+        setupBiometricToggle(view, savedInstanceState)
         setupCalendarOption(view)
         setupLogout(view)
         setupColorPicker(view)
@@ -61,12 +62,16 @@ class ProfileFragment : Fragment() {
         view?.let { setupColorPickerDots(it) }
         // A sign-out elsewhere, or a new fingerprint invalidating the key, can have turned it off.
         context?.let { showBiometric(FingerprintUnlock.isOn(it)) }
+        view?.let { bindCrashReport(it) }
     }
 
     /** Shown again by a tab tap (MOB-19): the counts may have changed on another tab. */
     override fun onHiddenChanged(hidden: Boolean) {
         super.onHiddenChanged(hidden)
-        if (!hidden && view != null) loadLibraryStats()
+        if (!hidden && view != null) {
+            loadLibraryStats()
+            view?.let { bindCrashReport(it) }
+        }
     }
 
     // ── Profile info ──────────────────────────────────────────────────────────
@@ -79,6 +84,25 @@ class ProfileFragment : Fragment() {
         view.findViewById<TextView>(R.id.tvDisplayName).text = displayName
         view.findViewById<TextView>(R.id.tvAvatarInitial).text =
             displayName.trim().firstOrNull()?.uppercase() ?: "?"
+    }
+
+    /**
+     * MOB-44: the last crash, if one is waiting. Sending never deletes it (backing out of the
+     * share sheet must not lose it); Discard does, and so does a newer crash replacing it.
+     */
+    private fun bindCrashReport(view: View) {
+        val group = view.findViewById<View>(R.id.crashReportGroup) ?: return
+        group.visibility = if (CrashReport.pending(requireContext()) != null) View.VISIBLE else View.GONE
+        view.findViewById<View>(R.id.btnSendCrashReport)?.setOnClickListener {
+            val ctx = context ?: return@setOnClickListener
+            CrashReport.pending(ctx)?.let { startActivity(CrashReport.shareIntent(it)) }
+        }
+        view.findViewById<View>(R.id.btnDiscardCrashReport)?.setOnClickListener {
+            val ctx = context ?: return@setOnClickListener
+            CrashReport.clear(ctx)
+            group.visibility = View.GONE
+            showSnackbar("Crash report discarded")
+        }
     }
 
     private fun setupSettingsRow(view: View) {
@@ -184,7 +208,7 @@ class ProfileFragment : Fragment() {
 
     // ── Biometric toggle ──────────────────────────────────────────────────────
 
-    private fun setupBiometricToggle(view: View) {
+    private fun setupBiometricToggle(view: View, savedInstanceState: Bundle?) {
         switchBiometric = view.findViewById(R.id.switchBiometric)
         val ctx = requireContext()
         // MOB-6: turning it on SEALS the session token with a fingerprint-bound Keystore key
@@ -201,6 +225,22 @@ class ProfileFragment : Fragment() {
 
         show(FingerprintUnlock.isOn(ctx))
         switchBiometric.isEnabled = FingerprintUnlock.canUse(ctx) || FingerprintUnlock.isOn(ctx)
+
+        // MOB-50: recreated (rotation, a theme change) while "Turn on" was asking for a
+        // fingerprint. That prompt would report to this new instance with no callbacks, so a
+        // fingerprint turned nothing on. Cancel it and say so; the switch shows what is true.
+        if (savedInstanceState?.getBoolean(KEY_ENABLING) == true) {
+            cryptoPrompt.cancel()
+            showSnackbar("Fingerprint unlock not turned on. Try again.", SnackbarHelper.Type.DEFAULT)
+        }
+    }
+
+    /** True while this instance's "Turn on" prompt is up (MOB-50). */
+    private var enabling = false
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(KEY_ENABLING, enabling)
     }
 
     private var showBiometric: (Boolean) -> Unit = {}
@@ -214,12 +254,15 @@ class ProfileFragment : Fragment() {
             showSnackbar("Fingerprint unlock off.", SnackbarHelper.Type.DEFAULT)
             return
         }
+        enabling = true
         FingerprintUnlock.enable(ctx, cryptoPrompt) { result ->
+            enabling = false
             if (!isAdded) return@enable
             when (result) {
                 FingerprintUnlock.Result.Done -> {
                     showBiometric(true)   // onResume may have redrawn it off while the prompt was up
-                    showSnackbar(FingerprintUnlock.ENABLED_TEXT, SnackbarHelper.Type.SUCCESS)
+                    // 8 s: three sentences, the last a disclosure (UI/UX review). Material lengthens it further for accessibility.
+                    showSnackbar(enabledText(ctx), SnackbarHelper.Type.SUCCESS, 8000)
                 }
                 is FingerprintUnlock.Result.Cancelled -> {
                     showBiometric(false)
@@ -238,6 +281,24 @@ class ProfileFragment : Fragment() {
         }
     }
 
+    /**
+     * MOB-41: turned on here, fingerprint unlock seals the session the phone holds NOW. After a
+     * sign-in with it off, that is the 12-hour session, and the 30-day token (MOB-9) is minted
+     * only at a password sign-in. It used to stop working 12 hours later without a word, which
+     * read as a bug. Now the user is told how long it lasts and how to get the 30 days.
+     */
+    private fun enabledText(ctx: Context): String {
+        val session = Session.get(ctx)
+        if (session.isPat) return FingerprintUnlock.ENABLED_TEXT
+        val until = session.sealedExpiry()?.let {
+            // Date too: a 12-hour session often ends tomorrow (Architect review).
+            android.text.format.DateUtils.formatDateTime(ctx, it * 1000,
+                android.text.format.DateUtils.FORMAT_SHOW_TIME or android.text.format.DateUtils.FORMAT_SHOW_DATE)
+        } ?: return FingerprintUnlock.ENABLED_TEXT
+        return "Fingerprint unlock on until $until. Any fingerprint enrolled on this phone can open the app. " +
+            "Sign in with your password to extend it to 30 days."
+    }
+
     // ── Calendar sync ─────────────────────────────────────────────────────────
 
     private fun setupCalendarOption(view: View) {
@@ -251,29 +312,45 @@ class ProfileFragment : Fragment() {
         updateCalendarUi(switchCalendar.isChecked, btnSync, tvStatus)
 
         switchCalendar.setOnCheckedChangeListener { _, isChecked ->
+            if (settingCalendarSwitchQuietly) return@setOnCheckedChangeListener
             if (isChecked) {
                 val activity = requireActivity() as? MainActivity ?: return@setOnCheckedChangeListener
                 activity.requestCalendarPermissions { granted ->
                     if (!granted) {
                         showSnackbar("Calendar permission required", SnackbarHelper.Type.ERROR)
-                        switchCalendar.isChecked = false
+                        // Quietly: sync was never on, so this must not ask to turn it off.
+                        setCalendarSwitchQuietly(switchCalendar, false)
                         return@requestCalendarPermissions
                     }
                     CalendarHelper.setSyncEnabled(ctx, true)
                     updateCalendarUi(true, btnSync, tvStatus)
                     showSnackbar("Calendar sync on — press Sync to link your games", SnackbarHelper.Type.SUCCESS)
                 }
-            } else {
+            } else if (!CalendarHelper.isSyncEnabled(ctx)) {
+                // Sync is not on, so there is nothing to remove and nothing to ask.
                 updateCalendarUi(false, btnSync, tvStatus)
-                viewLifecycleOwner.lifecycleScope.launch {
-                    val left = withContext(Dispatchers.IO) { CalendarHelper.disableSync(ctx) }
-                    if (!isAdded) return@launch
-                    if (left == 0) showSnackbar("Calendar sync off — all events removed")
-                    else showSnackbar(
-                        "Calendar sync off, but $left ${if (left == 1) "event" else "events"} couldn't be removed. Allow calendar access, then try again.",
-                        SnackbarHelper.Type.ERROR, Snackbar.LENGTH_LONG,
-                    )
-                }
+            } else {
+                // Turning sync off deletes every event it put in the user's calendar, which
+                // cannot be undone. It used to happen on the switch alone: one stray tap
+                // emptied the calendar. Now it asks; Cancel puts the switch back.
+                MaterialAlertDialogBuilder(ctx)
+                    .setTitle("Turn off calendar sync?")
+                    .setMessage("This removes every release date GameTracker added to your calendar. Your library is not affected.")
+                    .setNegativeButton("Cancel") { _, _ -> setCalendarSwitchQuietly(switchCalendar, true) }
+                    .setOnCancelListener { setCalendarSwitchQuietly(switchCalendar, true) }
+                    .setPositiveButton("Turn off and remove") { _, _ ->
+                        updateCalendarUi(false, btnSync, tvStatus)
+                        viewLifecycleOwner.lifecycleScope.launch {
+                            val left = withContext(Dispatchers.IO) { CalendarHelper.disableSync(ctx) }
+                            if (!isAdded) return@launch
+                            if (left == 0) showSnackbar("Calendar sync off — all events removed")
+                            else showSnackbar(
+                                "Calendar sync off, but $left ${if (left == 1) "event" else "events"} couldn't be removed. Allow calendar access, then try again.",
+                                SnackbarHelper.Type.ERROR, Snackbar.LENGTH_LONG,
+                            )
+                        }
+                    }
+                    .show()
             }
         }
 
@@ -297,6 +374,19 @@ class ProfileFragment : Fragment() {
                 }
             }
         }
+    }
+
+    /** Set while the code moves the switch itself, so neither the on nor the off path runs. */
+    private var settingCalendarSwitchQuietly = false
+
+    /**
+     * Move the switch without acting on it: Cancel on the "turn off?" question puts it back
+     * on, and a refused permission puts it back off. Neither is the user asking for a change.
+     */
+    private fun setCalendarSwitchQuietly(switch: SwitchMaterial, checked: Boolean) {
+        settingCalendarSwitchQuietly = true
+        switch.isChecked = checked
+        settingCalendarSwitchQuietly = false
     }
 
     private fun updateCalendarUi(enabled: Boolean, btnSync: MaterialButton, tvStatus: TextView) {
@@ -350,9 +440,12 @@ class ProfileFragment : Fragment() {
                 // outlives the view: the removal must finish even if the user leaves (MOB-17);
                 // the UI updates below are guarded.
                 lifecycleScope.launch {
-                    val left = withContext(Dispatchers.IO) { UserData.removeFromPhone(appCtx) }
+                    val left = withContext(Dispatchers.IO) {
+                        CrashReport.clear(appCtx)   // nothing of this phone's use stays behind (CISO review)
+                        UserData.removeFromPhone(appCtx)
+                    }
                     if (!isAdded || view == null) return@launch
-                    view?.let { setupCalendarOption(it) }
+                    view?.let { setupCalendarOption(it); bindCrashReport(it) }
                     if (left == 0) {
                         showSnackbar("Notes, ratings and search history removed from this phone", SnackbarHelper.Type.SUCCESS)
                     } else {
@@ -369,5 +462,9 @@ class ProfileFragment : Fragment() {
 
     private fun showSnackbar(message: String, type: SnackbarHelper.Type = SnackbarHelper.Type.DEFAULT, duration: Int = Snackbar.LENGTH_SHORT) {
         SnackbarHelper.show(this, message, type, duration)
+    }
+
+    companion object {
+        private const val KEY_ENABLING = "fingerprint_enabling"
     }
 }

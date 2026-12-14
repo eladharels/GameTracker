@@ -1,0 +1,93 @@
+# Regenerate mobile/gradle/verification-metadata.xml for one branch, on a GITHUB-HOSTED runner.
+#
+# Why this exists: a dependency change in mobile/ must regenerate the verification metadata in
+# the same PR, from an EMPTY Gradle home (mobile/CLAUDE.md). Regenerating runs the build, the
+# unit tests and lint WITH a network and WITHOUT verification, so it must never run on the
+# self-hosted runner, which is the production host. Dependabot's PRs cannot do it themselves,
+# so they failed strict verification until someone regenerated the file by hand.
+#
+# What it does NOT do: commit anything. It has no write permission. The regenerated file is
+# printed to the log (gzip + base64 between two markers), so a person -- or an agent acting for
+# one -- reviews the diff before it is pushed. A regeneration only ADDS entries; a changed
+# checksum is a stop sign. android.yml's verify-hashes job then recomputes every hash from the
+# public repositories on another GitHub-hosted machine, so the file is never trusted from the
+# machine that produced it.
+#
+# Run it: Actions -> "Regenerate Android verification metadata" -> Run workflow, "Use workflow
+# from" = main, branch = the Dependabot (or claude/) branch. GitHub runs the copy of this file on
+# the ref you dispatch from, so use main's. Use only the output of a run that EXITED 0: a failed
+# Gradle run still prints whatever file it left.
+#
+# Build code from the branch runs here and can usually reach the Actions runtime token, which
+# can write the GitHub Actions cache. Nothing in this repo uses actions/cache (or setup-java
+# `cache:`) today. If anything ever does, this job becomes a cache-poisoning path: review that.
+
+name: Regenerate Android verification metadata
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: 'Branch to regenerate for (dependabot/gradle/mobile/... or claude/...)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-verification-metadata-${{ inputs.branch }}
+  cancel-in-progress: true
+
+jobs:
+  regenerate:
+    name: Regenerate verification-metadata.xml (GitHub-hosted, never the production host)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Refuse anything but a Dependabot or claude/ branch
+        env:
+          BRANCH: ${{ inputs.branch }}
+        run: |
+          set -euo pipefail
+          if ! printf '%s' "${BRANCH}" | grep -Eqx '(dependabot/gradle/mobile|claude)/[A-Za-z0-9._/-]+'; then
+            echo "::error::'${BRANCH}' is not a dependabot/gradle/mobile/ or claude/ branch"
+            exit 1
+          fi
+
+      - name: Checkout the branch
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.branch }}
+          persist-credentials: false
+
+      - name: Regenerate from an EMPTY Gradle home
+        working-directory: mobile
+        run: |
+          set -euo pipefail
+          export JAVA_HOME="${JAVA_HOME_17_X64}"
+          # The SDK components android.yml installs, read from the branch's own copy.
+          PLATFORM="$(sed -nE 's/^  ANDROID_PLATFORM: *(.*)$/\1/p' ../.github/workflows/android.yml | tr -d "\"' ")"
+          BUILD_TOOLS="$(sed -nE 's/^  ANDROID_BUILD_TOOLS: *(.*)$/\1/p' ../.github/workflows/android.yml | tr -d "\"' ")"
+          test -n "${PLATFORM}" && test -n "${BUILD_TOOLS}"
+          SDKM="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          (yes || true) | "${SDKM}" --licenses >/dev/null
+          "${SDKM}" "${PLATFORM}" "${BUILD_TOOLS}" >/dev/null
+          cp gradle/verification-metadata.xml "${RUNNER_TEMP}/before.xml"
+          GRADLE_USER_HOME="$(mktemp -d -p "${RUNNER_TEMP}")"
+          export GRADLE_USER_HOME
+          status=0
+          bash gradlew --no-daemon --write-verification-metadata sha256 \
+            testDebugUnitTest testReleaseUnitTest lintDebug assembleRelease || status=$?
+          echo "::group::diff against the branch's committed file"
+          diff -u "${RUNNER_TEMP}/before.xml" gradle/verification-metadata.xml || true
+          echo "::endgroup::"
+          # Removed lines are what a reviewer must look at first: a CHANGED checksum is a stop sign.
+          removed="$(diff "${RUNNER_TEMP}/before.xml" gradle/verification-metadata.xml | grep -c '^<' || true)"
+          echo "lines removed or changed: ${removed}"
+          echo "GT-METADATA-BEGIN"
+          gzip -9c gradle/verification-metadata.xml | base64 -w 0
+          echo
+          echo "GT-METADATA-END"
+          echo "gradle exit status: ${status}"
+          exit "${status}"

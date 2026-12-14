@@ -424,6 +424,9 @@ check('android.yml: path-filtered, containerised, pinned, and never a deploy dep
   assert.ok(!/--write-verification-metadata|--dependency-verification (lenient|off)|-M\s/.test(runs),
     'the workflow regenerates or relaxes the dependency verification metadata');
   assert.ok(!/org\.gradle\.dependency\.verification/.test(gprops), 'gradle.properties overrides dependency verification');
+  // The build container is --memory 4g: one capped JVM, or the kernel kills Gradle mid-build.
+  assert.ok(/^kotlin\.compiler\.execution\.strategy=in-process$/m.test(gprops), 'the Kotlin compiler runs as a second JVM again: two 2 GiB heaps do not fit the 4 GiB build container');
+  assert.ok(/^org\.gradle\.jvmargs=.*-XX:MaxMetaspaceSize=\d+m/m.test(gprops), 'Gradle metaspace is uncapped: the 4 GiB build container kills it');
   // Nothing executable is trusted from a writable cache volume (CISO review, PR #6): the Gradle
   // home is pruned BEFORE gradlew (a killed build never reaches the prune after it, and an
   // init.d script would run next time), the whole SDK is reinstalled, and the wrapper
@@ -525,6 +528,30 @@ check('no container script in a workflow is cut short by a quote inside it', () 
     }
   }
   assert.ok(blocks >= 3, `found ${blocks} container scripts -- the scan is broken`);
+});
+
+// Regenerating verification-metadata.xml runs the build with a network and NO verification, so
+// it must never run on the production host (mobile/CLAUDE.md). This workflow exists to do it
+// elsewhere: GitHub-hosted only, manual only, read-only, and it commits nothing itself.
+check('the metadata regeneration runs GitHub-hosted, manual-only, read-only, and pushes nothing', () => {
+  const f = 'android-verification-metadata.yml';
+  assert.ok(WORKFLOW_FILES.includes(f), `${f} is missing`);
+  const wf = loadWorkflow(f);
+  const on = wf.on || wf[true];
+  assert.deepStrictEqual(Object.keys(on), ['workflow_dispatch'], `${f} runs on something other than a manual dispatch`);
+  assert.deepStrictEqual(wf.permissions, { contents: 'read' }, `${f} asks for more than read access`);
+  const text = fs.readFileSync(path.join(WORKFLOW_DIR, f), 'utf8');
+  assert.ok(!/secrets\.|git push|environment:/.test(text), `${f} can reach a secret or push`);
+  for (const [name, job] of Object.entries(wf.jobs)) {
+    assert.strictEqual(job['runs-on'], 'ubuntu-latest', `${f} / ${name} would run on the production host`);
+    for (const st of job.steps || []) {
+      assert.ok(!/\$\{\{\s*inputs\./.test(st.run || ''), `${f} / ${name} interpolates an input into a shell`);
+      if (/actions\/checkout@/.test(st.uses || '')) assert.strictEqual(st.with['persist-credentials'], false, `${f} keeps the checkout token`);
+    }
+  }
+  assert.ok(/--write-verification-metadata sha256/.test(text) && /GRADLE_USER_HOME="\$\(mktemp -d/.test(text),
+    `${f} does not regenerate from an EMPTY Gradle home (a warm cache leaves parent POMs unrecorded)`);
+  assert.ok(/grep -Eqx '\(dependabot\/gradle\/mobile\|claude\)\//.test(text), `${f} accepts any branch`);
 });
 
 // MOB-40: the release APK. ONE file, at ONE URL, signed where build code cannot reach the key.
@@ -913,10 +940,19 @@ check('android.yml publishes exactly one signed APK, from main only, served at /
       'android.yml GRADLE_DISTRIBUTION_SHA256 is not the distribution gradle-wrapper.properties names');
     const verify = wf.jobs.android.steps.map(stepRun).find((r) => /GRADLE_WRAPPER_JAR_SHA256/.test(r)) || '';
     assert.ok(/grep -qxF "distributionSha256Sum=\$\{GRADLE_DISTRIBUTION_SHA256\}"/.test(verify), 'android.yml does not refuse an unpinned Gradle distribution');
-    // The metadata's hashes are recomputed OFF the production host whenever the file changes.
-    const vm = loadWorkflow('verify-maven-hashes.yml');
-    assert.strictEqual(vm.jobs.verify['runs-on'], 'ubuntu-latest', 'the hash check must run on a GitHub-hosted runner, not the production host');
-    assert.ok((vm.on.pull_request.paths || []).includes('mobile/gradle/verification-metadata.xml'), 'the hash check does not run when the metadata changes');
+    // The metadata's hashes are recomputed OFF the production host, and the build -- and so
+    // the signed publish on main -- waits for that (REV-11: it used to run beside it).
+    const vj = wf.jobs['verify-hashes'];
+    assert.ok(vj, 'android.yml has no verify-hashes job');
+    assert.strictEqual(vj['runs-on'], 'ubuntu-latest', 'the hash check must run on a GitHub-hosted runner, not the production host');
+    assert.ok(vj.steps.map(stepRun).some((r) => /verify-maven-hashes\.py mobile\/gradle\/verification-metadata\.xml/.test(r)),
+      'the verify-hashes job no longer recomputes the metadata');
+    assert.ok([].concat(wf.jobs.android.needs || []).includes('verify-hashes'),
+      'the Android build (and its publish) no longer waits for the independent hash check');
+    assert.ok((wf.on.pull_request.paths || []).includes('mobile/**') && (wf.on.push.paths || []).includes('mobile/**'),
+      'android.yml (and so the hash check) does not run when mobile/ changes');
+    assert.ok(!fs.existsSync(path.join(WORKFLOW_DIR, 'verify-maven-hashes.yml')),
+      'the standalone hash workflow is back: it ran BESIDE the publish, not before it');
   });
 
   // MOB-23: every debug build and test run used to log in to production with real accounts.
@@ -1223,6 +1259,69 @@ check('android.yml publishes exactly one signed APK, from main only, served at /
     assert.ok(!/@GET\("user\/me\/tokens"\)/.test(api), 'the app lists tokens');
     const mintApi = code('MobileTokenApi.kt');
     assert.ok(!/errorBody|\.message\(\)/.test(mintApi), 'MobileTokenApi reads the server\'s error text: the UI must say fixed things');
+  });
+
+  // MOB-41 (CISO conditions C1, C2). LoginActivity is the exported launcher: entering the app
+  // from it without a fingerprint is safe ONLY while fingerprint unlock is off and this process
+  // already holds a live session. Dropping either guard turns any launcher intent into a
+  // fingerprint bypass -- the MOB-2 class of bug. And the retry re-sends a request, so it must
+  // stay limited to reads, and every GET the app declares must stay a read.
+  check('Android: the launcher enters without a fingerprint only when unlock is off and a live session is held; only reads are retried (MOB-41)', () => {
+    const login = code('LoginActivity.kt');
+    const direct = /!fingerprintOn && session\.hasLiveToken\(\) -> \{\s*enterApp\(offline = false\)/;
+    assert.ok(direct.test(login), 'the direct-entry branch is no longer guarded by !fingerprintOn && session.hasLiveToken()');
+    const create = login.slice(login.indexOf('override fun onCreate'), login.indexOf('btnLogin.setOnClickListener'));
+    assert.strictEqual((create.match(/enterApp\(/g) || []).length, 1, 'onCreate enters the app on another path than the guarded one');
+    assert.ok(/if \(!sessionEnded\) when \{/.test(create), 'the start-up decision no longer skips everything after an ended session');
+    const retry = code('IdempotentRetryInterceptor.kt');
+    assert.ok(/if \(request\.method != "GET" && request\.method != "HEAD"\) return chain\.proceed\(request\)/.test(retry),
+      'the retry is no longer limited to GET and HEAD: a write could be sent twice');
+    const gets = [...code('GameTrackerApi.kt').matchAll(/@(GET|HEAD)\("([^"]*)"\)/g)].map((m) => m[2]).sort();
+    assert.deepStrictEqual(gets, ['games/search', 'user/me', 'user/{username}/games'],
+      'the app\'s GET routes changed: confirm the new one is a pure read (the retry re-sends it), then update this list');
+    assert.ok(!/@(GET|HEAD)\(/.test(code('MobileTokenApi.kt')), 'MobileTokenApi declares a GET');
+  });
+
+  // MOB-45: `(?U)` in LibraryMatch compiled on the desktop JVM, where the unit tests run, and
+  // was rejected by Android's regex engine (ICU: U_REGEX_RULE_SYNTAX). The object's initialiser
+  // threw, and every search that found anything crashed the app for two months with CI green.
+  // No JVM test can see this, so the source is checked: no regex feature ICU lacks.
+  check('Android: no Java-only regex flags, which Android\'s ICU engine rejects (MOB-45)', () => {
+    const dir = path.join(APP, 'java/ink/etech/gametracker');
+    const files = [];
+    (function walk(d) {
+      for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+        if (e.isDirectory()) walk(path.join(d, e.name));
+        else if (e.name.endsWith('.kt')) files.push(path.join(d, e.name));
+      }
+    })(dir);
+    assert.ok(files.length > 20, `found ${files.length} Kotlin files -- the scan is broken`);
+    for (const f of files) {
+      // Comments stripped: the fix's own comment names the flag it removed.
+      const src = fs.readFileSync(f, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+      const rel = path.relative(dir, f);
+      assert.ok(!/\(\?[a-zA-Z-]*U[a-zA-Z-]*[:)]/.test(src), `${rel}: an inline (?U) flag -- ICU has none; spell the characters out`);
+      assert.ok(!/UNICODE_CHARACTER_CLASS|CANON_EQ/.test(src), `${rel}: a Pattern flag Android does not support`);
+    }
+  });
+
+  // MOB-47: Semgrep honours `nosemgrep` only on the line DIRECTLY above the finding. PR #24 put
+  // a comment paragraph between the suppression and the launcher's <activity>, and every push to
+  // main then failed SAST and skipped its deploy (#24-#28), while the Android pipeline, which
+  // Semgrep does not gate, stayed green. Pinned here, where a PR sees it before main does.
+  check('Android: the exported launcher keeps its nosemgrep on the line directly above it (MOB-47)', () => {
+    const lines = fs.readFileSync(path.join(APP, 'AndroidManifest.xml'), 'utf8').split('\n');
+    let exported = 0;
+    lines.forEach((line, i) => {
+      if (!/^\s*<activity\b/.test(line)) return;
+      const end = lines.slice(i).findIndex((l) => />\s*$/.test(l));
+      const tag = lines.slice(i, i + end + 1).join('\n');
+      if (!/android:exported="true"/.test(tag)) return;
+      exported++;
+      assert.ok(/nosemgrep:\s*java\.android\.security\.exported_activity\.exported_activity/.test(lines[i - 1] || ''),
+        `AndroidManifest.xml:${i + 1}: the line above an exported <activity> is not its nosemgrep; Semgrep will fail every main pipeline`);
+    });
+    assert.strictEqual(exported, 1, `found ${exported} exported activities: the launcher is the only one reviewed (MOB-2). A new one needs a CISO review and its own nosemgrep line directly above it -- then raise this count`);
   });
 
   // MOB-13: statuses were sent capitalised, "Unreleased" was offered as a choice the server
@@ -1538,6 +1637,37 @@ console.log('images reach :latest only through deploy, which can roll back:');
     assert.ok(!steps.some((x) => /docker compose -f docker-compose\.yaml down/.test(script(x))),
       'deploy stops production before starting the new stack -- every deploy is an outage again');
   });
+  check('deploy and rollback wait for EVERY service, and deploy refreshes the database image (REV-10)', () => {
+    const steps = wf.jobs.deploy.steps;
+    const rollback = steps.find((x) => /failure\(\)/.test(String(x.if || '')) && /cancelled\(\)/.test(String(x.if || '')));
+    const verify = steps.find((x) => /Verify production deployment health/.test(x.name || ''));
+    for (const [what, st] of [['the health check', verify], ['the rollback', rollback]]) {
+      assert.ok(st && /bash \.github\/scripts\/wait-stack-healthy\.sh/.test(script(st)),
+        `${what} no longer waits for every service -- a crash-looping frontend or MCP deploys green again`);
+    }
+    // The smoke job runs the same gate on its own stack, so a healthcheck that can never
+    // pass fails the pull request, not a deploy and then its rollback (Architect, CISO).
+    const smoke = wf.jobs['smoke-test'].steps.find((x) => /wait-stack-healthy\.sh/.test(script(x)));
+    assert.ok(smoke && smoke.env && smoke.env.STACK_COMPOSE_FILE === 'docker-compose.test.yml'
+      && /STACK_PROJECT="\$\{SMOKE_PROJECT\}"/.test(script(smoke)),
+      'the smoke test no longer runs the deploy\'s health gate on the test stack');
+    const start = steps.find((x) => /Start production stack/.test(x.name || ''));
+    const s = script(start);
+    assert.ok(/docker compose -f docker-compose\.yaml pull db/.test(s) && s.indexOf('pull db') < s.indexOf(' up -d'),
+      'the deploy no longer pulls postgres before starting the stack: its minor releases never land');
+    // The script's service list must be EXACTLY the services with a healthcheck: one
+    // without a healthcheck never reports healthy and would fail every deploy, and one
+    // missing from the list is not gated at all.
+    const sh = fs.readFileSync(path.join(ROOT, '.github/scripts/wait-stack-healthy.sh'), 'utf8');
+    const listed = /^SERVICES=\(([^)]*)\)/m.exec(sh)[1].trim().split(/\s+/).sort();
+    for (const file of ['docker-compose.yaml', 'docker-compose.test.yml']) {
+      const compose = yaml.load(fs.readFileSync(path.join(ROOT, file), 'utf8'));
+      const all = Object.keys(compose.services).sort();
+      assert.deepStrictEqual(listed, all, `${file}'s services and the deploy gate's list differ`);
+      const missing = all.filter((n) => !compose.services[n].healthcheck);
+      assert.deepStrictEqual(missing, [], `${file}: no healthcheck on ${missing.join(', ')}`);
+    }
+  });
   check('the cleanup job never removes latest or previous', () => {
     const text = wf.jobs['cleanup-pr-images'].steps.map(script).join('\n');
     assert.ok(/pr-\*\|sha-\*\)/.test(text), 'cleanup no longer restricts itself to pr-*/sha-* tags');
@@ -1581,6 +1711,20 @@ console.log('the semgrep gate runs a pinned binary:');
       'the wrapper does not isolate the pinned tree (PYTHONNOUSERSITE, its own bin/ first on PATH)');
     assert.ok(/test "\$\("\$\{DIR\}\/semgrep" --version\)" = "\$\{SEMGREP_VERSION\}"/.test(text(install)),
       'the installed version is not verified');
+  });
+  check('semgrep runs on a GitHub-hosted runner, never the production host', () => {
+    assert.strictEqual(wf.jobs.semgrep['runs-on'], 'ubuntu-latest',
+      'the SAST job needs nothing from the production host; on it, it depended on a pip3 the host lost');
+  });
+  check('deploy waits for every gate, SAST included', () => {
+    const needs = [].concat(wf.jobs.deploy.needs || []);
+    for (const gate of ['secret-scan', 'semgrep', 'frontend-quality', 'build-images',
+      'trivy-api', 'trivy-web', 'trivy-mcp', 'smoke-test']) {
+      assert.ok(needs.includes(gate), `deploy no longer needs ${gate}: production could ship without that gate passing`);
+    }
+    // `needs` only orders jobs: a status function in `if:` would run deploy after a gate FAILED.
+    assert.ok(!/always\(\)|failure\(\)|cancelled\(\)/.test(String(wf.jobs.deploy.if || '')),
+      'deploy has a status function in its if: it would run even when a gate failed');
   });
   check('the scan runs that binary by path, and nothing trusts `semgrep` on PATH', () => {
     const all = steps.map(text).join('\n');
@@ -1644,6 +1788,25 @@ console.log('the secret scan scans, and fails closed when it cannot:');
     for (const doc of ['README', 'CLAUDE', 'SECURITY', 'CHANGELOG', 'FIXES', 'RELEASE_STATUS', 'gitleaks']) {
       assert.ok(!entries.some((e) => e.includes(doc)), `${doc} is path-allowlisted again: ${entries.join(', ')}`);
     }
+  });
+  check('every allowlisted secret regex is anchored ^...$ (REV-12)', () => {
+    // An unanchored entry is a substring test on the captured secret: 'supersecretkey'
+    // suppressed `supersecretkey-prod-2026`.
+    const start = toml.indexOf('regexes = [');
+    assert.ok(start >= 0, 'no allowlist regexes block');
+    const block = toml.slice(start + 'regexes = ['.length, toml.indexOf('\n]', start));
+    // EVERY non-comment line must be one '''...''' entry: a "..." string or a multi-line
+    // literal would otherwise slip past the parse unchecked (CISO review).
+    const lines = block.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
+    const odd = lines.filter((l) => !/^'''[^']+''',?$/.test(l));
+    assert.deepStrictEqual(odd, [], `allowlist lines not in the single-line '''...''' form: ${odd.join(' | ')}`);
+    const entries = lines.map((l) => /^'''([^']+)'''/.exec(l)[1]);
+    assert.ok(entries.length >= 10, `found ${entries.length} allowlist regexes; the parse is broken`);
+    // Anchored at both ends, and no top-level alternation: '^a$|b' is anchored-looking and
+    // matches b anywhere.
+    const topLevelBar = (e) => e.replace(/\\./g, '').replace(/\([^()]*\)/g, '').includes('|');
+    const loose = entries.filter((e) => !(e.startsWith('^') && e.endsWith('$')) || topLevelBar(e));
+    assert.deepStrictEqual(loose, [], `unanchored allowlist regexes: ${loose.join(', ')}`);
   });
   check('the config-password rule captures the VALUE, not the key', () => {
     const start = toml.indexOf('id = "gametracker-config-password"');

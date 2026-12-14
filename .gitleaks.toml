@@ -93,10 +93,15 @@ paths = [
 ]
 
 regexes = [
+  # EVERY entry is anchored ^...$ (ROADMAP REV-12). These match the captured SECRET, and an
+  # unanchored entry is a substring test: '''supersecretkey''' suppressed
+  # `supersecretkey-prod-2026`. A placeholder goes here exactly, or not at all.
+  # test/runtime.test.js fails on an unanchored entry.
+  #
   # Smoke test placeholder values used in CI YAML and docker-compose.test.yml
   # These are intentionally not real credentials
-  '''smoke-test-dummy''',
-  '''smoke-test-jwt-secret-not-real''',
+  '''^smoke-test-dummy$''',
+  '''^smoke-test-jwt-secret-not-real$''',
   # The smoke stack's throwaway Postgres and root credentials. Both live only in
   # docker-compose.test.yml, on an ephemeral database torn down with --volumes and
   # never published beyond 127.0.0.1. ROOT_PASSWORD is deterministic there on purpose
@@ -111,15 +116,15 @@ regexes = [
   # 'supersecretkey' is the value index.js REJECTS at boot (the old insecure
   # default). It is a deny-list entry in the JWT_SECRET guard, not a fallback —
   # there is no hardcoded fallback any more (removed in staging #62).
-  '''supersecretkey''',
+  '''^supersecretkey$''',
 
   # Documentation placeholder patterns
-  '''<twitch_client_id>''',
-  '''<twitch_bearer_token>''',
-  '''<rawg_api_key>''',
-  '''<strong_random_secret>''',
-  '''<optional>''',
-  '''smtp\.example\.com''',
+  '''^<twitch_client_id>$''',
+  '''^<twitch_bearer_token>$''',
+  '''^<rawg_api_key>$''',
+  '''^<strong_random_secret>$''',
+  '''^<optional>$''',
+  '''^smtp\.example\.com$''',
 
   # A run of literal x's after the gt_pat_ prefix. The v2 OpenAPI document briefly
   # carried a 43-character placeholder -- deliberately realistic, and therefore an
@@ -133,7 +138,7 @@ regexes = [
   # which is the one file most likely to grow an example credential; a commit SHA
   # exempts every finding in that commit. This matches only a literal xxxx… run,
   # which no CSPRNG-generated base64url token will ever be.
-  '''gt_pat_x{20,}''',
+  '''^gt_pat_x{20,}$''',
 
   # The same case again (SEC-14): test/api-contract.test.js in commit 1ae53a3 carried a
   # realistic-length placeholder of literal A's, to prove a PAT in the session cookie is

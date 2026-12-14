@@ -42,6 +42,43 @@ const HELD = `SELECT count(*)::int AS n FROM pg_locks
     });
   });
 
+
+  console.log('\nthe migration ignores the pool\'s statement_timeout (REV-13):');
+  await check('a migration that waits on the lock longer than statement_timeout still succeeds', async () => {
+    // Another session holds the lock for 1.5 s; the migrating PROCESS runs with a
+    // 300 ms pool timeout. Before REV-13 the lock wait itself was cancelled (57014)
+    // and the backend exited -- a crash-loop on every overlapping start.
+    const { execFile } = require('child_process');
+    const path = require('path');
+    const holder = await db.pool.connect();
+    try {
+      await holder.query('SELECT pg_advisory_lock($1)', [4127710501]);
+      const code = "require('./schema-migrate').runMigrations()"
+        + ".then(() => process.exit(0)).catch((e) => { console.error(e.message); process.exit(1); })";
+      const child = new Promise((resolve, reject) => {
+        execFile(process.execPath, ['-e', code],
+          { cwd: path.join(__dirname, '..', '..'), timeout: 10000,
+            env: { ...process.env, PG_STATEMENT_TIMEOUT_MS: '300' } },
+          (err, stdout, stderr) => (err ? reject(new Error(String(stderr).trim() || err.message)) : resolve()));
+      });
+      child.catch(() => {}); // it may fail before it is awaited; the await below reports it
+      await new Promise((r) => setTimeout(r, 1500));
+      await holder.query('SELECT pg_advisory_unlock($1)', [4127710501]);
+      await child;
+    } finally {
+      holder.release(true);
+    }
+  });
+  await check('no pooled connection inherits the unbounded timeout', async () => {
+    await runMigrations();
+    // Several reads, so any connection the pool hands out is looked at.
+    const seen = await Promise.all([1, 2, 3, 4].map(() =>
+      db.promises.get('SHOW statement_timeout', [])));
+    for (const row of seen) {
+      assert.notStrictEqual(row.statement_timeout, '0', 'a pooled session kept statement_timeout = 0');
+    }
+  });
+
   console.log(`\n${n - failed}/${n} passed`);
   await db.close?.();
   process.exit(failed ? 1 : 0);

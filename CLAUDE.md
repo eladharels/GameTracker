@@ -314,7 +314,9 @@ GameTracker/
 │   │                               #   proves only origin='ldap' accounts reach the
 │   │                               #   directory for a missing email (CC-5).
 │   │                               #   migration-lock.test.js asks pg_locks that the
-│   │                               #   migration lock does not outlive its run, and runs
+│   │                               #   migration lock does not outlive its run, that a
+│   │                               #   migration ignores the pool's statement_timeout on a
+│   │                               #   destroyed-after session (REV-13), and runs
 │   │                               #   a second migrating PROCESS (CC-7).
 │   │                               #   All of them call services directly, so the adapters
 │   │                               #   between the socket and the service are covered by
@@ -361,7 +363,7 @@ GameTracker/
 │                                   #   keep — see the CI table below
 ├── .github/workflows/
 │   ├── docker-build-deploy.yml     # CI: scan → build → smoke test → deploy
-│   └── android.yml                 # The Android app: build, JVM tests, lint, release APK.
+│   ├── android.yml                 # The Android app: build, JVM tests, lint, release APK.
 │                                   #   mobile/** only; NEVER a deploy dependency. Gradle runs
 │                                   #   ONLY in a digest-pinned, cap-dropped container (no socket,
 │                                   #   $HOME, .git or secrets), with every download pinned and
@@ -369,7 +371,20 @@ GameTracker/
 │                                   #   On a push to main it SIGNS the APK (key from the
 │                                   #   main-only `android-release` environment, never in the
 │                                   #   Gradle container) and publishes ONE file that nginx
-│                                   #   serves at /download/gametracker.apk (MOB-40)
+│                                   #   serves at /download/gametracker.apk (MOB-40).
+│                                   #   It first recomputes every dependency hash on a
+│                                   #   GITHUB-HOSTED runner (`verify-hashes`), and the build
+│                                   #   and publish `needs:` that (REV-11)
+│   └── android-verification-metadata.yml  # MANUAL, GitHub-hosted only, read-only: regenerates
+│                                   #   mobile/gradle/verification-metadata.xml for one dependabot/
+│                                   #   or claude/ branch from an empty Gradle home and prints it to
+│                                   #   the log. Commits nothing; a person reviews and pushes. Never
+│                                   #   the production host (runtime.test.js)
+├── .github/scripts/
+│   └── wait-stack-healthy.sh       # The deploy's AND the rollback's health gate: every
+│                                   #   compose service healthy, then / and /api/health
+│                                   #   through :8080. Its service list must equal the
+│                                   #   services with a healthcheck (runtime.test.js, REV-10)
 ├── frontend/
 │   ├── src/
 │   │   ├── App.jsx                 # The app shell and routes only. Pages extracted from
@@ -459,7 +474,11 @@ GameTracker/
 │   │   ├── MobileAppSection.jsx    # My Account -> Android App (MOB-40): a HEAD on the fixed
 │   │   │                           #   /download/gametracker.apk decides between the download
 │   │   │                           #   button, "not published yet" (404) and "could not check";
-│   │   │                           #   never offers a download that would save a 404 page
+│   │   │                           #   never offers a download that would save a 404 page.
+│   │   │                           #   The link carries the file's ETag as ?v= (apkLink.js,
+│   │   │                           #   MOB-46): Cloudflare rewrites the APK's no-cache to a
+│   │   │                           #   4-hour browser cache, which served phones OLD builds
+│   │   ├── apkLink.js              # APK_PATH and the ?v=<ETag> download address (MOB-46)
 │   │   ├── main.jsx                # React entry point
 │   │   ├── index.css               # Reset + document-level defaults (App.css is the theme)
 │   │   ├── contexts/
@@ -964,7 +983,12 @@ The `resolveApiKey(envName)` helper checks `settings.json → apikeys` first, th
   local hash is still decided by bcrypt. This is a new status on a frozen v1 route,
   decided by the owner, reviewed, and pinned in `test/api-contract.test.js`. Existing
   clients already treat 5xx as "try again".
-- **Rate limiting**: 5 failed login attempts → 15-minute IP lockout (`trust proxy` set so `req.ip` is the real client behind nginx; `TRUST_PROXY` configurable)
+- **Rate limiting**: failed logins → 15-minute lockout, counted per account (5) AND per IP (20, so a shared NAT is not locked out by five people's typos: `rate-limits.js#loginBudget`, REV-9) (`trust proxy` set so `req.ip` is the real client behind nginx; `TRUST_PROXY` configurable).
+  **A success clears only the ACCOUNT's counter, never the IP's** (ROADMAP REV-1): clearing
+  both let one address spray passwords by logging into its own account between guesses.
+  **The slow checks hold a reservation** (`rate-limits.js#beginAttempt`, REV-2): login and
+  sudo mode reserve a slot before bcrypt or the bind, so a concurrent burst gets no more
+  guesses than the budget. A new password check uses it, never a read-then-count
 - **CORS**: deny-by-default allowlist via `CORS_ORIGINS` (same-origin app needs none)
 - **Security headers**: X-Frame-Options, X-Content-Type-Options, X-XSS-Protection, Referrer-Policy from the Node app; CSP + Permissions-Policy from `frontend/nginx.conf`. **HSTS is not set anywhere in this repo** — it belongs on the TLS-terminating edge proxy.
 - **Root user**: seeded from `ROOT_PASSWORD`, else a random password printed once at first boot (no hardcoded default; existing DBs keep their current root password)
@@ -1123,7 +1147,7 @@ Every push to `main` must pass a full security gauntlet before code reaches the 
 push: main   |   pull_request -> main
 │
 ├── secret-scan      Gitleaks — full git history scan
-├── semgrep          Semgrep auto ruleset + custom rules (.semgrep.yml)
+├── semgrep          Semgrep auto ruleset + custom rules (.semgrep.yml) — GitHub-hosted
 ├── frontend-quality npm test (backend + MCP unit + frontend component tests) + ESLint + Vite build
 └── build-images     Build backend + frontend + MCP Docker images
     │                  tag = `sha-<commit>` on push, `pr-<number>` on a pull request —
@@ -1145,7 +1169,8 @@ smoke-test  (needs: build-images + secret-scan + semgrep + frontend-quality)
 
 deploy  (needs: ALL 8 upstream jobs)   [push to main ONLY — see the guard below]
   └─► promote sha-<commit> -> :latest (old :latest kept as :previous)
-      └─► docker compose up -d (no `down` first) + health check on :3000/api/health
+      └─► pull db; docker compose up -d (no `down` first); then EVERY service healthy and
+          / + /api/health through :8080 (.github/scripts/wait-stack-healthy.sh, REV-10)
           └─► on failure: :previous -> :latest, up again — the job stays FAILED
 
 cleanup-pr-images  (needs: build-images + the 3 Trivy jobs + smoke-test + deploy)
@@ -1307,7 +1332,7 @@ cleanup-pr-images  (needs: build-images + the 3 Trivy jobs + smoke-test + deploy
 | ESLint (backend) | `frontend-quality` | Any error from `eslint.config.mjs`. **`no-undef` is the one that earns its keep**: a refactor deleted two `const` declarations whose every reference sat inside a try/catch, and the DRM cache silently stopped working for a whole deploy cycle |
 | Smoke test | `smoke-test` | Backend health ≠ 200, frontend ≠ 200, the MCP `initialize` handshake not returning a RESULT, an unauthenticated `/api/user/:u/stats` answering anything but 401, any of the seven `test/integration/` suites failing against the real Postgres, or the end-to-end check with a REAL library-scoped PAT minted in the stack (v2 401/read/write, MCP `whoami` through to the backend) failing (UP-7), or `/download/gametracker.apk` not served as that exact file with its download headers while other `/download/` paths are not 404 (MOB-40). Scratch files live in a per-run `mktemp -d` (`SMOKE_TMP`), never a fixed `/tmp` path on this production host |
 | `npm test` (MCP) | `frontend-quality` | Any failed assertion in `mcp/test/tools.test.js` — the tool inventory is pinned there like the route tiers are |
-| `npm test` (frontend) | `frontend-quality` | Any failed component test in `frontend/src/*.test.jsx` (Vitest + jsdom): the detail dialog's focus handling, the login page's errors and session notice, stale search responses (FE-2), the library's crack checks, status rollback and card accessibility (FE-1/5/6), keyboard backlog reordering and whole-backlog positions (FE-23/24) |
+| `npm test` (frontend) | `frontend-quality` | Any failed component test in `frontend/src/*.test.jsx` (Vitest + jsdom): the detail dialog's focus handling, the login page's errors and session notice, stale search responses (FE-2), the library's crack checks, status rollback and card accessibility (FE-1/5/6), keyboard backlog reordering and whole-backlog positions (FE-23/24), the undo window and refetch races (REV-5), the shared library's stale answers (REV-6), and a page whose code fails to load or blocked storage never blanking the app (REV-4/6) |
 
 ### Container Hardening
 

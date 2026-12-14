@@ -177,6 +177,17 @@ class SessionStore(
     }
 
     /**
+     * MOB-41: a sealed copy is still stored, but the session inside it has run out. The login
+     * screen used to say nothing in this case: fingerprint unlock was "on" in Profile, the
+     * prompt simply never came, and it read as broken. Now it can say why and what to do.
+     */
+    fun hasSealedExpiredSession(skewSeconds: Long = CLOCK_SKEW_SECONDS): Boolean =
+        sealed() != null && !hasSealedLiveSession(skewSeconds)
+
+    /** The stored copy's expiry (epoch seconds), whatever its kind; null when none is stored. */
+    fun sealedExpiry(): Long? = if (sealed() == null) null else kv.getString(KEY_SEALED_EXP)?.toLongOrNull()
+
+    /**
      * The token a successful fingerprint decrypted. Refused unless it is the token the sealed
      * copy was stored for (its `exp` matches) and still live, so a corrupted or swapped blob
      * cannot become the session.
@@ -246,8 +257,25 @@ class SessionStore(
     fun clearIfCurrent(authorization: String?): Boolean {
         val current = bearer() ?: return false
         if (authorization == null || authorization != current) return false
+        // MOB-52: a sign-out in progress, revoking this token with itself. Its 401 (already
+        // revoked on the web) is not an expiry: the sign-out ends the session itself, and
+        // ending it here sent the user to login with "Your session expired".
+        if (authorization == signingOut) return false
         endSession()
         return true
+    }
+
+    /** The bearer a sign-out is revoking right now (MOB-52); see [clearIfCurrent]. */
+    @Volatile private var signingOut: String? = null
+
+    /** Runs [revoke] with [bearer]'s 401s not ending the session, then lifts that. */
+    suspend fun <T> whileSigningOut(bearer: String, revoke: suspend () -> T): T {
+        signingOut = bearer
+        try {
+            return revoke()
+        } finally {
+            signingOut = null
+        }
     }
 
     companion object {
