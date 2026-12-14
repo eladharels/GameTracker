@@ -1,7 +1,6 @@
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
-    id("kotlin-parcelize")
+    alias(libs.plugins.kotlin.parcelize)
 }
 
 // MOB-23: the server the app talks to, per build type. RELEASE is production, fixed: the
@@ -19,7 +18,10 @@ fun apiBaseField(url: String): String {
 
 android {
     namespace = "ink.etech.gametracker"
-    compileSdk = 36
+    // 37: androidx.biometric 1.4 (>= 36.1, checked from AGP 9), OkHttp 5 and Glide 5 require
+    // compiling against it (their AAR metadata says so). The
+    // app still TARGETS 36 below, so its runtime behaviour on a phone does not change.
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "ink.etech.gametracker"

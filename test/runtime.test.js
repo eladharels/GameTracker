@@ -424,6 +424,11 @@ check('android.yml: path-filtered, containerised, pinned, and never a deploy dep
   assert.ok(!/--write-verification-metadata|--dependency-verification (lenient|off)|-M\s/.test(runs),
     'the workflow regenerates or relaxes the dependency verification metadata');
   assert.ok(!/org\.gradle\.dependency\.verification/.test(gprops), 'gradle.properties overrides dependency verification');
+  // MOB-1 is proven by ApiClientLoggingTest under testReleaseUnitTest (DEBUG=false); AGP 9 stops
+  // creating that task unless this flag says otherwise, and the build then fails or, worse, a
+  // future CI change drops the task name and nothing tests a release build's logging.
+  assert.ok(/^android\.onlyEnableUnitTestForTheTestedBuildType=false$/m.test(gprops), 'AGP no longer creates the release unit tests that prove MOB-1');
+  assert.ok(/testReleaseUnitTest/.test(b), 'android.yml no longer runs the release unit tests (MOB-1)');
   // The build container is --memory 4g: one capped JVM, or the kernel kills Gradle mid-build.
   assert.ok(/^kotlin\.compiler\.execution\.strategy=in-process$/m.test(gprops), 'the Kotlin compiler runs as a second JVM again: two 2 GiB heaps do not fit the 4 GiB build container');
   assert.ok(/^org\.gradle\.jvmargs=.*-XX:MaxMetaspaceSize=\d+m/m.test(gprops), 'Gradle metaspace is uncapped: the 4 GiB build container kills it');
