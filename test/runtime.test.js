@@ -406,6 +406,22 @@ check('the Windows agent workflow is GitHub-hosted and checks the Ludusavi pins 
   assert.ok(/exeSha256/.test(run) && /ludusavi\.exe does not match/.test(run), `${f} does not check the exe against its pin`);
 });
 
+// The agent's .NET, like the images' Node: a supported LTS, never one past its end of
+// support. .NET 8 ended 2026-11-10, which is why AG-3 shipped on 10. Raise the floor when
+// .NET 10 reaches its end (2028-11-14): no test notices a date by itself.
+check('the Windows agent targets a supported .NET (floor 10)', () => {
+  const MIN_DOTNET_MAJOR = 10;
+  const projects = ['agent/src/GameTracker.Agent.Core/GameTracker.Agent.Core.csproj',
+    'agent/src/GameTracker.Agent.Cli/GameTracker.Agent.Cli.csproj',
+    'agent/tests/GameTracker.Agent.Tests/GameTracker.Agent.Tests.csproj'];
+  for (const p of projects) {
+    const tfm = /<TargetFramework>net(\d+)\.0(?:-windows)?<\/TargetFramework>/.exec(fs.readFileSync(path.join(ROOT, p), 'utf8'));
+    assert.ok(tfm && Number(tfm[1]) >= MIN_DOTNET_MAJOR, `${p} targets an unsupported .NET`);
+  }
+  const sdk = JSON.parse(fs.readFileSync(path.join(ROOT, 'agent/global.json'), 'utf8')).sdk.version;
+  assert.ok(Number(sdk.split('.')[0]) >= MIN_DOTNET_MAJOR, `agent/global.json pins SDK ${sdk}`);
+});
+
 // android.yml builds third-party code (Gradle plugins, kapt processors, lint jars) on the
 // production host. The isolation and the pins are the whole control, so each is asserted.
 check('android.yml: path-filtered, containerised, pinned, and never a deploy dependency', () => {

@@ -319,9 +319,10 @@ public sealed class AgentService : IDisposable
                 File.Delete(packed.Path);
             }
         }
-        catch (Exception e) when (e is not TokenRejectedException and not OperationCanceledException and not OutOfMemoryException)
+        catch (Exception e) when (e is not TokenRejectedException and not OutOfMemoryException
+                                       && !(e is OperationCanceledException && ct.IsCancellationRequested))
         {
-            Record(state, gameKey, game, null, ApiException.Sanitize(e.Message));
+            Record(state, gameKey, game, null, ApiException.Sanitize(e is OperationCanceledException ? "The server did not answer in time." : e.Message));
             _log($"Backup of {game.Name} failed: {e.Message}");
             throw;
         }
@@ -492,9 +493,10 @@ public sealed class AgentService : IDisposable
             }
             throw;
         }
-        catch (Exception e) when (e is not TokenRejectedException and not OperationCanceledException and not OutOfMemoryException)
+        catch (Exception e) when (e is not TokenRejectedException and not OutOfMemoryException)
         {
-            // EVERY other failure is reported: a claimed command must never go unanswered.
+            // EVERY other failure is reported, a cancellation we did not ask for included (an
+            // HttpClient timeout on a slow upload): a claimed command must never go unanswered.
             _log($"{ApiException.Sanitize(command.Kind)} failed: {ApiException.Sanitize(e.Message)}");
             result = new CommandResult("failed", command.Kind == "backup" ? CommandErrors.BackupFailed : CommandErrors.Other);
         }
@@ -532,7 +534,7 @@ public sealed class AgentService : IDisposable
         {
             SingleReader = true,
             FullMode = BoundedChannelFullMode.DropWrite,
-        });
+        }, _ => _log("Too many requests are waiting; one was dropped (the web app will show it timed out)."));
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
         Task StartWorker() => Task.Run(() => WorkAsync(api, queue.Reader, stop.Token), CancellationToken.None);
         var worker = StartWorker();
@@ -554,7 +556,7 @@ public sealed class AgentService : IDisposable
                     var beat = await HeartbeatAsync(api, stop.Token).ConfigureAwait(false);
                     foreach (var c in beat.Commands)
                     {
-                        if (!queue.Writer.TryWrite(new WorkItem(c))) _log("Too many requests are waiting; one was dropped.");
+                        queue.Writer.TryWrite(new WorkItem(c));
                     }
                     if (DateTimeOffset.UtcNow >= nextScan)
                     {

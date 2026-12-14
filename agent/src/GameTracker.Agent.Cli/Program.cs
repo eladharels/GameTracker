@@ -25,7 +25,8 @@ internal static class Cli
           run [--once]            Stay connected: heartbeat, scans, web app commands.
           forget                  Delete this computer's token here (unpair it on the web too).
 
-        Options: --data-dir <dir>   (default: %APPDATA%\GameTracker Agent)
+        Options (before or after the command):
+                 --data-dir <dir>   (default: %LOCALAPPDATA%\GameTracker Agent)
                  --ludusavi <exe>   (default: ludusavi.exe next to gt-agent)
                  --ludusavi-unpinned  run a Ludusavi build that is not the pinned one
                                       (development only)
@@ -33,13 +34,15 @@ internal static class Cli
 
     public static async Task<int> MainAsync(string[] args)
     {
-        if (args.Length == 0 || args[0] is "-h" or "--help" or "help")
+        if (args.Any(a => a is "-h" or "--help") || args.FirstOrDefault() == "help")
         {
             Console.WriteLine(Usage);
-            return args.Length == 0 ? 2 : 0;
+            return 0;
         }
-        var options = Options.Parse(args.Skip(1).ToArray());
-        if (options is null)
+        // Options may come before or after the command: the command is the first word that
+        // is not an option, and the words after it are its arguments.
+        var options = Options.Parse(args);
+        if (options?.Command is null)
         {
             Console.Error.WriteLine(Usage);
             return 2;
@@ -48,7 +51,7 @@ internal static class Cli
         Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
         try
         {
-            return await RunAsync(args[0], options, cts.Token).ConfigureAwait(false);
+            return await RunAsync(options.Command, options, cts.Token).ConfigureAwait(false);
         }
         catch (TokenRejectedException e)
         {
@@ -238,7 +241,13 @@ internal sealed class Options
         for (var i = 0; i < args.Length; i++)
         {
             var a = args[i];
-            if (a == "--") { o._positional.AddRange(args.Skip(i + 1)); break; }
+            if (a == "--")
+            {
+                var rest = args.Skip(i + 1).ToList();
+                if (o.Command is null && rest.Count > 0) { o.Command = rest[0]; rest.RemoveAt(0); }
+                o._positional.AddRange(rest);
+                break;
+            }
             if (a.StartsWith("--", StringComparison.Ordinal))
             {
                 var name = a[2..];
@@ -247,10 +256,13 @@ internal sealed class Options
                 o._named[name] = args[++i];
                 continue;
             }
-            o._positional.Add(a);
+            if (o.Command is null) o.Command = a;
+            else o._positional.Add(a);
         }
         return o;
     }
+
+    public string? Command { get; private set; }
 
     public string? Get(string name) => _named.TryGetValue(name, out var v) ? v : null;
     public bool Flag(string name) => _named.ContainsKey(name);
