@@ -664,7 +664,7 @@ jobs:
           echo "${AGENT_VERSION}" | grep -Eq '^[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}$' || { echo "::error::no three-part installer version from build-installer"; exit 1; }
           IN="${INCOMING_DIR}/${AGENT_EXE_NAME}"
           [ -f "${IN}" ] && [ ! -L "${IN}" ] || { echo "::error::the artifact holds no installer"; exit 1; }
-          # RECOMPUTED here: the artifact is checked against the hash windows-agent reported.
+          # RECOMPUTED here: the artifact is checked against the hash build-installer reported.
           echo "${AGENT_SHA256}  ${IN}" | sha256sum -c -
 
           # Only the CURRENT main commit publishes (as the APK): a re-run keeps its old commit.
