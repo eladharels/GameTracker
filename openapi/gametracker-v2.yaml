@@ -1516,7 +1516,8 @@ paths:
       summary: Start uploading one save backup
       description: |
         Declares the backup's size and SHA-256 before any byte is sent, so the owner's
-        quota (5 GB) and the server's free-disk floor are checked first. The answer says
+        quota (5 GB unless an administrator set another) and the server's free-disk floor
+        are checked first. The answer says
         how many chunks to send and how large each one is; every chunk but the last is
         exactly `chunkSize` bytes.
 
@@ -1623,6 +1624,12 @@ paths:
         Every chunk must have arrived. The server hashes the bytes it received; if the
         size or SHA-256 differs from what was declared the upload is discarded (`400`,
         field `sha256`) and a new one must be started.
+
+        If the content equals this computer's newest backup of the game, that backup is
+        returned and no new one is stored: its `createdAt` is when the content was first
+        stored, not now. Storing a backup may remove this computer's older backups of the
+        game (retention: the newest 10, never a pinned one, one under 7 days old, or one a
+        command still names).
       responses:
         '201':
           description: Stored.

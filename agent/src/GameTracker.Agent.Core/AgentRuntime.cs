@@ -152,31 +152,14 @@ public sealed class AgentRuntime : IAsyncDisposable
         return Track(c => Service.BackupAsync(api, gameKey, SaveTriggers.Manual, c), ct);
     }
 
-    /// <summary>Backs several games up, one after another. One game failing does not stop
-    /// the rest (it is recorded on that game); a revoked token or a cancel does.</summary>
+    /// <summary>Backs several games up, one after another (<see cref="AgentService.BackupManyAsync"/>).
+    /// One game failing does not stop the rest; a revoked token or a cancel does.</summary>
     public Task<IReadOnlyList<(string Key, BackupReport? Report, string? Error)>> BackupManyAsync(
         IReadOnlyList<string> gameKeys, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(gameKeys);
         var api = CurrentApi() ?? throw new TokenRejectedException("This computer is not paired.");
-        return Track<IReadOnlyList<(string, BackupReport?, string?)>>(async c =>
-        {
-            var results = new List<(string, BackupReport?, string?)>();
-            foreach (var key in gameKeys.Distinct(StringComparer.Ordinal))
-            {
-                c.ThrowIfCancellationRequested();
-                try
-                {
-                    results.Add((key, await Service.BackupAsync(api, key, SaveTriggers.Manual, c).ConfigureAwait(false), null));
-                }
-                catch (Exception e) when (e is not TokenRejectedException and not OutOfMemoryException
-                                               && !(e is OperationCanceledException && c.IsCancellationRequested))
-                {
-                    results.Add((key, null, ApiException.Sanitize(e.Message)));
-                }
-            }
-            return results;
-        }, ct);
+        return Track(c => Service.BackupManyAsync(api, gameKeys, c), ct);
     }
 
     /// <summary>One game's backups on the server, newest first (the window's restore list).</summary>

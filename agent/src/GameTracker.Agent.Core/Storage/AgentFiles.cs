@@ -1,7 +1,9 @@
+using System.Buffers;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace GameTracker.Agent.Storage;
 
@@ -22,6 +24,72 @@ public sealed class AgentSettings
     public string? Accent { get; set; }
     /// <summary>The window told the owner, once, that closing it leaves the agent in the tray.</summary>
     public bool TrayHintShown { get; set; }
+    /// <summary>Scheduled backups (AG-6): "off", or "1", "6", "12", "24" hours. Read through
+    /// <see cref="Automation.BackupSchedule.Hours"/>: null, damaged or unknown is daily.
+    /// Lenient, so one bad value here never makes the whole file unreadable.</summary>
+    [JsonConverter(typeof(LenientStringConverter))]
+    public string? BackupSchedule { get; set; }
+    /// <summary>Back a game up when it is closed (AG-6). Null or damaged: on.</summary>
+    [JsonConverter(typeof(LenientBoolConverter))]
+    public bool? AfterExitBackups { get; set; }
+
+    /// <summary>The schedule in hours, or null for off.</summary>
+    [JsonIgnore]
+    public int? ScheduleHours => Automation.BackupSchedule.Hours(BackupSchedule);
+
+    /// <summary>Whether after-exit backups are on.</summary>
+    [JsonIgnore]
+    public bool AfterExitEnabled => AfterExitBackups ?? true;
+}
+
+/// <summary>Reads a string, a number (as its text), or anything else as null.</summary>
+internal sealed class LenientStringConverter : JsonConverter<string?>
+{
+    public override bool HandleNull => true;
+
+    public override string? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        switch (reader.TokenType)
+        {
+            case JsonTokenType.String: return reader.GetString();
+            case JsonTokenType.Number: return Encoding.UTF8.GetString(reader.HasValueSequence ? reader.ValueSequence.ToArray() : reader.ValueSpan);
+            default:
+                reader.Skip();
+                return null;
+        }
+    }
+
+    public override void Write(Utf8JsonWriter writer, string? value, JsonSerializerOptions options)
+    {
+        if (value is null) writer.WriteNullValue();
+        else writer.WriteStringValue(value);
+    }
+}
+
+/// <summary>Reads true or false (also as the text "true"/"on"/"yes" and "false"/"off"/"no",
+/// as a person editing the file might write them), and anything else as null.</summary>
+internal sealed class LenientBoolConverter : JsonConverter<bool?>
+{
+    public override bool HandleNull => true;
+
+    public override bool? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        switch (reader.TokenType)
+        {
+            case JsonTokenType.True: return true;
+            case JsonTokenType.False: return false;
+            case JsonTokenType.String: return Automation.BackupSchedule.TryParseOnOff(reader.GetString());
+            default:
+                reader.Skip();
+                return null;
+        }
+    }
+
+    public override void Write(Utf8JsonWriter writer, bool? value, JsonSerializerOptions options)
+    {
+        if (value is { } v) writer.WriteBooleanValue(v);
+        else writer.WriteNullValue();
+    }
 }
 
 /// <summary>What one game looked like at the last scan and backup.</summary>
@@ -46,6 +114,9 @@ public sealed class GameState
     /// <summary>Where the saves are on this computer (Ludusavi's files' common folder, or a
     /// custom game's folder), for "Open save folder".</summary>
     public string? SaveFolder { get; set; }
+    /// <summary>Where the launcher says the game is installed, for noticing that it is
+    /// running (after-exit backups). Null for custom games: their folder is the saves'.</summary>
+    public string? InstallDir { get; set; }
     public DateTimeOffset? LastBackupAt { get; set; }
     public long? LastBackupId { get; set; }
     public string? LastError { get; set; }
@@ -62,6 +133,9 @@ public sealed class AgentState
     /// <summary>Steam app id to Ludusavi title (null = none), valid for one manifest.</summary>
     public Dictionary<string, string?> SteamTitles { get; set; } = new(StringComparer.Ordinal);
     public string? SteamTitlesManifest { get; set; }
+    /// <summary>When the last scheduled backup pass finished (AG-6), so a restart does not
+    /// run one again at once.</summary>
+    public DateTimeOffset? LastScheduledBackupAt { get; set; }
 }
 
 /// <summary>

@@ -116,6 +116,19 @@ internal static class SelfTest
             Check(files.LoadSettings().Accent == "Emerald" && view.Applied == "Emerald", "the accent is applied and kept");
             Shot("4b-settings-emerald", connected with { Activity = AgentActivity.Idle }, paired, MainViewModel.SettingsTab);
             vm.SelectedAccent = vm.AccentChoices.First(a => a.Name == "Violet");
+            // AG-6: the schedule and after-exit choices are kept, and the seeded ones are shown.
+            Check(vm.SelectedSchedule.Hours == 6 && !vm.AfterExitBackups, "the stored automatic-backup settings are shown");
+            foreach (var choice in vm.ScheduleChoices.ToList()) vm.SelectedSchedule = choice;
+            vm.SelectedSchedule = vm.ScheduleChoices.First(c => c.Hours == 24);
+            vm.AfterExitBackups = true;
+            Check(files.LoadSettings() is { ScheduleHours: 24, AfterExitEnabled: true } && vm.NextScheduledText.StartsWith("Next scheduled backup", StringComparison.Ordinal),
+                "the automatic-backup settings are kept");
+            // The card sits below the fold: scroll it into view, or the shot shows the pairing card again.
+            Shot("4c-settings-automatic", connected with { Activity = AgentActivity.Idle }, paired, MainViewModel.SettingsTab,
+                () => { Flush(window); window.AutomaticCard.BringIntoView(); });
+            vm.Render(connected with { Connection = ConnectionState.CannotReachServer, Activity = AgentActivity.Idle }, paired);
+            Check(vm.NextScheduledText == "Scheduled backups run while the agent is connected to the server.",
+                "no backup time is promised while the server cannot be reached");
             Shot("5-overview-unreachable", connected with
             {
                 Connection = ConnectionState.CannotReachServer,
@@ -219,6 +232,8 @@ internal static class SelfTest
             ComputerName = "ANN-DESKTOP",
             GameFolders = [@"D:\Games", @"E:\Emulation\Games"],
             CustomGames = [new CustomGame("Old School RPG", @"C:\Users\ann\Documents\OldSchoolRPG\Saves")],
+            BackupSchedule = "6",
+            AfterExitBackups = false,
         };
         files.SaveSettings(settings);
         Directory.CreateDirectory(Path.Combine(temp, "none"));

@@ -1,23 +1,13 @@
 // User Management (admin): the user table, add/edit/delete, password reset, LDAP sync.
 // Extracted from App.jsx unchanged in behaviour (ROADMAP FE-10: one page per change).
 import { useState, useEffect, useRef } from 'react'
-import { FaExclamationCircle, FaLock, FaSpinner, FaSync, FaTrash } from 'react-icons/fa'
+import { FaExclamationCircle, FaHdd, FaLock, FaSpinner, FaSync, FaTrash } from 'react-icons/fa'
 import { api, API_BASE } from '../api'
 import { useToast } from '../contexts/ToastContext'
 import { useDialogFocus } from '../useDialogFocus'
-
-// The message to show for a failed user-management request (FE-18). The server's own 4xx
-// text where there is one — "User already exists", the username and password rules — is
-// an `expose: true` message by construction (services/problem.js); a 403 gets a fixed
-// sentence; anything else stays generic. Hiding every reason behind "Failed to …" meant
-// an admin could not tell a taken username from an outage.
-function userApiError(err, fallback) {
-  const status = err?.response?.status
-  const reason = err?.response?.data?.error
-  if (status === 403) return 'You do not have permission to manage users.'
-  if (status >= 400 && status < 500 && typeof reason === 'string' && reason) return reason
-  return fallback
-}
+import SaveQuotaDialog from '../SaveQuotaDialog'
+import { userApiError } from '../userApiError'
+import { formatBytes } from '../agentText'
 
 export default function UserManagementPage({ user }) {
   const [users, setUsers] = useState([])
@@ -44,6 +34,8 @@ export default function UserManagementPage({ user }) {
   // for focus). Its Delete button is disabled meanwhile: a double-click sent a second
   // DELETE, which 404'd into "Failed to delete user" right after the success toast.
   const [deleting, setDeleting] = useState(false)
+  // AG-6: the account whose save-backup quota dialog is open.
+  const [quotaTarget, setQuotaTarget] = useState(null)
   const modalRef = useRef()
   const confirmModalRef = useRef()
   const pwModalRef = useRef()
@@ -257,6 +249,13 @@ export default function UserManagementPage({ user }) {
           </div>
         </div>
       )}
+      {quotaTarget && (
+        <SaveQuotaDialog target={quotaTarget} onClose={() => setQuotaTarget(null)}
+                         onSaved={(u, q) => {
+                           setQuotaTarget(null)
+                           showToast('success', `${u.username}\u2019s backup storage is now ${formatBytes(q.quotaBytes)}${q.custom ? '' : ' (the default)'}.`)
+                         }} />
+      )}
       {pwModalOpen && (
         <div className="user-modal-bg" ref={pwModalRef} onClick={e => { if (e.target === pwModalRef.current) setPwModalOpen(false) }} tabIndex={-1} aria-modal="true" role="dialog" aria-labelledby="pw-dialog-title" onKeyDown={pwDialog.onKeyDown}>
           <div className="user-modal-window" style={{maxWidth: 400}}>
@@ -403,6 +402,7 @@ export default function UserManagementPage({ user }) {
                   <td>
                     <div className="user-table-actions">
                       <button className="icon-btn enhanced-icon-btn" title="Change Password" aria-label={`Change password for ${u.username}`} onClick={() => handlePasswordChange(u.id)}><FaLock /></button>
+                      <button className="icon-btn enhanced-icon-btn" title="Backup storage" aria-label={`Backup storage for ${u.username}`} onClick={() => setQuotaTarget({ id: u.id, username: u.username })}><FaHdd /></button>
                       <button className="icon-btn enhanced-icon-btn" title="Delete User" aria-label={`Delete user ${u.username}`} onClick={() => confirmDelete(u.id)} disabled={u.username === 'root'}><FaTrash /></button>
                     </div>
                   </td>

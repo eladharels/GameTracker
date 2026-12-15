@@ -153,18 +153,23 @@ async function create(userId, agentId, body, { passwordConfirmed = false } = {})
       throw serviceError(CODES.CONFLICT, `${agent.name} is offline; a command can only be sent to a computer that is online`);
     }
     const open = await tx.query(
-      `SELECT 1 FROM agent_commands
-        WHERE agent_id = ?
-          AND ((state = 'pending' AND expires_at > now())
-            OR (state = 'claimed' AND claimed_at > now() - (? * interval '1 millisecond')))
-        LIMIT 1`, [aId, CLAIMED_TTL_MS]);
+      `SELECT 1 FROM agent_commands c WHERE c.agent_id = ? AND ${OPEN_COMMAND_SQL('c')} LIMIT 1`,
+      [aId, CLAIMED_TTL_MS]);
     if (open.rows.length) {
       throw serviceError(CODES.CONFLICT, `${agent.name} is already working on a command; wait for it to finish`);
     }
-    const inserted = await tx.query(
-      `INSERT INTO agent_commands (user_id, agent_id, kind, backup_id, game_key, expires_at)
-       VALUES (?, ?, ?, ?, ?, now() + (? * interval '1 millisecond')) RETURNING *`,
-      [userId, aId, kind, backupId, gameKey, PENDING_TTL_MS]);
+    let inserted;
+    try {
+      inserted = await tx.query(
+        `INSERT INTO agent_commands (user_id, agent_id, kind, backup_id, game_key, expires_at)
+         VALUES (?, ?, ?, ?, ?, now() + (? * interval '1 millisecond')) RETURNING *`,
+        [userId, aId, kind, backupId, gameKey, PENDING_TTL_MS]);
+    } catch (err) {
+      // The backup went (retention, or a delete) after ownedBackup read it: the same
+      // NOT_FOUND as a backup that was never there, not a 500.
+      if (err.code === '23503' && backupId !== null) throw serviceError(CODES.NOT_FOUND, 'Backup not found');
+      throw err;
+    }
     return { view: commandView(inserted.rows[0]), agentName: agent.name, backup };
   });
   // R4 (CISO): a restore is announced on the owner's own channels. With no confirmation on
@@ -343,7 +348,18 @@ async function reportResult(tokenId, commandId, body) {
   return commandView(done);
 }
 
+// The ONE "is this command still open?" rule, as SQL over a table alias: pending and not
+// expired, or claimed and not timed out (expired/timeout are never written back, so the
+// stored state alone is not enough). Binds ONE parameter, CLAIMED_TTL_MS. Used by create()
+// here and by saves.js#applyRetention, so the two cannot disagree (Architect, AG-6).
+function OPEN_COMMAND_SQL(a) {
+  if (!/^[a-z]$/.test(a)) throw new Error('bad alias');
+  return `((${a}.state = 'pending' AND ${a}.expires_at > now())
+            OR (${a}.state = 'claimed' AND ${a}.claimed_at > now() - (? * interval '1 millisecond')))`;
+}
+
 module.exports = {
+  OPEN_COMMAND_SQL,
   KINDS, PENDING_TTL_MS, CLAIMED_TTL_MS, START_DEADLINE_MS, ERROR_CODES, SERVER_ERROR_CODES, STATES,
   commandView, agentView,
   parseCreate, create, restoreSummary, listForOwner, cancel, start, claimForAgent, reportResult,

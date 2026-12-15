@@ -27,7 +27,11 @@ internal static class Cli
                                   Restore a stored backup on this computer. Its game's
                                   current saves are backed up first. Asks to confirm
                                   unless --yes is given.
-          run [--once]            Stay connected: heartbeat, scans, web app commands.
+          config [--schedule <off|1|6|12|24>] [--after-exit <on|off>]
+                                  Show or change the automatic backups: every N hours
+                                  (default daily), and after a game is closed (default on).
+          run [--once]            Stay connected: heartbeat, scans, web app commands,
+                                  and the automatic backups.
           forget                  Delete this computer's token here (unpair it on the web too).
 
         Options (before or after the command):
@@ -82,8 +86,10 @@ internal static class Cli
         var files = new AgentFiles(o.Get("data-dir") ?? AgentFiles.DefaultRoot());
         // Everything but `status` (a read) changes the shared files, so it runs only while no
         // other agent (the window, another gt-agent) holds them.
-        using var held = command == "status" ? null : AgentLock.TryAcquire(files);
-        if (command != "status" && held is null) throw new IOException(AgentLock.InUse);
+        // `config` with no option only reads.
+        var reads = command == "status" || (command == "config" && o.Get("schedule") is null && o.Get("after-exit") is null);
+        using var held = reads ? null : AgentLock.TryAcquire(files);
+        if (!reads && held is null) throw new IOException(AgentLock.InUse);
         var tokens = AgentHost.TokenStore(files);
         using var http = AgentHttp.Create();
         var settings = files.LoadSettings();
@@ -116,6 +122,18 @@ internal static class Cli
                     o.Positional(0) ?? throw new ArgumentException("Name the game."),
                     o.Positional(1) ?? throw new ArgumentException("Name its save folder."));
                 Console.WriteLine($"Added custom game \"{game.Name}\" (key custom:{game.Name}).");
+                return 0;
+            }
+            case "config":
+            {
+                if (o.Get("schedule") is { } schedule) AgentSetup.SetSchedule(files, GameTracker.Agent.Automation.BackupSchedule.Parse(schedule));
+                if (o.Get("after-exit") is { } afterExit)
+                {
+                    AgentSetup.SetAfterExit(files, GameTracker.Agent.Automation.BackupSchedule.ParseOnOff(afterExit, "--after-exit"));
+                }
+                var now = files.LoadSettings();
+                Console.WriteLine($"Scheduled backups: {StatusText.Schedule(now.ScheduleHours)}");
+                Console.WriteLine($"Back up after a game is closed: {(now.AfterExitEnabled ? "On" : "Off")}");
                 return 0;
             }
             case "forget":
@@ -251,7 +269,7 @@ internal sealed class Options
     private readonly Dictionary<string, string?> _named = new(StringComparer.Ordinal);
     private readonly List<string> _positional = [];
     private static readonly HashSet<string> Flags = ["once", "ludusavi-unpinned", "yes"];
-    private static readonly HashSet<string> Valued = ["server", "user", "name", "data-dir", "ludusavi"];
+    private static readonly HashSet<string> Valued = ["server", "user", "name", "data-dir", "ludusavi", "schedule", "after-exit"];
 
     public static Options? Parse(string[] args)
     {

@@ -195,6 +195,7 @@ const EXPECTED = {
   // Save backups (AG-2b part 2): the browser lists and deletes them; same narrow door.
   'GET /api/user/me/backups': 'browser-session',
   'DELETE /api/user/me/backups/:backupId': 'browser-session',
+  'PUT /api/user/me/backups/:backupId/pin': 'browser-session',
   // Remote commands (AG-2b part 3): a restore also re-checks the password (R4).
   'GET /api/user/me/agents/:agentId/restore-summary': 'browser-session',
   'POST /api/user/me/agents/:agentId/commands': 'browser-session',
@@ -276,6 +277,8 @@ const EXPECTED = {
   'GET /api/users': 'admin:can_manage_users',
   'POST /api/users': 'admin:can_manage_users',
   'PUT /api/users/:id': 'admin:can_manage_users',
+  'GET /api/users/:id/save-quota': 'admin:can_manage_users',
+  'PUT /api/users/:id/save-quota': 'admin:can_manage_users',
 };
 
 // Unauthenticated routes are the ones that can hurt, so they are allowlisted
@@ -292,6 +295,7 @@ const ADMIN_ONLY_TOKEN_V1_ROUTES = [
   'GET /api/system-status',
   'GET /api/test/igdb',
   'GET /api/users',
+  'GET /api/users/:id/save-quota',
   'POST /api/admin/check-releases',
   'POST /api/admin/crackrelease-status',
   'POST /api/admin/ldap-sync',
@@ -300,6 +304,7 @@ const ADMIN_ONLY_TOKEN_V1_ROUTES = [
   'POST /api/settings/apikeys/refresh-igdb-token',
   'POST /api/users',
   'PUT /api/users/:id',
+  'PUT /api/users/:id/save-quota',
 ];
 
 const EXPECTED_V2 = {
@@ -527,6 +532,15 @@ check('both crack-status routes carry the per-user limiter', () => {
     assert.ok(route.names.includes('crackCheckLimit'), `${key} has no limiter. Its chain is: ${route.names.join(' -> ')}`);
     assertAfterAuthz(route, 'crackCheckLimit');
   }
+});
+
+// AG-6: pinning a backup is a write; its budget must sit after the session guard too.
+check('the backup pin route carries its per-user limiter, after authentication (AG-6)', () => {
+  const route = liveRoutes().find((r) => r.key === 'PUT /api/user/me/backups/:backupId/pin');
+  assert.ok(route, 'PUT /api/user/me/backups/:backupId/pin is not a live route — update this pin with the rename');
+  assert.ok(route.names.includes('backupPinLimit'), `the pin route has no limiter. Its chain is: ${route.names.join(' -> ')}`);
+  assertAfterAuthz(route, 'backupPinLimit');
+  assert.ok(route.names.indexOf('backupPinLimit') > route.names.indexOf('cookieSessionOnly'), 'backupPinLimit runs before cookieSessionOnly');
 });
 
 const live = new Set(liveRoutes().map((r) => r.key));

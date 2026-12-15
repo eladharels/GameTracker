@@ -118,7 +118,7 @@ app.set('trust proxy', process.env.TRUST_PROXY ? Number(process.env.TRUST_PROXY)
 const {
   lockoutMinutes, trackFailures, clearFailures, beginAttempt,
   libraryWriteLimit, testNotificationLimit, crackCheckLimit, agentReportLimit, agentGamesLimit,
-  saveChunkLimit, saveTransferLimit, saveChunkInFlight, agentCommandLimit,
+  saveChunkLimit, saveTransferLimit, saveChunkInFlight, agentCommandLimit, backupPinLimit,
 } = require('./rate-limits');
 
 // CORS: browser calls from the web app are same-origin (nginx proxies /api to the
@@ -2525,6 +2525,30 @@ v2Router.use((err, req, res, next) => {
 
 app.use('/api/v2', v2Router);
 
+// An account's save-backup quota (AG-6): read it with the account's usage, set it, or with
+// {"quotaBytes": null} go back to the default. Admin only, like the rest of /api/users; a
+// narrow-door v1 pair because the user-management page is the client. The rules (bounds,
+// "lowering deletes nothing") are in services/saves.js.
+app.get('/api/users/:id/save-quota', authRequired, requirePermission('can_manage_users'), (req, res) => {
+  const id = parseRouteId(req.params.id);
+  if (id === null) return res.status(404).json({ error: 'User not found' });
+  savesService.quotaForUser(id)
+    .then((quota) => res.json(quota))
+    .catch((err) => problem.send(res, err, {
+      log: '[Saves] Quota read failed:', messages: { [SVC.NOT_FOUND]: 'User not found' },
+    }));
+});
+
+app.put('/api/users/:id/save-quota', authRequired, requirePermission('can_manage_users'), (req, res) => {
+  const id = parseRouteId(req.params.id);
+  if (id === null) return res.status(404).json({ error: 'User not found' });
+  savesService.setQuotaForUser(id, req.body === undefined ? {} : req.body, req.user.id)
+    .then((quota) => res.json(quota))
+    .catch((err) => problem.send(res, err, {
+      log: '[Saves] Quota update failed:', messages: { [SVC.NOT_FOUND]: 'User not found' },
+    }));
+});
+
 app.delete('/api/users/:id', authRequired, requirePermission('can_manage_users'), (req, res) => {
   const id = parseRouteId(req.params.id);
   if (id === null) return res.status(404).json({ error: 'User not found' });
@@ -2924,6 +2948,18 @@ app.delete('/api/user/me/backups/:backupId', authRequired, cookieSessionOnly, (r
     .then(() => res.status(204).end())
     .catch((err) => problem.send(res, err, {
       log: '[Saves] Delete failed:', messages: { [SVC.NOT_FOUND]: 'Backup not found' },
+    }));
+});
+
+// Pin or unpin a backup (AG-6): a pinned backup is never removed by retention (see
+// services/saves.js#applyRetention). browser-session like the rest; the rule is in services/saves.js.
+app.put('/api/user/me/backups/:backupId/pin', authRequired, cookieSessionOnly, backupPinLimit, (req, res) => {
+  const id = parseRouteId(req.params.backupId);
+  if (id === null) return res.status(404).json({ error: 'Backup not found' });
+  savesService.setPinned(req.user.id, id, (req.body || {}).pinned)
+    .then((backup) => res.json(backup))
+    .catch((err) => problem.send(res, err, {
+      log: '[Saves] Pin failed:', messages: { [SVC.NOT_FOUND]: 'Backup not found' },
     }));
 });
 

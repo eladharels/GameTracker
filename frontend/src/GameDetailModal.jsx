@@ -12,11 +12,15 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { api, API_BASE } from './api'
-import { FaGamepad, FaTimes, FaHourglassHalf, FaDesktop } from 'react-icons/fa'
+import { FaGamepad, FaTimes, FaHourglassHalf, FaDesktop, FaThumbtack } from 'react-icons/fa'
 import { formatDurationLong, formatDateTimeReadable, statusProse } from './dateUtils'
 import { useDialogFocus } from './useDialogFocus'
 import { errorText, formatBytes } from './agentText'
 import RestorePanel from './RestorePanel'
+
+// Retention (AG-6): services/saves.js#KEEP_PER_GAME, held equal by test/runtime.test.js.
+const KEEP_PER_GAME = 10
+const RETENTION_FLOOR_DAYS = 7   // services/saves.js#RETENTION_FLOOR_MS
 
 // Why a backup exists, in words (services/saves.js#TRIGGERS).
 const TRIGGER_LABEL = {
@@ -136,6 +140,23 @@ export default function GameDetailModal({ game, onClose, onSetStatus, onRemove, 
       .catch(() => { if (!cancelled) setBackups({ failed: true }) })
     return () => { cancelled = true }
   }, [gameId, showBackups])
+
+  // AG-6: pin a backup so retention (the newest 10 per game) never removes it. The button
+  // stays the same element through the toggle, so focus stays on it.
+  const [pinning, setPinning] = useState(null)   // the backup id whose pin is being saved
+  async function togglePin(b) {
+    if (pinning !== null) return
+    setPinning(b.id); setBackupError(null)
+    try {
+      const res = await api.put(`${API_BASE}/user/me/backups/${b.id}/pin`, { pinned: !b.pinned })
+      const pinned = typeof res.data?.pinned === 'boolean' ? res.data.pinned : !b.pinned
+      setBackups((list) => (Array.isArray(list) ? list.map((x) => (x.id === b.id ? { ...x, pinned } : x)) : list))
+    } catch (err) {
+      setBackupError(errorText(err, b.pinned ? 'Couldn\u2019t unpin that backup. Try again.' : 'Couldn\u2019t pin that backup. Try again.'))
+    } finally {
+      setPinning(null)
+    }
+  }
 
   async function deleteBackup(id) {
     if (deleting) return
@@ -261,6 +282,12 @@ export default function GameDetailModal({ game, onClose, onSetStatus, onRemove, 
                 {Array.isArray(backups) && backups.length === 0 && (
                   <p className="stats-note">No backups yet. Back it up from the Computers page or GameTracker Agent.</p>
                 )}
+                {Array.isArray(backups) && (
+                  <p className="stats-note gdm-saves-retention">
+                    Each computer keeps its newest {KEEP_PER_GAME} backups of a game, and every backup from the
+                    last {RETENTION_FLOOR_DAYS} days; older ones are removed automatically. Pinned backups are kept until you delete them.
+                  </p>
+                )}
                 {Array.isArray(backups) && backups.length > 0 && (
                   <ul className={`gdm-saves-list${restoring !== null ? ' gdm-saves-list--open' : ''}`} role="list">
                     {backups.map((b) => (
@@ -269,6 +296,7 @@ export default function GameDetailModal({ game, onClose, onSetStatus, onRemove, 
                           <time dateTime={b.createdAt}>{formatDateTimeReadable(b.createdAt)}</time>
                           <span className="gdm-saves-meta">
                             {formatBytes(b.sizeBytes)} · {b.agentName || 'An unpaired computer'} · {TRIGGER_LABEL[b.trigger] || b.trigger}
+                            {b.pinned && <> · <strong className="gdm-saves-pinned">Pinned</strong></>}
                           </span>
                         </div>
                         {restoring === b.id ? null : confirmDelete === b.id ? (
@@ -280,6 +308,15 @@ export default function GameDetailModal({ game, onClose, onSetStatus, onRemove, 
                           </div>
                         ) : (
                           <div className="gdm-saves-actions">
+                            <button className={`gdm-saves-btn gdm-saves-pin${b.pinned ? ' gdm-saves-pin--on' : ''}`}
+                                    aria-pressed={!!b.pinned} aria-disabled={pinning !== null || undefined}
+                                    onClick={() => togglePin(b)}
+                                    aria-label={`Pin the backup from ${formatDateTimeReadable(b.createdAt)}`}>
+                              {/* The label stays "Pin": a toggle's name does not change with its
+                                  state, and the row does not reflow. "Pinned" is said in the
+                                  row's text and by aria-pressed. */}
+                              <FaThumbtack aria-hidden="true" /> Pin
+                            </button>
                             <button className="gdm-saves-btn" data-restore-for={b.id}
                                     onClick={() => { setBackupError(null); setRestoreNotice(null); setConfirmDelete(null); setRestoring(b.id) }}
                                     aria-label={`Restore the backup from ${formatDateTimeReadable(b.createdAt)}`}>Restore…</button>

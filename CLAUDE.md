@@ -191,7 +191,15 @@ GameTracker/
 │   │                               #   committed (completion hard-links, then unlinks the staged
 │   │                               #   name); a rollback can strand an unreferenced blob for the
 │   │                               #   sweeper, never a row without its file. Hashes with no
-│   │                               #   transaction or lock held
+│   │                               #   transaction or lock held.
+│   │                               #   AG-6: RETENTION keeps each computer's newest 10 unpinned
+│   │                               #   backups of a game, plus anything under 7 days old, pinned
+│   │                               #   ones and any an OPEN command names (commands.js's one
+│   │                               #   OPEN_COMMAND_SQL), applied in the completing transaction.
+│   │                               #   The game's newest content again is NOT a new backup;
+│   │                               #   the quota is per account (save_quotas, admin-set, else
+│   │                               #   5 GB). Quotas are DECIMAL bytes, like every size the web
+│   │                               #   app and the agent window show
 │   ├── commands.js                 # Remote commands (AG-2b part 3, R4/R9): restore, backup,
 │   │                               #   rescan, queued from the browser for an ONLINE computer
 │   │                               #   the account owns, one open command per computer. A
@@ -408,7 +416,8 @@ GameTracker/
 │   └── v1-shapes.js                # The published v1 key sets, ONE copy shared by the pins,
 │                                   #   the Android gate and library-shape.test.js
 ├── schema-migrate.js               # Ordered transactional migration runner (fatal on error)
-├── migrations/                     # Numbered .sql schema migrations. 012 adds
+├── migrations/                     # Numbered .sql schema migrations. 013 adds
+│                                   #   save_quotas (AG-6). 012 adds
 │                                   #   agent_commands.started_at (AG-5). 011 makes a
 │                                   #   finished restore outlive its backup (SET NULL +
 │                                   #   a trigger failing OPEN restores). 010 adds
@@ -556,6 +565,8 @@ GameTracker/
 │   │   ├── agentText.js            # The Computers page's words: sizes, "ago", request states
 │   │   ├── RestorePanel.jsx        # AG-5: the inline "restore this backup?" in the game dialog.
 │   │   │                           #   The server's restore-summary is the ONLY confirmation (R9)
+│   │   ├── SaveQuotaDialog.jsx     # AG-6: User Management's "Backup storage" dialog (an account's
+│   │   │                           #   quota in decimal GB, or back to the default)
 │   │   ├── *.test.jsx              # COMPONENT tests: Vitest + jsdom + Testing Library
 │   │   │                           #   (`cd frontend && npm test`, run by frontend-quality).
 │   │   │                           #   They replace test/runtime.test.js's source-text shape
@@ -769,7 +780,7 @@ GameTracker/
 > it would silently demote a game already in the library on every re-add.
 
 > **Every new route must be added to `test/api-surface.test.js`.** It walks the live Express
-> router and asserts the authorization tier of all 108 routes — public / auth / browser-session /
+> router and asserts the authorization tier of all 111 routes — public / auth / browser-session /
 > owner-or-admin / admin / self-only / pat / pat-library / pat-agent / pat-admin — derived from the middleware chain, not from the path. CI
 > fails on a route that is not in the inventory, on a tier that changed, and on any
 > unauthenticated route outside the two-item allowlist (`GET /api/health`,
@@ -940,6 +951,23 @@ GameTracker/
 |---|---|
 | `save_backups` | One stored backup. Belongs to the ACCOUNT: `agent_id` is **ON DELETE SET NULL** (unpairing keeps the backups; `agent_name` remembers which computer made it), `user_id` cascades. `sha256` is the SERVER's hash and names the file `<SAVES_DIR>/<user_id>/<sha256>`, so two backups of identical content share one file |
 | `save_uploads` | An upload in progress: an unguessable 32-hex id, the declared size and hash, `received` chunk indexes, `expires_at` (an hour after the last chunk). Cascades with the computer AND the account; the sweeper deletes the staging files the cascade cannot |
+| `save_quotas` | Migration 013 (AG-6). An account's quota in bytes, set by an administrator (`PUT /api/users/:id/save-quota`, admin tier; `{"quotaBytes": null}` deletes the row). No row = the default, 5 GB. 0 is allowed and means "no new backups". Its own table, not a `users` column, so no admin listing can put it on the wire. Lowering it deletes nothing |
+
+> **Retention (AG-6)**: `services/saves.js#applyRetention` runs inside the completing
+> transaction and deletes the completing COMPUTER's unpinned backups of that game beyond
+> its newest 10 (`KEEP_PER_GAME`). It never deletes:
+> - anything under 7 days old (`RETENTION_FLOOR_MS`): hourly backups of ransomware-encrypted
+>   saves must not push out every good one before anyone notices (CISO);
+> - another computer's backup, so one compromised PC cannot erase the others';
+> - a backup an open command names, by `commands.js#OPEN_COMMAND_SQL`, the ONE liveness
+>   rule (a lapsed command protects nothing; Architect).
+>
+> `NOT pinned` is on the OUTER DELETE as well, because a pin committing during the
+> DELETE's lock wait is only re-checked there. A completion whose content equals the
+> SAME computer's newest backup of the game returns THAT backup (locked FOR KEY SHARE)
+> instead of inserting a row. Files go after
+> the commit, through the same `removeIfUnreferenced` as a delete. `pinned` (migration 009) is
+> set by the owner through `PUT /api/user/me/backups/:id/pin` (browser-session).
 
 > **A cascade removes rows, never files.** The hourly sweeper (`services/saves.js#sweep`,
 > scheduled in `index.js`) is what reclaims the disk: expired uploads, staging files with no
@@ -1204,7 +1232,11 @@ The `resolveApiKey(envName)` helper checks `settings.json → apikeys` first, th
   `GET /api/user/me/backups` and `DELETE /api/user/me/backups/:id` (browser-session); a paired
   computer uploads, lists and downloads through `/api/v2/agent/uploads` and
   `/api/v2/agent/backups`. Downloads are `Cache-Control: private, no-store` with no file
-  extension in the URL (Cloudflare caches by extension, MOB-46)
+  extension in the URL (Cloudflare caches by extension, MOB-46).
+  AG-6: the owner pins one with `PUT /api/user/me/backups/:id/pin` `{pinned}`
+  (browser-session); an administrator reads and sets an account's quota with
+  `GET/PUT /api/users/:id/save-quota` (admin tier, so an admin-scoped PAT reaches it too,
+  like the rest of `/api/users`). No v2 twin: the SPA is the client
 - **Paired computers (ROADMAP AG-2b)**: `GET/POST /api/user/me/agents` and
   `DELETE /api/user/me/agents/:agentId` are narrow-door v1 routes at tier `browser-session`:
   pairing mints a non-expiring token, so a library PAT reaching v1 (the Android app's, the

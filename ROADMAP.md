@@ -53,7 +53,8 @@ Severity: **P0** means fix first. After that, sections are ordered by impact.
 | **Total** | **110** | **105** |
 
 AG-2b and AG-3 are built, shipped and deployed (PRs #36 to #40), and stay open only for the
-follow-ups listed under them. AG-5 (restore) is built; AG-6 is not started.
+follow-ups listed under them. AG-5 (restore) is built and deployed; AG-6 part 1 (retention,
+quota, scheduled and after-exit backups) is built, part 2 (installer, signed updates) not started.
 
 ---
 
@@ -3033,6 +3034,49 @@ The original notes:
   - The content audit of the pinned manifest runs on EVERY move of the pin, not once.
 
 ### [ ] AG-6 Automation: schedules, retention, quota, installer, auto-update
+
+**Part 1: server and web (built).**
+- **Retention.** Each computer keeps its newest 10 unpinned backups of a game.
+  - It is applied in the transaction that completes a backup. Files are removed after the
+    commit, only when nothing else points at them.
+  - It never removes:
+    - a pinned backup;
+    - anything under 7 days old (CISO: hourly backups of ransomware-encrypted saves would
+      otherwise push out every good one in 10 hours);
+    - another computer's backup (CISO: one compromised PC must not erase the others');
+    - a backup an open command names, by `commands.js#OPEN_COMMAND_SQL`. A lapsed
+      (expired or timed-out) command protects nothing (Architect).
+  - The same content as this computer's newest backup of the game is not a new backup:
+    the completion returns the existing one (its `createdAt` is when it was first
+    stored), so re-sending one save cannot push older ones out.
+  - Residual: a compromised computer can still push ITS OWN backups older than 7 days out
+    with 10 new ones, and backups from an unpaired computer are never pruned (the quota
+    bounds them; the owner deletes them).
+- **Pinning.** `PUT /api/user/me/backups/:id/pin` (browser-session, `backupPinLimit`
+  60 per 5 min). In the web app it is a Pin toggle (`aria-pressed`) on each row of the
+  game dialog's backups, with "Pinned" in the row's text and a line saying what is kept.
+- **Quota per account.** Migration 013 adds `save_quotas`.
+  - Read and set with `GET/PUT /api/users/:id/save-quota` (admin); `null` returns the
+    account to the default. In User Management it is the "Backup storage" button and
+    dialog. Every change is logged with the admin's id and the old and new values.
+  - 0 is allowed (no new backups). Lowering a quota deletes nothing.
+  - Quotas are now **decimal** (default 5 GB = 5×10⁹ bytes, max 1000 GB). They were
+    5 GiB, which the Computers page showed as "5.4 GB". That lowers the default by 7%; an
+    account above the new figure keeps its backups, and its new uploads are refused until
+    it is under it.
+- No v2 twin for either route: the client is the browser (the narrow door). A script
+  wanting them is a follow-up with a spec change.
+
+**Part 1: the agent (built).** Scheduled backups (off, or every 1, 6, 12 or 24 hours) and
+after-exit backups, both settings in the window and the CLI. See agent/PLAN.md "As built:
+AG-6 part 1".
+- [ ] Follow-up (Architect N6): split the automation orchestration (the passes, the schedule and process bookkeeping, the backoff) out of `AgentService` into its own class.
+- [ ] Follow-up (CISO, c07b23d note 1): an account with >500 backups AND well over ~120 games whose last backup is older than the newest 500 can spend `saveTransferLimit` on per-game list checks every pass, so games late in the list are never reached. Fix: a server check taking several backup ids at once, or resume a cut-short pass from the game it stopped on.
+
+**Part 2: not started.** A self-contained installer, and signed auto-update (R6).
+- **Needs the owner:** an Ed25519 signing key held as a secret of a GitHub-hosted
+  environment, or an Authenticode certificate. Code signing for SmartScreen (about $10 a
+  month) is a separate decision.
 
 ## Suggested order of work
 

@@ -266,6 +266,35 @@ describe('GameDetailModal save backups (AG-4)', () => {
     })
   })
 
+  it('pins and unpins a backup in place; focus stays on the toggle (AG-6)', async () => {
+    vi.spyOn(api, 'get').mockResolvedValue({ data: { backups: BACKUPS } })
+    const put = vi.spyOn(api, 'put').mockImplementation(async (url, body) => ({ data: { ...BACKUPS[0], pinned: body.pinned } }))
+    open()
+    expect(await screen.findByText(/newest 10 backups of a game/)).toBeTruthy()
+    const pin = screen.getByRole('button', { name: /Pin the backup from/ })
+    expect(pin.getAttribute('aria-pressed')).toBe('false')
+    pin.focus()
+    fireEvent.click(pin)
+    await waitFor(() => expect(pin.getAttribute('aria-pressed')).toBe('true'))
+    expect(put).toHaveBeenCalledWith(expect.stringMatching(/\/user\/me\/backups\/9\/pin$/), { pinned: true })
+    expect(pin.textContent.trim()).toBe('Pin')
+    expect(screen.getByText('Pinned')).toBeTruthy()
+    expect(document.activeElement).toBe(pin)
+    fireEvent.click(pin)
+    await waitFor(() => expect(pin.getAttribute('aria-pressed')).toBe('false'))
+    expect(put).toHaveBeenLastCalledWith(expect.stringMatching(/\/pin$/), { pinned: false })
+  })
+
+  it('a failed pin says so and leaves the state as it was (AG-6)', async () => {
+    vi.spyOn(api, 'get').mockResolvedValue({ data: { backups: BACKUPS } })
+    vi.spyOn(api, 'put').mockRejectedValue(new Error('down'))
+    open()
+    const pin = await screen.findByRole('button', { name: /Pin the backup from/ })
+    fireEvent.click(pin)
+    expect(await screen.findByText(/Couldn.t pin that backup/)).toBeTruthy()
+    expect(pin.getAttribute('aria-pressed')).toBe('false')
+  })
+
   it('a search result (no showBackups) asks for nothing', () => {
     const get = vi.spyOn(api, 'get')
     render(<GameDetailModal game={GAME} onClose={() => {}} onSetStatus={() => {}} onRemove={() => {}} />)
