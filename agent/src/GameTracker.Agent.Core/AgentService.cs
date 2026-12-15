@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Threading.Channels;
 using GameTracker.Agent.Api;
+using GameTracker.Agent.Automation;
 using GameTracker.Agent.Backup;
 using GameTracker.Agent.Games;
 using GameTracker.Agent.Ludusavi;
@@ -131,7 +132,8 @@ public sealed class AgentService : IDisposable
     private readonly SemaphoreSlim _wake = new(0, 1);
 
     private sealed record StateView(HeartbeatSummary Summary, IReadOnlyList<GameView> Games, DateTimeOffset? LastScanAt,
-        IReadOnlyList<string> Problems, string? ScanError);
+        IReadOnlyList<string> Problems, string? ScanError, IReadOnlyDictionary<string, string> InstallDirs,
+        DateTimeOffset? LastScheduledBackupAt);
 
     // UTC ticks of the next scheduled scan, 0 when no run loop is scheduling one. A long, so
     // the loop and Snapshot() on another thread never see half of it.
@@ -158,6 +160,31 @@ public sealed class AgentService : IDisposable
     /// <summary>Raised for what the user should see outside the window too (the tray's
     /// balloon): a restore the web app asked for, done or failed. Title, then text.</summary>
     public event Action<string, string>? Notice;
+
+    /// <summary>Lists running processes for after-exit backups; null turns them off (not
+    /// Windows). Tests stand in for it.</summary>
+    public IProcessLister? Processes { get; init; } = OperatingSystem.IsWindows() ? new WindowsProcessLister() : null;
+
+    /// <summary>Notices games being closed (AG-6); tests shorten its delay.</summary>
+    public AfterExitDetector AfterExit { get; init; } = new();
+
+    /// <summary>How often the running processes are looked at (at most once a heartbeat).</summary>
+    public static readonly TimeSpan ProcessPollInterval = TimeSpan.FromSeconds(30);
+
+    /// <summary><see cref="ProcessPollInterval"/>, shortened by the tests.</summary>
+    public TimeSpan ProcessPollEvery { get; init; } = ProcessPollInterval;
+
+    /// <summary>The clock the automatic backups read (tests move it).</summary>
+    public TimeProvider Clock { get; init; } = TimeProvider.System;
+
+    // Automatic work (AG-6). Flags so one is queued at a time; the games whose after-exit
+    // backup is due, kept until a pass actually runs (a busy agent keeps them for later).
+    private int _scheduledQueued;
+    private int _afterExitQueued;
+    private readonly HashSet<string> _afterExitDue = new(StringComparer.Ordinal);
+    private DateTimeOffset _lastProcessPoll = DateTimeOffset.MinValue;
+    // UTC ticks of the period's start when the clock went back past the last run (0: none).
+    private long _scheduleResetTicks;
 
     /// <summary>How often <see cref="RunAsync"/> sends a heartbeat (tests shorten it).</summary>
     public TimeSpan HeartbeatEvery { get; init; } = HeartbeatInterval;
@@ -409,6 +436,7 @@ public sealed class AgentService : IDisposable
             s.SaveBytes = d.SaveBytes;
             s.Change = d.Change;
             s.SaveFolder = d.SaveFolder;
+            s.InstallDir = d.Game.Source == GameSources.Custom ? null : d.Game.InstallDir;
             keep[d.Game.Key] = s;
         }
         state.Games = keep;
@@ -501,8 +529,10 @@ public sealed class AgentService : IDisposable
             // Before a restore, "the same as the last upload" is enough only while that upload
             // is still ON THE SERVER (CISO review of AG-5): the owner may have deleted it, and
             // the restore is about to overwrite the only other copy.
+            // Automatic backups (AG-6) ask the same: a scheduled pass must not keep calling a
+            // game "unchanged" for months after its only backup was deleted.
             if (zipSha == game.LastUploadedZipSha256
-                && (trigger != SaveTriggers.BeforeRestore || await StillStoredAsync(api, gameKey, game, ct).ConfigureAwait(false)))
+                && (trigger == SaveTriggers.Manual || await StillStoredAsync(api, gameKey, game, ct).ConfigureAwait(false)))
             {
                 game.Change = "Same";
                 return Record(state, gameKey, game, new BackupReport(gameKey, BackupOutcome.Unchanged, null), null);
@@ -929,7 +959,12 @@ public sealed class AgentService : IDisposable
                 kv.Value.LastBackupAt, StatusOf(kv.Value), kv.Value.LastError, kv.Value.SaveFolder))
             .OrderBy(g => g.Status).ThenBy(g => g.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
-        return new StateView(summary, views, state.LastScanAt, state.LastScanProblems.ToList(), state.LastScanError);
+        // The games after-exit watches: installed in a folder of their own, with saves to back up.
+        var installDirs = state.Games
+            .Where(kv => kv.Value.InstallDir is not null && kv.Value.HasSaves && kv.Value.LudusaviTitle is not null)
+            .ToDictionary(kv => kv.Key, kv => kv.Value.InstallDir!, StringComparer.Ordinal);
+        return new StateView(summary, views, state.LastScanAt, state.LastScanProblems.ToList(), state.LastScanError,
+            installDirs, state.LastScheduledBackupAt);
     }
 
     public async Task<HeartbeatResult> HeartbeatAsync(AgentApi api, CancellationToken ct = default)
@@ -1178,6 +1213,7 @@ public sealed class AgentService : IDisposable
                         queue.Writer.TryWrite(new WorkItem(null));
                         Raise();
                     }
+                    QueueAutomaticWork(queue.Writer);
                 }
                 catch (TokenRejectedException)
                 {
@@ -1211,9 +1247,204 @@ public sealed class AgentService : IDisposable
         }
     }
 
-    /// <summary>One unit of queued work: a command from the web app, or (null) the agent's
-    /// own scheduled scan. Kept apart so no server-sent kind can pose as the internal one.</summary>
-    private sealed record WorkItem(AgentCommand? Command);
+    // ---------------------------------------------------------------- automatic backups (AG-6)
+
+    /// <summary>
+    /// Called by the run loop after each heartbeat: queues the scheduled pass when it is due,
+    /// looks at the running processes (every <see cref="ProcessPollInterval"/>), and queues
+    /// the after-exit pass for games closed long enough ago. Queued, never run here: the
+    /// worker runs them one at a time, behind the web app's commands.
+    /// </summary>
+    private void QueueAutomaticWork(ChannelWriter<WorkItem> writer)
+    {
+        AgentSettings settings;
+        try
+        {
+            settings = _files.LoadSettings();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            return;   // the window shows the damaged file; nothing automatic runs meanwhile
+        }
+        var now = Clock.GetUtcNow();
+        var view = View();
+
+        if (Volatile.Read(ref _scheduledQueued) == 0)
+        {
+            var decision = BackupSchedule.Evaluate(EffectiveLastScheduled(view), settings.ScheduleHours, now);
+            if (decision.ResetLast is { } reset)
+            {
+                Interlocked.Exchange(ref _scheduleResetTicks, reset.UtcTicks);
+                _log("The clock went back past the last scheduled backup; the schedule starts again from now.");
+            }
+            if (decision.Due && Interlocked.CompareExchange(ref _scheduledQueued, 1, 0) == 0
+                && !writer.TryWrite(new WorkItem(null, AutoWork.Scheduled)))
+            {
+                Volatile.Write(ref _scheduledQueued, 0);
+            }
+        }
+
+        if (!settings.AfterExitEnabled || Processes is null)
+        {
+            lock (_afterExitDue)
+            {
+                AfterExit.Reset();
+                _afterExitDue.Clear();
+            }
+            return;
+        }
+        if (now - _lastProcessPoll >= ProcessPollEvery || now < _lastProcessPoll)
+        {
+            _lastProcessPoll = now;
+            IReadOnlyList<RunningProcess>? running = null;
+            try
+            {
+                running = Processes.List();
+            }
+            catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception or UnauthorizedAccessException)
+            {
+                _log($"Could not list running programs: {e.Message}");
+            }
+            if (running is not null)
+            {
+                lock (_afterExitDue)
+                {
+                    foreach (var key in AfterExit.Observe(now, running, view.InstallDirs)) _afterExitDue.Add(key);
+                }
+            }
+        }
+        bool any;
+        lock (_afterExitDue) any = _afterExitDue.Count > 0;
+        if (any && Interlocked.CompareExchange(ref _afterExitQueued, 1, 0) == 0
+            && !writer.TryWrite(new WorkItem(null, AutoWork.AfterExit)))
+        {
+            Volatile.Write(ref _afterExitQueued, 0);
+        }
+    }
+
+    /// <summary>The last scheduled pass, or when the period restarted after the clock went back.</summary>
+    private DateTimeOffset? EffectiveLastScheduled(StateView view)
+    {
+        var reset = Interlocked.Read(ref _scheduleResetTicks);
+        var last = view.LastScheduledBackupAt;
+        if (reset == 0) return last;
+        var resetAt = new DateTimeOffset(reset, TimeSpan.Zero);
+        return last is null || last > resetAt ? resetAt : last;
+    }
+
+    /// <summary>When the next scheduled backup is due; null when they are off. For the window.</summary>
+    public DateTimeOffset? NextScheduledBackupAt(int? hours) =>
+        BackupSchedule.NextDue(EffectiveLastScheduled(View()), hours, Clock.GetUtcNow());
+
+    /// <summary>What an automatic pass did.</summary>
+    internal enum AutoOutcome { Ran, Busy, Off }
+
+    /// <summary>
+    /// The scheduled pass: every game with saves, trigger <c>scheduled</c>, unchanged ones
+    /// skipped (while their last backup is still on the server). Never waits for the work
+    /// gate: a backup, scan or restore holding it means "not now", and the run loop asks
+    /// again at the next heartbeat. One game failing is recorded on that game and the rest go on.
+    /// </summary>
+    internal async Task<AutoOutcome> RunScheduledBackupsAsync(AgentApi api, CancellationToken ct)
+    {
+        if (_files.LoadSettings().ScheduleHours is null) return AutoOutcome.Off;
+        if (!await _work.WaitAsync(0, ct).ConfigureAwait(false)) return AutoOutcome.Busy;
+        try
+        {
+            var keys = WithSaves(_files.LoadState(), null);
+            var (uploaded, unchanged, failed) = await BackupEachAsync(api, keys, SaveTriggers.Scheduled, ct).ConfigureAwait(false);
+            var state = _files.LoadState();
+            state.LastScheduledBackupAt = Clock.GetUtcNow();
+            Interlocked.Exchange(ref _scheduleResetTicks, 0);
+            SaveState(state);
+            _log($"Scheduled backup: {uploaded} uploaded, {unchanged} unchanged" + (failed > 0 ? $", {failed} failed." : "."));
+            return AutoOutcome.Ran;
+        }
+        finally
+        {
+            _activity = AgentActivity.Idle;
+            _work.Release();
+            Raise();
+        }
+    }
+
+    /// <summary>The after-exit pass: the games closed at least the detector's delay ago,
+    /// trigger <c>after_exit</c>. Busy keeps them due for the next heartbeat.</summary>
+    internal async Task<AutoOutcome> RunAfterExitBackupsAsync(AgentApi api, CancellationToken ct)
+    {
+        if (!_files.LoadSettings().AfterExitEnabled)
+        {
+            lock (_afterExitDue) _afterExitDue.Clear();
+            return AutoOutcome.Off;
+        }
+        if (!await _work.WaitAsync(0, ct).ConfigureAwait(false)) return AutoOutcome.Busy;
+        try
+        {
+            HashSet<string> due;
+            lock (_afterExitDue)
+            {
+                due = [.. _afterExitDue];
+                _afterExitDue.Clear();
+            }
+            var state = _files.LoadState();
+            var keys = WithSaves(state, due);
+            foreach (var key in keys) _log($"{state.Games[key].Name} was closed; backing up its saves.");
+            await BackupEachAsync(api, keys, SaveTriggers.AfterExit, ct).ConfigureAwait(false);
+            return AutoOutcome.Ran;
+        }
+        finally
+        {
+            _activity = AgentActivity.Idle;
+            _work.Release();
+            Raise();
+        }
+    }
+
+    /// <summary>For the tests: marks games as closed long enough ago, as the detector would.</summary>
+    internal void MarkClosed(params string[] keys)
+    {
+        lock (_afterExitDue) _afterExitDue.UnionWith(keys);
+    }
+
+    private static List<string> WithSaves(AgentState state, HashSet<string>? only) =>
+        state.Games
+            .Where(kv => kv.Value.Name is not null && kv.Value.HasSaves && kv.Value.LudusaviTitle is not null
+                         && (only is null || only.Contains(kv.Key)))
+            .OrderBy(kv => kv.Value.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(kv => kv.Key)
+            .ToList();
+
+    /// <summary>Backs each game up under the gate the caller holds. A revoked token or a
+    /// cancel stops the pass; anything else is recorded on that game (BackupLockedAsync
+    /// does) and the next game goes on.</summary>
+    private async Task<(int Uploaded, int Unchanged, int Failed)> BackupEachAsync(
+        AgentApi api, IReadOnlyList<string> keys, string trigger, CancellationToken ct)
+    {
+        int uploaded = 0, unchanged = 0, failed = 0;
+        foreach (var key in keys)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                var report = await BackupLockedAsync(api, key, trigger, ct).ConfigureAwait(false);
+                if (report.Outcome == BackupOutcome.Uploaded) uploaded++;
+                else unchanged++;
+            }
+            catch (Exception e) when (e is not TokenRejectedException and not OutOfMemoryException
+                                           && !(e is OperationCanceledException && ct.IsCancellationRequested))
+            {
+                failed++;
+            }
+        }
+        return (uploaded, unchanged, failed);
+    }
+
+    /// <summary>One unit of queued work: a command from the web app, or (Command null) the
+    /// agent's own work: the scheduled scan, or an automatic backup pass. Kept apart so no
+    /// server-sent kind can pose as the internal ones.</summary>
+    private sealed record WorkItem(AgentCommand? Command, AutoWork Auto = AutoWork.Scan);
+
+    private enum AutoWork { Scan, Scheduled, AfterExit }
 
     private async Task WorkAsync(AgentApi api, ChannelReader<WorkItem> reader, CancellationToken ct)
     {
@@ -1221,7 +1452,17 @@ public sealed class AgentService : IDisposable
         {
             try
             {
-                if (item.Command is null)
+                if (item.Command is null && item.Auto == AutoWork.Scheduled)
+                {
+                    try { await RunScheduledBackupsAsync(api, ct).ConfigureAwait(false); }
+                    finally { Volatile.Write(ref _scheduledQueued, 0); }
+                }
+                else if (item.Command is null && item.Auto == AutoWork.AfterExit)
+                {
+                    try { await RunAfterExitBackupsAsync(api, ct).ConfigureAwait(false); }
+                    finally { Volatile.Write(ref _afterExitQueued, 0); }
+                }
+                else if (item.Command is null)
                 {
                     await ScanAsync(api, ct).ConfigureAwait(false);
                 }
@@ -1244,7 +1485,9 @@ public sealed class AgentService : IDisposable
             catch (Exception e) when (e is not OutOfMemoryException)
             {
                 // Never let one failure end the worker: the next command must still run.
-                _log($"{(item.Command is null ? "The scheduled scan" : ApiException.Sanitize(item.Command.Kind))} failed: {ApiException.Sanitize(e.Message)}");
+                var what = item.Command is not null ? ApiException.Sanitize(item.Command.Kind)
+                    : item.Auto switch { AutoWork.Scheduled => "The scheduled backup", AutoWork.AfterExit => "The after-exit backup", _ => "The scheduled scan" };
+                _log($"{what} failed: {ApiException.Sanitize(e.Message)}");
             }
         }
     }

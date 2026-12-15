@@ -267,6 +267,11 @@ jobs:
           node ci/check-backup.js "${W}/saves/${UID_}/${SHA}" 'level 4' 'decoy!'
           test "$(psqlq "select size_bytes > 8388608 from save_backups where sha256 = '${SHA}'")" = "t"
 
+          # Automatic backups (AG-6) off for the runs below, so they upload only what each
+          # step asks for; the scheduled pass is checked on its own at the end.
+          OUT="$("${A[@]}" config --schedule off --after-exit off)"
+          case "${OUT}" in *"Scheduled backups: Off"*"closed: off"*) ;; *) echo "config did not apply: ${OUT}"; exit 1 ;; esac
+
           # One agent per folder: while `run` holds it, any other command is refused, by
           # name. The lock is taken before the first heartbeat, so a heartbeat proves it.
           T0="$(psqlq "select now()")"
@@ -345,6 +350,37 @@ jobs:
           "${A[@]}" run --once
           test "$(psqlq "select state from agent_commands where id = ${CMD2}")" = "succeeded"
           test "$(psqlq "select count(*) from save_backups where trigger = 'before_restore'")" = "2"
+
+          # A scheduled backup (AG-6): turned on, the running agent backs the changed save up
+          # on its own after its first scan, trigger 'scheduled'. A restart does not run it
+          # again: the last run is kept in state.json.
+          printf 'level 11\n' > "${GAME}/slot1/save.dat"
+          "${A[@]}" config --schedule 24 > /dev/null
+          "${A[@]}" run > "${W}/run-scheduled.log" 2>&1 &
+          RUN_PID=$!
+          for i in $(seq 1 120); do
+            test "$(psqlq "select count(*) from save_backups where trigger = 'scheduled'")" = "1" && break
+            sleep 1
+          done
+          taskkill //F //T //PID "$(cat /proc/${RUN_PID}/winpid)" > /dev/null
+          wait "${RUN_PID}" || true
+          test "$(psqlq "select count(*) from save_backups where trigger = 'scheduled'")" = "1" \
+            || { cat "${W}/run-scheduled.log"; exit 1; }
+          SCHED="$(psqlq "select sha256 from save_backups where trigger = 'scheduled'")"
+          node ci/check-backup.js "${W}/saves/${UID_}/${SCHED}" 'level 11'
+          T1="$(psqlq "select now()")"
+          "${A[@]}" run > "${W}/run-restart.log" 2>&1 &
+          RUN_PID=$!
+          for i in $(seq 1 60); do
+            grep -q "^Scan:" "${W}/run-restart.log" && break
+            sleep 1
+          done
+          sleep 5
+          taskkill //F //T //PID "$(cat /proc/${RUN_PID}/winpid)" > /dev/null
+          wait "${RUN_PID}" || true
+          test "$(psqlq "select coalesce(last_seen_at > '${T1}', false) from agents where id = ${AID}")" = "t"
+          test "$(psqlq "select count(*) from save_backups where trigger = 'scheduled'")" = "1" \
+            || { cat "${W}/run-restart.log"; exit 1; }
 
           # Revoking the token stops the agent (exit 3), and it says so.
           psqlq "delete from api_tokens where id = (select token_id from agents where id = ${AID})"

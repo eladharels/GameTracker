@@ -190,6 +190,35 @@ public static class StatusText
         return text.Length <= 127 ? text : text[..126] + "…";
     }
 
+    /// <summary>One scheduled-backup choice, as the Settings list and `gt-agent config` show it.</summary>
+    public static string Schedule(int? hours) => hours switch
+    {
+        null => "Off",
+        1 => "Every hour",
+        24 => "Once a day",
+        { } h => $"Every {h} hours",
+    };
+
+    // The window's Settings card. The access keys (h, b) are checked against the tab's
+    // others by WindowXamlTests.
+    public const string AutomaticHeading = "Automatic backups";
+    public const string ScheduleLabel = "Sc_hedule";
+    public const string ScheduleHelp =
+        "Every game with saves is backed up this often. Unchanged saves are not uploaded again.";
+    public const string AfterExitLabel = "_Back up a game a couple of minutes after it is closed";
+    public const string AfterExitHelp =
+        "The agent notices a game is running when a program in its install folder is. Custom games are not watched.";
+
+    /// <summary>"Next scheduled backup: in 3 h", for the Settings card.</summary>
+    public static string NextScheduled(DateTimeOffset? next, DateTimeOffset now)
+    {
+        if (next is not { } n) return "Scheduled backups are off.";
+        var left = n - now;
+        if (left <= TimeSpan.FromMinutes(1)) return "Next scheduled backup: soon.";
+        if (left < TimeSpan.FromMinutes(90)) return $"Next scheduled backup: in {(int)Math.Round(left.TotalMinutes)} min.";
+        return $"Next scheduled backup: in {(int)Math.Round(left.TotalHours)} h.";
+    }
+
     public static string Status(GameStatus status) => status switch
     {
         GameStatus.Failed => "Failed",

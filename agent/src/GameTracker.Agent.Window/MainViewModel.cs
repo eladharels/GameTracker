@@ -48,6 +48,9 @@ internal sealed record CustomGameRow(string Name, string Folder)
     public override string ToString() => $"{Name}, saves in {Folder}";
 }
 
+/// <summary>One scheduled-backup choice in Settings (null hours: off).</summary>
+internal sealed record ScheduleChoice(int? Hours, string Label);
+
 /// <summary>One accent preset in Settings, with its swatch.</summary>
 internal sealed record AccentChoice(string Name, Brush Swatch)
 {
@@ -119,6 +122,10 @@ internal sealed class MainViewModel : ObservableObject
         _startWithWindows = SafeAutostart();
         foreach (var a in Accents.All) AccentChoices.Add(new AccentChoice(a.Name, Theme.Brush(a.Base)));
         _selectedAccent = AccentChoices.First(a => a.Name == Accents.Find(SafeSettings()?.Accent).Name);
+        foreach (var h in GameTracker.Agent.Automation.BackupSchedule.Choices) ScheduleChoices.Add(new ScheduleChoice(h, StatusText.Schedule(h)));
+        var stored = SafeSettings() ?? new AgentSettings();
+        _selectedSchedule = ScheduleChoices.First(c => c.Hours == stored.ScheduleHours);
+        _afterExitBackups = stored.AfterExitEnabled;
         PairComputer = Environment.MachineName;
         foreach (var e in runtime.Log.Entries()) Activity.Add(Row(e));
         LoadSettingsLists();
@@ -464,6 +471,60 @@ internal sealed class MainViewModel : ObservableObject
         }
     }
 
+    // ------------------------------------------------------------------ automatic backups (AG-6)
+
+    public ObservableCollection<ScheduleChoice> ScheduleChoices { get; } = [];
+    private ScheduleChoice _selectedSchedule;
+    private bool _afterExitBackups;
+    private string _nextScheduledText = "";
+
+    public ScheduleChoice SelectedSchedule
+    {
+        get => _selectedSchedule;
+        set
+        {
+            if (value is null || !Set(ref _selectedSchedule, value)) return;
+            try
+            {
+                AgentSetup.SetSchedule(_files, value.Hours);
+                SettingsError = null;
+            }
+            catch (Exception e) when (e is System.IO.IOException or UnauthorizedAccessException or System.IO.InvalidDataException)
+            {
+                SettingsError = $"The schedule could not be saved: {e.Message}";
+            }
+            RenderSchedule();
+        }
+    }
+
+    public bool AfterExitBackups
+    {
+        get => _afterExitBackups;
+        set
+        {
+            if (_afterExitBackups == value) return;
+            try
+            {
+                AgentSetup.SetAfterExit(_files, value);
+                Set(ref _afterExitBackups, value);
+                SettingsError = null;
+            }
+            catch (Exception e) when (e is System.IO.IOException or UnauthorizedAccessException or System.IO.InvalidDataException)
+            {
+                SettingsError = $"The setting could not be saved: {e.Message}";
+                Notify(nameof(AfterExitBackups));
+            }
+        }
+    }
+
+    /// <summary>"Next scheduled backup: in 3 h", or that they are off.</summary>
+    public string NextScheduledText { get => _nextScheduledText; private set => Set(ref _nextScheduledText, value); }
+
+    private void RenderSchedule()
+    {
+        NextScheduledText = StatusText.NextScheduled(_runtime.Service.NextScheduledBackupAt(_selectedSchedule.Hours), _clock.GetUtcNow());
+    }
+
     private AgentSettings? SafeSettings()
     {
         try
@@ -682,6 +743,7 @@ internal sealed class MainViewModel : ObservableObject
         TrayStatus = StatusText.TrayStatusLine(s, pairing);
 
         ActivityText = StatusText.Activity(s.Activity, s.NextScanAt, now);
+        RenderSchedule();
         ScanError = s.LastScanError is null ? null : $"Saves were not checked in the last scan: {s.LastScanError}";
         IsBusy = s.Activity.Kind != ActivityKind.Idle;
         IsIndeterminate = IsBusy && s.Activity.Progress is null;

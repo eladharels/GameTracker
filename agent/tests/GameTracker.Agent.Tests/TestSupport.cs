@@ -83,6 +83,8 @@ internal sealed class StubLudusavi : Ludusavi.ILudusavi
     public Ludusavi.LudusaviResult Preview { get; set; } =
         new(new Dictionary<string, Ludusavi.LudusaviGame>(StringComparer.Ordinal), false, []);
     public string ZipContent { get; set; } = "zipdata";
+    /// <summary>Titles whose backup Ludusavi reports as failed (a file it could not read).</summary>
+    public HashSet<string> FailingTitles { get; } = new(StringComparer.Ordinal);
     /// <summary>Thrown by every call when set: Ludusavi missing or failing.</summary>
     public Exception? Failure { get; set; }
     public int Prepared { get; private set; }
@@ -131,7 +133,7 @@ internal sealed class StubLudusavi : Ludusavi.ILudusavi
             var zip = System.IO.Path.Combine(dir, "backup-20260101T000000Z.zip");
             if (ZipBytes is not null) File.WriteAllBytes(zip, ZipBytes);
             else File.WriteAllText(zip, ZipContent);
-            games.Add(new Ludusavi.LudusaviGame(title, "Processed", "New", ZipContent.Length, 1, false));
+            games.Add(new Ludusavi.LudusaviGame(title, "Processed", "New", ZipContent.Length, 1, FailingTitles.Contains(title)));
         }
         return Task.FromResult(Result([.. games]));
     }
@@ -170,5 +172,39 @@ internal sealed class StubLudusavi : Ludusavi.ILudusavi
         RestoreConfigs.Add(File.ReadAllText(System.IO.Path.Combine(configDir, "config.yaml")));
         var answer = RestoreResult ?? RestorePreview;
         return Task.FromResult(answer?.Invoke(restorePath) ?? Result());
+    }
+}
+
+/// <summary>A clock the test moves, read from any thread.</summary>
+internal sealed class ManualClock(DateTimeOffset start) : TimeProvider
+{
+    private long _ticks = start.UtcTicks;
+    public DateTimeOffset Now
+    {
+        get => new(Interlocked.Read(ref _ticks), TimeSpan.Zero);
+        set => Interlocked.Exchange(ref _ticks, value.UtcTicks);
+    }
+    public override DateTimeOffset GetUtcNow() => Now;
+}
+
+/// <summary>The running processes, as the test sets them.</summary>
+internal sealed class StubProcesses : Automation.IProcessLister
+{
+    private readonly Lock _lock = new();
+    private List<Automation.RunningProcess> _running = [];
+    public int Listed { get; private set; }
+
+    public void Set(params Automation.RunningProcess[] running)
+    {
+        lock (_lock) _running = [.. running];
+    }
+
+    public IReadOnlyList<Automation.RunningProcess> List()
+    {
+        lock (_lock)
+        {
+            Listed++;
+            return [.. _running];
+        }
     }
 }

@@ -19,6 +19,7 @@ tray icon (`GameTrackerAgent.exe`). Both hosts run the same core; neither has ru
 | `src/GameTracker.Agent.Window` | `GameTrackerAgent.exe`: the WPF window and tray icon, a host over `AgentRuntime` (Windows only; it also BUILDS on Linux) |
 | `tests/GameTracker.Agent.Tests` | xunit tests. No network, no registry, no Ludusavi |
 | `ludusavi.json` | The ONE Ludusavi pin: version, release zip URL, zip SHA-256 and exe SHA-256, and the manifest pin (commit, URL, SHA-256). Embedded in the agent, and read by CI |
+| `src/GameTracker.Agent.Core/Automation` | AG-6: the backup schedule (`BackupSchedule`), and the after-exit detector with the process lister it reads |
 | `src/GameTracker.Agent.Core/Restore` | AG-5: the outer-archive unpacker, the allow-list built from the pinned manifest, Windows path rules, and `RestoreGuard`, which checks Ludusavi's restore preview |
 | `manifest-rules.json` | The ONE set of rules for which manifest save locations a restore may never write to. The agent embeds it; `ci/audit-manifest.js` reports what it drops from the pinned manifest |
 | `ci/check-backup.js` | CI only: opens a stored backup and checks what it holds |
@@ -35,7 +36,8 @@ gt-agent scan                                        # find games and saves; rep
 gt-agent status                                      # pairing, last scan (and its error), each game
 gt-agent backup "steam:570"                          # one game, by the key `status` shows
 gt-agent restore 42 [--yes]                          # restore backup 42 (asks first unless --yes)
-gt-agent run                                         # stay connected (heartbeat, commands)
+gt-agent config --schedule 6 --after-exit on         # automatic backups (no options: show them)
+gt-agent run                                         # stay connected (heartbeat, commands, automatic backups)
 gt-agent forget                                      # delete the token here
 ```
 
@@ -168,6 +170,32 @@ A backup made under another Windows profile is redirected to this one. Restoring
 game runs can fail on locked files; the agent reports `restore_failed`, so close the game first.
 The error codes the web app shows are `hash_mismatch`, `download_failed`, `unsafe_archive`,
 `backup_failed` (the safety backup), `unknown_game`, `ludusavi_missing` and `restore_failed`.
+
+## Automatic backups (AG-6)
+
+While the agent runs (the window, or `gt-agent run`), it backs up on its own:
+
+- **On a schedule.** Off, or every 1, 6, 12 or 24 hours; daily by default. Each pass backs up
+  every game with saves, trigger `scheduled`. Saves that equal the last upload are skipped, but
+  only while that upload is still on the server: a deleted backup is replaced, not counted as
+  "unchanged" for ever. The first pass runs after the first scan. When a pass ends is kept in
+  `state.json`, so a restart does not run another at once. If the clock goes back past that
+  time, the period starts again from now rather than waiting for it.
+- **After a game is closed.** On by default. Every 30 s the agent lists the running programs'
+  executable paths (by `QueryFullProcessImageNameW`, never by reading a program's memory or
+  its command line). A game is running while a program inside its install folder is. Two
+  minutes after the last one closes, that game is backed up once, trigger `after_exit`.
+  Starting it again inside those two minutes waits for the next exit. Custom games are not
+  watched (their folder is the saves', not the game's), and neither is a folder too broad to be
+  one game (a drive or one level under it).
+- **Never alongside other work.** An automatic pass never waits for a backup, scan or restore
+  in progress: it does nothing then and asks again at the next heartbeat (a closed game stays
+  due). One game failing is recorded on that game and the pass goes on.
+
+Change them in the window's Settings (*Automatic backups*) or with `gt-agent config`. They are
+kept in `settings.json` as `backupSchedule` (`"off"`, `"1"`, `"6"`, `"12"`, `"24"`) and
+`afterExitBackups`; a damaged or unknown value reads as the default, and never makes the rest
+of the file unreadable.
 
 ## Building and testing
 

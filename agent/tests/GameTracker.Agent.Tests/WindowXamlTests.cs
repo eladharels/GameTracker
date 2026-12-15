@@ -15,7 +15,9 @@ public class WindowXamlTests
     // Access keys the view model supplies at run time, by tab header.
     private static readonly Dictionary<string, string[]> Dynamic = new()
     {
-        ["Se_ttings"] = ["_Pair"],   // MainViewModel: "_" + StatusText.PairButton(false)
+        // MainViewModel: "_" + StatusText.PairButton(false); the automatic-backup labels are
+        // {x:Static} in the XAML (AG-6), so they are added here from the same constants.
+        ["Se_ttings"] = ["_Pair", Presentation.StatusText.ScheduleLabel, Presentation.StatusText.AfterExitLabel],
     };
 
     internal static char? AccessKey(string? text)

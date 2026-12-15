@@ -176,8 +176,12 @@ internal sealed class FakeServer
         createdAt = "2026-12-01T10:00:00Z",
     });
 
+    /// <summary>Answers a request first when it returns one (a heartbeat, the games report).</summary>
+    public Func<FakeHandler.Seen, HttpResponseMessage?>? Extra { get; set; }
+
     private HttpResponseMessage Route(FakeHandler.Seen r)
     {
+        if (Extra?.Invoke(r) is { } answered) return answered;
         var path = r.Path;
         lock (Events) Events.Add($"{r.Method} {path.Split('?')[0]}");
         if (r.Method == HttpMethod.Get && path.StartsWith("/api/v2/agent/backups?", StringComparison.Ordinal) || path == "/api/v2/agent/backups")

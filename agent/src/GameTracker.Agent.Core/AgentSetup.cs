@@ -92,6 +92,25 @@ public static partial class AgentSetup
         return preset;
     }
 
+    /// <summary>Sets the scheduled backups (AG-6): null for off, else 1, 6, 12 or 24 hours.</summary>
+    public static void SetSchedule(AgentFiles files, int? hours)
+    {
+        ArgumentNullException.ThrowIfNull(files);
+        var stored = Automation.BackupSchedule.Store(hours);   // refuses anything else
+        var settings = files.LoadSettings();
+        settings.BackupSchedule = stored;
+        files.SaveSettings(settings);
+    }
+
+    /// <summary>Turns backups after a game is closed (AG-6) on or off.</summary>
+    public static void SetAfterExit(AgentFiles files, bool on)
+    {
+        ArgumentNullException.ThrowIfNull(files);
+        var settings = files.LoadSettings();
+        settings.AfterExitBackups = on;
+        files.SaveSettings(settings);
+    }
+
     /// <summary>Records that the "still running in the tray" hint was shown: it is shown
     /// once per computer, not once per start. True when it had not been shown before.</summary>
     public static bool MarkTrayHintShown(AgentFiles files)
