@@ -20,6 +20,9 @@ public enum LudusaviFailure
     /// <summary>The pinned game list (the manifest) is not pinned, not downloadable, or not
     /// the pinned file.</summary>
     GameList,
+    /// <summary>A game folder holds a secondary manifest (<c>.ludusavi.yaml</c>) Ludusavi would
+    /// merge into the pinned one (<see cref="SecondaryManifests"/>).</summary>
+    UntrustedManifest,
 }
 
 /// <summary>
@@ -32,8 +35,9 @@ public interface ILudusavi
     /// <summary>The pinned manifest's identity (its SHA-256), or null when there is none.</summary>
     string? ManifestId { get; }
 
-    /// <summary>Puts the pinned manifest in place before a run that needs it.</summary>
-    Task PrepareAsync(CancellationToken ct = default);
+    /// <summary>Puts the pinned manifest in place before a run that needs it, and returns a
+    /// lease that keeps it from being changed: hold it until the run is over.</summary>
+    Task<IDisposable> PrepareAsync(CancellationToken ct = default);
 
     Task<string> VersionAsync(CancellationToken ct = default);
 
@@ -88,7 +92,14 @@ public sealed class LudusaviRunner : ILudusavi
 
     public string? ManifestId => _manifest?.Id;
 
-    public Task PrepareAsync(CancellationToken ct = default) => _manifest?.EnsureAsync(ct) ?? Task.CompletedTask;
+    public Task<IDisposable> PrepareAsync(CancellationToken ct = default) =>
+        _manifest?.EnsureAsync(ct) ?? Task.FromResult<IDisposable>(NoLease.Instance);
+
+    private sealed class NoLease : IDisposable
+    {
+        public static readonly NoLease Instance = new();
+        public void Dispose() { }
+    }
 
     public static TimeSpan DefaultTimeout { get; } = TimeSpan.FromMinutes(10);
 
@@ -140,7 +151,9 @@ public sealed class LudusaviRunner : ILudusavi
     /// <summary>The agent's config and NO manifest download, then the command. Both are
     /// Ludusavi's GLOBAL options, so they go before the sub-command (0.31 refuses them after
     /// it). EVERY command goes through here: Ludusavi never downloads a manifest; the pinned
-    /// one is put in place by <see cref="ManifestStore"/>.</summary>
+    /// PRIMARY one is put in place by <see cref="ManifestStore"/>. Secondary manifests in game
+    /// folders are NOT turned off by any flag: the service refuses to run while one exists
+    /// (<see cref="SecondaryManifests"/>).</summary>
     private List<string> Offline(params string[] command)
     {
         var args = new List<string> { "--config", _configDir, "--no-manifest-update" };

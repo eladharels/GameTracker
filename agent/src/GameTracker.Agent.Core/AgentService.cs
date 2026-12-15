@@ -235,6 +235,16 @@ public sealed class AgentService : IDisposable
         LudusaviConfig.Write(_files.LudusaviConfigDir, _files.BackupWorkDir, Roots(settings),
             settings.CustomGames.Select(c => new LudusaviCustomGame(c.Name, c.SaveFolder)));
 
+    /// <summary>EVERY Ludusavi run starts here: no secondary manifest under the roots it will
+    /// be given (CISO B1), its config, and the pinned manifest, held unchanged until the
+    /// returned lease is disposed (CISO N1). Throws <see cref="LudusaviException"/>.</summary>
+    private async Task<IDisposable> PrepareLudusaviAsync(AgentSettings settings, CancellationToken ct)
+    {
+        SecondaryManifests.Refuse(Roots(settings));
+        WriteLudusaviConfig(settings);
+        return await _ludusavi.PrepareAsync(ct).ConfigureAwait(false);
+    }
+
     /// <summary>Scans, records the result in state.json, and (when paired) reports it.</summary>
     public async Task<IReadOnlyList<DiscoveredGame>> ScanAsync(AgentApi? api, CancellationToken ct = default)
     {
@@ -262,20 +272,46 @@ public sealed class AgentService : IDisposable
         // reason is kept for the window and the log.
         LudusaviResult preview;
         string? scanError = null;
+        IDisposable? lease = null;
         try
         {
-            WriteLudusaviConfig(settings);
-            await _ludusavi.PrepareAsync(ct).ConfigureAwait(false);
+            lease = await PrepareLudusaviAsync(settings, ct).ConfigureAwait(false);
             preview = await _ludusavi.PreviewBackupAsync(ct).ConfigureAwait(false);
         }
         catch (LudusaviException e)
         {
+            lease?.Dispose();
+            lease = null;
             scanError = ApiException.Sanitize(e.Message) ?? "Ludusavi failed.";
             preview = new LudusaviResult(new Dictionary<string, LudusaviGame>(StringComparer.Ordinal), false, []);
             _log($"Saves were not checked: {scanError}");
+            if (e.Reason == LudusaviFailure.UntrustedManifest) problems.Add(scanError);
         }
+        try
+        {
+            return await ScanWithPreviewAsync(api, settings, installed, problems, preview, scanError, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            lease?.Dispose();
+        }
+    }
 
+    private async Task<IReadOnlyList<DiscoveredGame>> ScanWithPreviewAsync(
+        AgentApi? api, AgentSettings settings, IReadOnlyList<InstalledGame> installed, List<string> problems,
+        LudusaviResult preview, string? scanError, CancellationToken ct)
+    {
         var state = _files.LoadState();
+        // What an earlier scan found for a game. When Ludusavi could not be asked this time,
+        // or could not answer for one game, "unknown" must not become "none": the game keeps
+        // what was known (Architect B1); only a game never checked reads as having no saves.
+        DiscoveredGame Known(InstalledGame game)
+        {
+            var before = state.Games.GetValueOrDefault(game.Key);
+            return before is null
+                ? new DiscoveredGame(game, null, false, 0, null, null)
+                : new DiscoveredGame(game, before.LudusaviTitle, before.HasSaves, before.SaveBytes, null, before.SaveFolder);
+        }
         var manifestStamp = _ludusavi.ManifestId;
         if (state.SteamTitlesManifest != manifestStamp)
         {
@@ -290,6 +326,11 @@ public sealed class AgentService : IDisposable
         var discovered = new List<DiscoveredGame>();
         foreach (var game in installed)
         {
+            if (scanError is not null)
+            {
+                discovered.Add(Known(game));
+                continue;
+            }
             LudusaviGame? match = null;
             if (game.Source == GameSources.Custom)
             {
@@ -311,7 +352,7 @@ public sealed class AgentService : IDisposable
                         catch (LudusaviException)
                         {
                             // Not remembered: the next scan asks again.
-                            discovered.Add(new DiscoveredGame(game, null, false, 0, null, null));
+                            discovered.Add(Known(game));
                             continue;
                         }
                         steamTitles[game.SteamAppId] = title;
@@ -401,9 +442,11 @@ public sealed class AgentService : IDisposable
         SetActivity(new AgentActivity(ActivityKind.BackingUp, game.Name, null));
         try
         {
-            WriteLudusaviConfig(_files.LoadSettings());
-            await _ludusavi.PrepareAsync(ct).ConfigureAwait(false);
-            var result = await _ludusavi.BackupAsync(_files.BackupWorkDir, [game.LudusaviTitle], ct).ConfigureAwait(false);
+            LudusaviResult result;
+            using (await PrepareLudusaviAsync(_files.LoadSettings(), ct).ConfigureAwait(false))
+            {
+                result = await _ludusavi.BackupAsync(_files.BackupWorkDir, [game.LudusaviTitle], ct).ConfigureAwait(false);
+            }
             if (!result.Games.TryGetValue(game.LudusaviTitle, out var g) || g.Files == 0)
             {
                 return Record(state, gameKey, game, new BackupReport(gameKey, BackupOutcome.NoSaves, null), null);
@@ -536,6 +579,15 @@ public sealed class AgentService : IDisposable
         : g.Change == "Different" || (g.LastLocalZipSha256 is not null && g.LastLocalZipSha256 != g.LastUploadedZipSha256)
             ? GameStatus.Changed
         : GameStatus.UpToDate;
+
+    /// <summary>A game worth backing up now: it has saves and is not up to date. A domain
+    /// rule ("Back up all not up to date" acts on it), so it lives beside StatusOf, not in the
+    /// words (Architect N6).</summary>
+    public static bool NeedsBackup(GameView g)
+    {
+        ArgumentNullException.ThrowIfNull(g);
+        return g.HasSaves && g.Status is GameStatus.Changed or GameStatus.NeverBackedUp or GameStatus.Failed;
+    }
 
     private static StateView ComputeView(AgentState state)
     {
@@ -675,7 +727,7 @@ public sealed class AgentService : IDisposable
             {
                 await api.ReportCommandResultAsync(command.Id, new CommandResult("failed", CommandErrors.Other), shortClock.Token).ConfigureAwait(false);
             }
-            catch (ApiException e) when (e is not TokenRejectedException && e.Status == System.Net.HttpStatusCode.NotFound)
+            catch (ApiException e) when (IsNoLongerOpen(e))
             {
                 _log(CancelledOnTheWeb);
             }
@@ -697,7 +749,13 @@ public sealed class AgentService : IDisposable
     }
 
     /// <summary>What the Activity log says when the web app no longer has the request.</summary>
-    public const string CancelledOnTheWeb = "The web app cancelled this request (or its backup was deleted), so its result was not reported.";
+    public const string CancelledOnTheWeb =
+        "This request is no longer open on the web (cancelled, timed out, or its backup was deleted), so its result was not reported.";
+
+    /// <summary>The SERVER's own "no such open command": a v2 problem with code not_found. A
+    /// bare 404 (a proxy's page, a wrong path) is a failure like any other (CISO N5).</summary>
+    internal static bool IsNoLongerOpen(ApiException e) =>
+        e is not TokenRejectedException && e.Status == System.Net.HttpStatusCode.NotFound && e.Code == "not_found";
 
     private async Task ReportAsync(AgentApi api, long commandId, CommandResult result, CancellationToken ct)
     {
@@ -710,10 +768,11 @@ public sealed class AgentService : IDisposable
                 await api.ReportCommandResultAsync(commandId, result, ct).ConfigureAwait(false);
                 return;
             }
-            catch (ApiException e) when (e is not TokenRejectedException && e.Status == System.Net.HttpStatusCode.NotFound)
+            catch (ApiException e) when (IsNoLongerOpen(e))
             {
-                // The owner cancelled it on the web, or deleted the backup a restore named:
-                // the server closed the row, and there is nothing left to answer. Not a failure.
+                // The owner cancelled it on the web, it timed out, or the backup a restore
+                // named was deleted: the server closed the row, and there is nothing left to
+                // answer. Not a failure.
                 _log(CancelledOnTheWeb);
                 return;
             }

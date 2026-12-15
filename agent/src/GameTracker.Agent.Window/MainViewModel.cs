@@ -103,7 +103,7 @@ internal sealed class MainViewModel : ObservableObject
         FixCommand = new AsyncCommand(_ => Fix());
         ScanCommand = new AsyncCommand(_ => Run(() => _runtime.ScanNowAsync(), m => OverviewError = m));
         BackupCommand = new AsyncCommand(_ => BackUpSelected(), _ => SelectedKeys().Count > 0 && _pairing.Paired);
-        BackupAllCommand = new AsyncCommand(_ => BackUpAllThatNeedIt(), _ => _pairing.Paired && _snapshot.Games.Any(StatusText.NeedsBackup));
+        BackupAllCommand = new AsyncCommand(_ => BackUpAllThatNeedIt(), _ => _pairing.Paired && _snapshot.Games.Any(AgentService.NeedsBackup));
         OpenFolderCommand = new AsyncCommand(_ => OpenSaveFolder(), _ => SelectedGame?.SaveFolder is not null);
         PairCommand = new AsyncCommand(p => Pair((p as System.Windows.Controls.PasswordBox)?.Password ?? ""), _ => !string.IsNullOrWhiteSpace(PairServer) && !string.IsNullOrWhiteSpace(PairUser));
         ForgetCommand = new AsyncCommand(_ => Forget());
@@ -303,7 +303,7 @@ internal sealed class MainViewModel : ObservableObject
     }
 
     private Task BackUpAllThatNeedIt() =>
-        BackUpMany(_snapshot.Games.Where(StatusText.NeedsBackup).Select(g => g.Key).ToList());
+        BackUpMany(_snapshot.Games.Where(AgentService.NeedsBackup).Select(g => g.Key).ToList());
 
     private async Task BackUpMany(List<string> keys)
     {

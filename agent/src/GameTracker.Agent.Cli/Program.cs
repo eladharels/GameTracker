@@ -121,11 +121,11 @@ internal static class Cli
         }
 
         // What the window's Activity tab shows goes to agent.log as well, for both hosts.
-        var fileLog = command == "status" ? null : new FileLog(files.LogPath);
+        var toFile = command == "status" ? null : AgentHost.FileLogSink(files);
         void Log(string line)
         {
             Console.WriteLine(line);
-            fileLog?.Write(line);
+            toFile?.Invoke(line);
         }
         using var agent = AgentHost.Service(files, AgentHost.Ludusavi(files, http, o.Get("ludusavi"), o.Flag("ludusavi-unpinned")), Log);
         var api = AgentHost.Api(http, settings, tokens);

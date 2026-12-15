@@ -88,6 +88,16 @@ public static class AgentHost
         return command;
     }
 
+    /// <summary>Where both hosts write their Activity lines on disk: agent.log in the data
+    /// folder, bounded and masked (<see cref="FileLog"/>). One factory, so the CLI and the
+    /// window cannot drift (Architect N5).</summary>
+    public static Action<string> FileLogSink(AgentFiles files)
+    {
+        ArgumentNullException.ThrowIfNull(files);
+        var log = new FileLog(files.LogPath);
+        return log.Write;
+    }
+
     public static AgentService Service(AgentFiles files, ILudusavi ludusavi, Action<string>? log) =>
         new(files, ludusavi, Registry(), EpicManifests(), log);
 }

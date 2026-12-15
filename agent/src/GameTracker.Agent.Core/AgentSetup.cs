@@ -8,7 +8,7 @@ namespace GameTracker.Agent;
 /// What the owner sets up: pairing, the game folders and the custom games. One copy for
 /// every host, so the CLI and the window (AG-3 part 2) cannot apply different rules.
 /// </summary>
-public static class AgentSetup
+public static partial class AgentSetup
 {
     /// <summary>Pairs, then keeps the token (DPAPI) and the pairing in settings.json.</summary>
     public static async Task<PairResult> PairAsync(
@@ -121,8 +121,25 @@ public static class AgentSetup
         {
             return null;
         }
+        // The check above runs on the text as typed; "/\\server\share" passes it and only
+        // becomes "\\server\share" here. So the RESULT must be on a local drive (CISO N3).
+        if (!IsLocalRoot(Path.GetPathRoot(full))) return null;
+        // "name.{GUID}" is a shell folder Explorer opens with whatever handler registered it.
+        if (ShellFolderLeaf().IsMatch(Path.GetFileName(full.TrimEnd(Path.DirectorySeparatorChar)))) return null;
         return Directory.Exists(full) ? full : null;
     }
+
+    /// <summary>A drive's root, "C:\" (on Windows); "/" elsewhere (tests).</summary>
+    internal static bool IsLocalRoot(string? root, bool windows) =>
+        root is not null && (windows ? DriveRoot().IsMatch(root) : root == "/");
+
+    private static bool IsLocalRoot(string? root) => IsLocalRoot(root, OperatingSystem.IsWindows());
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"^[A-Za-z]:\\$")]
+    private static partial System.Text.RegularExpressions.Regex DriveRoot();
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"\.\{[0-9A-Fa-f\-]{36}\}$")]
+    internal static partial System.Text.RegularExpressions.Regex ShellFolderLeaf();
 
     /// <summary>A folder that exists and is not a drive, the user's whole profile, or one of
     /// the system folders: backing one of those up by mistake would upload far more than

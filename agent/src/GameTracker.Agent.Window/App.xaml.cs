@@ -70,8 +70,8 @@ internal sealed partial class App : Application, IDisposable
 
         var log = new ActivityLog();
         // agent.log in the data folder: the Activity tab, kept across restarts (bounded).
-        var fileLog = new FileLog(files.LogPath);
-        log.Added += entry => fileLog.Write(entry.Text);
+        var toFile = AgentHost.FileLogSink(files);
+        log.Added += entry => toFile(entry.Text);
         _service = AgentHost.Service(files, ludusavi, log.Add);
         _runtime = new AgentRuntime(files, AgentHost.TokenStore(files), _http, _service, log);
         var autostart = new RunKeyAutostart(AgentHost.StartupCommand(Environment.ProcessPath, args.DataDir is null ? null : files.Root));
@@ -227,7 +227,10 @@ internal sealed partial class App : Application, IDisposable
         /// checked: a local, existing directory. A folder is opened, never a file run.</summary>
         public void OpenFolder(string folder)
         {
-            if (!System.IO.Directory.Exists(folder)) return;
+            // Checked again here, not only where the path was chosen: this is the line that
+            // hands a path to the shell (CISO N3).
+            if (AgentSetup.SaveFolderToOpen(folder) is not { } checkedFolder) return;
+            folder = checkedFolder;
             using var _ = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
             {
                 FileName = folder.EndsWith(System.IO.Path.DirectorySeparatorChar) ? folder : folder + System.IO.Path.DirectorySeparatorChar,

@@ -91,11 +91,26 @@ internal sealed class StubLudusavi : Ludusavi.ILudusavi
     public static Ludusavi.LudusaviResult Result(params Ludusavi.LudusaviGame[] games) =>
         new(games.ToDictionary(g => g.Title, StringComparer.Ordinal), false, []);
 
-    public Task PrepareAsync(CancellationToken ct = default)
+    /// <summary>Leases handed out by PrepareAsync and not yet disposed.</summary>
+    public int OpenLeases { get; private set; }
+
+    public Task<IDisposable> PrepareAsync(CancellationToken ct = default)
     {
         if (Failure is not null) throw Failure;
         Prepared++;
-        return Task.CompletedTask;
+        OpenLeases++;
+        return Task.FromResult<IDisposable>(new Lease(this));
+    }
+
+    private sealed class Lease(StubLudusavi owner) : IDisposable
+    {
+        private bool _done;
+        public void Dispose()
+        {
+            if (_done) return;
+            _done = true;
+            owner.OpenLeases--;
+        }
     }
 
     public Task<string> VersionAsync(CancellationToken ct = default) =>

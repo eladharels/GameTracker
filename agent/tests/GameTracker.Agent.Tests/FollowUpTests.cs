@@ -61,8 +61,8 @@ public class ManifestPinTests
         var h = new FakeHandler(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(content) });
         var store = new ManifestStore(new HttpClient(h), Pin(content), t.Path);
 
-        await store.EnsureAsync();
-        await store.EnsureAsync();   // already in place and matching: not fetched again
+        (await store.EnsureAsync()).Dispose();
+        (await store.EnsureAsync()).Dispose();   // already in place and matching: not fetched again
 
         var only = Assert.Single(h.Requests);
         Assert.Equal($"/mtkennerly/ludusavi-manifest/{Commit}/data/manifest.yaml", only.Path);
@@ -90,8 +90,80 @@ public class ManifestPinTests
         File.WriteAllText(Path.Combine(t.Path, "manifest.yaml"), "edited by hand");
         var h = new FakeHandler(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(content) });
         var store = new ManifestStore(new HttpClient(h), Pin(content), t.Path);
-        await store.EnsureAsync();
+        (await store.EnsureAsync()).Dispose();
         Assert.Equal(content, File.ReadAllText(store.FilePath));
+    }
+
+    [Fact]
+    public async Task The_checked_file_is_held_readable_but_unchangeable_until_the_run_is_over()
+    {
+        using var t = new TempDir();
+        const string content = "real";
+        var h = new FakeHandler(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(content) });
+        var store = new ManifestStore(new HttpClient(h), Pin(content), t.Path);
+        using (var lease = await store.EnsureAsync())
+        {
+            // Ludusavi can read it while the lease is held...
+            using (var reader = new FileStream(store.FilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            {
+                Assert.Equal(content.Length, reader.Length);
+            }
+            // ...and on Windows, which enforces sharing modes, nobody can rewrite it (CISO N1).
+            if (OperatingSystem.IsWindows())
+            {
+                Assert.ThrowsAny<IOException>(() => File.WriteAllText(store.FilePath, "swapped"));
+            }
+        }
+        File.WriteAllText(store.FilePath, "edited after the run");   // released: writable again
+        (await store.EnsureAsync()).Dispose();                        // and checked again before the next
+        Assert.Equal(content, File.ReadAllText(store.FilePath));
+    }
+
+    [Fact]
+    public async Task A_stalled_download_ends_as_a_game_list_failure_not_a_hang()
+    {
+        using var t = new TempDir();
+        var h = new FakeHandler(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new StallingStream()) });
+        var store = new ManifestStore(new HttpClient(h), Pin("x"), t.Path, TimeSpan.FromMilliseconds(200));
+        var e = await Assert.ThrowsAsync<LudusaviException>(() => store.EnsureAsync());
+        Assert.Equal(LudusaviFailure.GameList, e.Reason);
+        Assert.Contains("in time", e.Message, StringComparison.Ordinal);
+        Assert.False(File.Exists(store.FilePath));
+    }
+
+    [Fact]
+    public async Task A_file_that_cannot_be_written_is_a_game_list_failure()
+    {
+        using var t = new TempDir();
+        // The config folder is a FILE: creating the folder fails with an IOException, which
+        // must surface as a LudusaviException so the scan still reports its games (Architect N1).
+        var notAFolder = t.Write("cfg", "x");
+        var h = new FakeHandler(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("x") });
+        var store = new ManifestStore(new HttpClient(h), Pin("x"), notAFolder);
+        var e = await Assert.ThrowsAsync<LudusaviException>(() => store.EnsureAsync());
+        Assert.Equal(LudusaviFailure.GameList, e.Reason);
+    }
+
+    /// <summary>A body that never sends a byte until it is cancelled.</summary>
+    private sealed class StallingStream : Stream
+    {
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => 0; set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            return 0;
+        }
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+            ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
     [Fact]
@@ -169,8 +241,97 @@ public class FollowUpServiceTests
         using var svc = new AgentService(files, new StubLudusavi(), null, null);
         await Assert.ThrowsAnyAsync<ApiException>(() => svc.BackupAsync(Api(h), "custom:G", SaveTriggers.Manual));
         var after = files.LoadState().Games["custom:G"];
-        after.LastError = null;   // what a later scan or a fixed server leaves
-        Assert.Equal(GameStatus.Changed, AgentService.StatusOf(after));
+        // Straight after the failure it reads Failed, and the local zip is recorded...
+        Assert.Equal(GameStatus.Failed, AgentService.StatusOf(after));
+        Assert.NotNull(after.LastLocalZipSha256);
+        Assert.NotEqual(after.LastUploadedZipSha256, after.LastLocalZipSha256);
+        // ...so once the error is gone (StatusOf, unit: A_local_backup_that_never_reached...)
+        // it is Changed, not up to date.
+    }
+
+    [Fact]
+    public async Task A_failed_scan_keeps_what_an_earlier_scan_knew_and_backups_still_work()
+    {
+        using var t = new TempDir();
+        var files = new AgentFiles(t.Combine("data"));
+        Directory.CreateDirectory(t.Combine("saves"));
+        AgentSetup.AddCustomGame(files, "My Game", t.Combine("saves"));
+        var ludusavi = new StubLudusavi
+        {
+            Preview = StubLudusavi.Result(new LudusaviGame("My Game", "Processed", "New", 5, 1, false, t.Combine("saves"))),
+        };
+        using var svc = new AgentService(files, ludusavi, null, null);
+        await svc.ScanAsync(null);
+        Assert.True(Assert.Single(svc.Snapshot().Games).HasSaves);
+
+        // A transient failure (a timeout, a locked manifest) must not turn "has saves" into "none".
+        ludusavi.Failure = new LudusaviException("Ludusavi did not finish within 10 minutes and was stopped.");
+        string? reported = null;
+        var h = new FakeHandler(r =>
+        {
+            if (r.Path == "/api/v2/agent/games") reported = r.Body;
+            return FakeHandler.Json(HttpStatusCode.OK, "{}");
+        });
+        var found = await svc.ScanAsync(Api(h));
+        var game = Assert.Single(found);
+        Assert.True(game.HasSaves);
+        Assert.Equal("My Game", game.LudusaviTitle);
+        Assert.Null(game.Change);
+        Assert.Equal(t.Combine("saves"), game.SaveFolder);
+        var sent = JsonDocument.Parse(reported!).RootElement.GetProperty("games")[0];
+        Assert.True(sent.GetProperty("hasSaves").GetBoolean());
+        Assert.Equal(1, svc.Summary().WithSaves);
+        Assert.NotNull(svc.Snapshot().LastScanError);
+
+        // Ludusavi is back: the known game backs up (it is not refused as "no saves").
+        ludusavi.Failure = null;
+        var (server, _) = Server(completeFails: false, listed: false);
+        var report = await svc.BackupAsync(Api(server), "custom:My Game", SaveTriggers.Manual);
+        Assert.Equal(BackupOutcome.Uploaded, report.Outcome);
+        Assert.Equal(0, ludusavi.OpenLeases);
+    }
+
+    [Fact]
+    public async Task A_secondary_manifest_in_a_game_folder_stops_every_ludusavi_run_and_is_named()
+    {
+        using var t = new TempDir();
+        var files = new AgentFiles(t.Combine("data"));
+        Directory.CreateDirectory(t.Combine("games", "Some Game"));
+        AgentSetup.AddGameFolder(files, t.Combine("games"));
+        var planted = t.Write("games/Some Game/.ludusavi.yaml", "Some Game:\n  files:\n    '<home>/.ssh/*': {}\n");
+        Directory.CreateDirectory(t.Combine("saves"));
+        AgentSetup.AddCustomGame(files, "My Game", t.Combine("saves"));
+        var ludusavi = new StubLudusavi
+        {
+            Preview = StubLudusavi.Result(new LudusaviGame("My Game", "Processed", "New", 5, 1, false)),
+        };
+        var log = new List<string>();
+        using var svc = new AgentService(files, ludusavi, null, null, log.Add);
+
+        await svc.ScanAsync(null);
+
+        Assert.Equal(0, ludusavi.Prepared);   // Ludusavi was never asked
+        var snapshot = svc.Snapshot();
+        Assert.Contains(planted, snapshot.LastScanError, StringComparison.Ordinal);
+        Assert.Contains(snapshot.LastScanProblems, p => p.Contains(planted, StringComparison.Ordinal));
+        Assert.All(snapshot.Games, g => Assert.False(g.HasSaves));
+
+        // A backup is refused the same way, before Ludusavi runs.
+        var state = files.LoadState();
+        state.Games["custom:My Game"].HasSaves = true;
+        state.Games["custom:My Game"].LudusaviTitle = "My Game";
+        files.SaveState(state);
+        var (server, posts) = Server(completeFails: false, listed: false);
+        var e = await Assert.ThrowsAsync<LudusaviException>(() => svc.BackupAsync(Api(server), "custom:My Game", SaveTriggers.Manual));
+        Assert.Equal(LudusaviFailure.UntrustedManifest, e.Reason);
+        Assert.Equal(0, ludusavi.Prepared);
+        Assert.Empty(posts);
+
+        // Removed: the next scan checks saves again.
+        File.Delete(planted);
+        await svc.ScanAsync(null);
+        Assert.Null(svc.Snapshot().LastScanError);
+        Assert.Equal(0, ludusavi.OpenLeases);
     }
 
     private static (FakeHandler Handler, List<string> Posts) Server(bool completeFails, bool listed)
@@ -321,7 +482,7 @@ public class FollowUpServiceTests
         var log = new List<string>();
         using var svc = new AgentService(files, new StubLudusavi(), null, null, log.Add);
         var h = new FakeHandler(r => r.Path.EndsWith("/result", StringComparison.Ordinal)
-            ? FakeHandler.Json(HttpStatusCode.NotFound, """{"title":"Not Found","status":404}""")
+            ? FakeHandler.Json(HttpStatusCode.NotFound, """{"title":"Not Found","status":404,"code":"not_found"}""")
             : FakeHandler.Json(HttpStatusCode.OK, "{}"));
 
         var result = await svc.ExecuteAsync(Api(h), new AgentCommand(5, "restore", 3, null));
@@ -329,6 +490,22 @@ public class FollowUpServiceTests
         Assert.Equal("failed", result.State);   // what the agent decided; only the report was moot
         Assert.Single(h.Requests, r => r.Path.EndsWith("/result", StringComparison.Ordinal));   // not retried
         Assert.Contains(AgentService.CancelledOnTheWeb, log);
+    }
+
+    [Fact]
+    public async Task A_404_that_is_not_the_servers_own_answer_is_not_read_as_cancelled()
+    {
+        using var t = new TempDir();
+        var files = new AgentFiles(t.Combine("data"));
+        var log = new List<string>();
+        using var svc = new AgentService(files, new StubLudusavi(), null, null, log.Add);
+        // A proxy's HTML 404: not the server saying the command is closed.
+        var h = new FakeHandler(r => r.Path.EndsWith("/result", StringComparison.Ordinal)
+            ? new HttpResponseMessage(HttpStatusCode.NotFound) { Content = new StringContent("<html>Not Found</html>", Encoding.UTF8, "text/html") }
+            : FakeHandler.Json(HttpStatusCode.OK, "{}"));
+
+        await Assert.ThrowsAnyAsync<ApiException>(() => svc.ExecuteAsync(Api(h), new AgentCommand(5, "restore", 3, null)));
+        Assert.DoesNotContain(AgentService.CancelledOnTheWeb, log);
     }
 
     [Fact]
@@ -347,6 +524,30 @@ public class FollowUpServiceTests
         var g = Assert.Single(svc.Snapshot().Games);
         Assert.Equal(t.Combine("saves"), g.SaveFolder);
         Assert.Equal(t.Combine("saves"), AgentSetup.SaveFolderToOpen(g.SaveFolder));
+    }
+}
+
+public class SecondaryManifestTests
+{
+    [Fact]
+    public void Exactly_ludusavis_globs_are_searched()
+    {
+        using var t = new TempDir();
+        var steam = t.Combine("steam");
+        var other = t.Combine("other");
+        var hit1 = t.Write("steam/steamapps/common/A/.ludusavi.yaml", "x");
+        var hit2 = t.Write("other/B/.LUDUSAVI.yaml", "x");    // Ludusavi's glob ignores case
+        t.Write("steam/steamapps/common/A/deeper/.ludusavi.yaml", "x");   // not merged: too deep
+        t.Write("other/.ludusavi.yaml", "x");                              // not merged: the root itself
+        t.Write("steam/OtherDir/.ludusavi.yaml", "x");                     // not under steamapps/common
+        t.Write("other/C/ludusavi.yaml", "x");                             // not the name
+
+        var found = SecondaryManifests.Find([new LudusaviRoot(steam, "steam"), new LudusaviRoot(other, "other"), new LudusaviRoot(t.Combine("gone"), "other")]);
+
+        Assert.Equal(new[] { hit1, hit2 }.OrderBy(x => x, StringComparer.Ordinal), found.OrderBy(x => x, StringComparer.Ordinal));
+        var e = Assert.Throws<LudusaviException>(() => SecondaryManifests.Refuse([new LudusaviRoot(other, "other")]));
+        Assert.Equal(LudusaviFailure.UntrustedManifest, e.Reason);
+        Assert.Contains(hit2, e.Message, StringComparison.Ordinal);
     }
 }
 
@@ -374,6 +575,24 @@ public class SaveFolderTests
         Assert.Null(AgentSetup.SaveFolderToOpen("//server/share"));
         Assert.Null(AgentSetup.SaveFolderToOpen("relative/saves"));
         Assert.Null(AgentSetup.SaveFolderToOpen(null));
+        // "name.{GUID}" is a shell folder: never handed to Explorer.
+        Directory.CreateDirectory(t.Combine("Saves.{645FF040-5081-101B-9F08-00AA002F954E}"));
+        Assert.Null(AgentSetup.SaveFolderToOpen(t.Combine("Saves.{645FF040-5081-101B-9F08-00AA002F954E}")));
+    }
+
+    [Fact]
+    public void Only_a_local_drive_root_is_local_after_normalising()
+    {
+        // What GetFullPath turns "/\\server\share" into on Windows has the root "\\server\share\":
+        // the text check before normalising cannot see it, the root check after it does (CISO N3).
+        Assert.True(AgentSetup.IsLocalRoot(@"C:\", windows: true));
+        Assert.True(AgentSetup.IsLocalRoot(@"d:\", windows: true));
+        Assert.False(AgentSetup.IsLocalRoot(@"\\server\share\", windows: true));
+        Assert.False(AgentSetup.IsLocalRoot(@"\\?\C:\", windows: true));
+        Assert.False(AgentSetup.IsLocalRoot(@"\\.\C:\", windows: true));
+        Assert.False(AgentSetup.IsLocalRoot(@"\", windows: true));
+        Assert.False(AgentSetup.IsLocalRoot(null, windows: true));
+        Assert.True(AgentSetup.IsLocalRoot("/", windows: false));
     }
 }
 
@@ -488,12 +707,12 @@ public class TrayAndActivityTextTests
     public void A_game_needs_a_backup_when_it_has_saves_and_is_not_up_to_date()
     {
         GameView G(GameStatus s, bool saves = true) => new("k", "n", "steam", saves, 1, null, s, null);
-        Assert.True(StatusText.NeedsBackup(G(GameStatus.Changed)));
-        Assert.True(StatusText.NeedsBackup(G(GameStatus.NeverBackedUp)));
-        Assert.True(StatusText.NeedsBackup(G(GameStatus.Failed)));
-        Assert.False(StatusText.NeedsBackup(G(GameStatus.Failed, saves: false)));
-        Assert.False(StatusText.NeedsBackup(G(GameStatus.UpToDate)));
-        Assert.False(StatusText.NeedsBackup(G(GameStatus.NoSaves, saves: false)));
+        Assert.True(AgentService.NeedsBackup(G(GameStatus.Changed)));
+        Assert.True(AgentService.NeedsBackup(G(GameStatus.NeverBackedUp)));
+        Assert.True(AgentService.NeedsBackup(G(GameStatus.Failed)));
+        Assert.False(AgentService.NeedsBackup(G(GameStatus.Failed, saves: false)));
+        Assert.False(AgentService.NeedsBackup(G(GameStatus.UpToDate)));
+        Assert.False(AgentService.NeedsBackup(G(GameStatus.NoSaves, saves: false)));
     }
 }
 
@@ -517,6 +736,27 @@ public class FileLogTests
         Assert.True(new FileInfo(path + ".1").Length <= 400);
         Assert.Contains("line 49", File.ReadAllText(path), StringComparison.Ordinal);
         Assert.Equal(2, Directory.GetFiles(t.Path).Length);   // never more than the two
+    }
+
+    [Fact]
+    public void Session_cookies_and_jwts_are_masked()
+    {
+        const string jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJlXy0";
+        var line = FileLog.Clean($"Set-Cookie: __Host-gt_session={jwt}; Path=/ and gt_session=abc and {jwt}")!;
+        Assert.DoesNotContain("eyJ", line, StringComparison.Ordinal);
+        Assert.DoesNotContain("abc", line, StringComparison.Ordinal);
+        Assert.Contains("__Host-gt_session=[hidden]", line, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_log_that_cannot_be_rotated_still_stops_at_twice_the_cap()
+    {
+        using var t = new TempDir();
+        var path = t.Combine("agent.log");
+        Directory.CreateDirectory(path + ".1");   // the rotation target cannot be replaced
+        var log = new FileLog(path, maxBytes: 400);
+        for (var i = 0; i < 100; i++) log.Write($"line {i} " + new string('x', 40));
+        Assert.True(new FileInfo(path).Length <= 800, $"grew to {new FileInfo(path).Length} bytes");
     }
 
     [Fact]

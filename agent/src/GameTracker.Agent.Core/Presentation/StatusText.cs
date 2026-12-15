@@ -118,13 +118,6 @@ public static class StatusText
 
     public static string PairButton(bool pairing) => pairing ? "Pairing…" : "Pair";
 
-    /// <summary>A game worth backing up now: it has saves and is not up to date.</summary>
-    public static bool NeedsBackup(GameView g)
-    {
-        ArgumentNullException.ThrowIfNull(g);
-        return g.HasSaves && g.Status is GameStatus.Changed or GameStatus.NeverBackedUp or GameStatus.Failed;
-    }
-
     /// <summary>One sentence for a backup of several games.</summary>
     public static string BackupSummary(int uploaded, int unchanged, int noSaves, int failed)
     {
