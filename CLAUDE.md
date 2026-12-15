@@ -203,7 +203,12 @@ GameTracker/
 │   │                               #   once, from a closed set of error codes. Unclaimed for 5
 │   │                               #   min reads `expired`, claimed for 30 `timeout`.
 │   │                               #   cancel() lets the OWNER fail an open one (`cancelled`);
-│   │                               #   the computer's late result is then a 404.
+│   │                               #   the computer's late result is then a 404. start() (AG-5)
+│   │                               #   is the computer saying it is about to change files:
+│   │                               #   it sets started_at, and from then cancel() is a
+│   │                               #   conflict. Exactly one of the two wins on the row.
+│   │                               #   Queuing a restore notifies the owner on every channel
+│   │                               #   (notifications.notifyRemoteRestore; never blocks it)
 │   │                               #   restoreSummary() is the web's "are you sure?" (R9: no
 │   │                               #   confirmation on the PC)
 │   ├── session.js                  # The BROWSER session (SEC-14): issue/verify the 12h JWT,
@@ -403,7 +408,8 @@ GameTracker/
 │   └── v1-shapes.js                # The published v1 key sets, ONE copy shared by the pins,
 │                                   #   the Android gate and library-shape.test.js
 ├── schema-migrate.js               # Ordered transactional migration runner (fatal on error)
-├── migrations/                     # Numbered .sql schema migrations. 011 makes a
+├── migrations/                     # Numbered .sql schema migrations. 012 adds
+│                                   #   agent_commands.started_at (AG-5). 011 makes a
 │                                   #   finished restore outlive its backup (SET NULL +
 │                                   #   a trigger failing OPEN restores). 010 adds
 │                                   #   agent_commands. 009 adds save_backups
@@ -543,6 +549,8 @@ GameTracker/
 │   │   │   ├── AccountPage.jsx         #   My Account: channels, reminders, API tokens
 │   │   │   └── ComputersPage.jsx       #   paired computers, their games, requests (AG-4)
 │   │   ├── agentText.js            # The Computers page's words: sizes, "ago", request states
+│   │   ├── RestorePanel.jsx        # AG-5: the inline "restore this backup?" in the game dialog.
+│   │   │                           #   The server's restore-summary is the ONLY confirmation (R9)
 │   │   ├── *.test.jsx              # COMPONENT tests: Vitest + jsdom + Testing Library
 │   │   │                           #   (`cd frontend && npm test`, run by frontend-quality).
 │   │   │                           #   They replace test/runtime.test.js's source-text shape
@@ -922,6 +930,7 @@ GameTracker/
 | `backup_id` | FK `save_backups` **ON DELETE SET NULL** (migration 011): a FINISHED restore keeps its history row. An unfinished restore naming the backup is failed by a BEFORE DELETE trigger on `save_backups` (`backup_deleted`, or the `expired`/`timeout` it already read as), so even the previous release never delivers a restore with no backup. The CHECK allows a NULL only on a finished restore |
 | `user_id`, `agent_id` | Both cascade: unpairing or deleting the account drops its commands |
 | `state` | `pending` → `claimed` (by a heartbeat) → `succeeded` / `failed`. `expires_at` (5 min) bounds `pending`; a claim older than 30 min reads as `timeout`. Neither is written back: `commandView` folds them on read |
+| `started_at` | Migration 012 (AG-5). Set by `POST /api/v2/agent/commands/:id/start`, which a computer sends before it replaces any file. A started command cannot be cancelled (a 409 `{error}`), so a cancelled restore is one that never touched the saves |
 | `error_code` | CHECK `^[a-z_]{1,40}$`; from the agent, the service accepts only `commands.ERROR_CODES`. The server writes its own: `cancelled` (the owner), `backup_deleted` (the trigger); `expired`/`timeout` are folded on read (`SERVER_ERROR_CODES`) |
 
 ### `user_shares`
@@ -1190,7 +1199,12 @@ The `resolveApiKey(envName)` helper checks `settings.json → apikeys` first, th
   atomically so it is delivered once; the computer answers on
   `POST /api/v2/agent/commands/:commandId/result` (`pat-agent`), as its OWN token's computer.
   The owner withdraws an open one with `POST /api/user/me/commands/:commandId/cancel`
-  (browser-session); a claimed one may still run on the computer, and the page says so
+  (browser-session) until the computer STARTS it: before replacing anything the agent calls
+  `POST /api/v2/agent/commands/:commandId/start` (`pat-agent`), after which cancel is a
+  409 (AG-5). The web's restore is an inline panel in the game dialog's Save backups list
+  (`frontend/src/RestorePanel.jsx`): an online computer, the server's summary, the password.
+  Queuing a restore notifies the owner on every configured channel, so a stolen session
+  cannot restore silently
 - **CORS**: deny-by-default allowlist via `CORS_ORIGINS` (same-origin app needs none)
 - **Security headers**: X-Frame-Options, X-Content-Type-Options, X-XSS-Protection, Referrer-Policy from the Node app; CSP + Permissions-Policy from `frontend/nginx.conf`. **HSTS is not set anywhere in this repo** — it belongs on the TLS-terminating edge proxy.
 - **Root user**: seeded from `ROOT_PASSWORD`, else a random password printed once at first boot (no hardcoded default; existing DBs keep their current root password)
