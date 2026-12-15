@@ -218,7 +218,7 @@ public static class StatusText
         "While the agent is running, every game with saves is backed up this often. Unchanged saves are not uploaded again.";
     public const string AfterExitLabel = "_Back up a game after you close it";
     public const string AfterExitHelp =
-        "About two minutes after you close it. A game counts as running while a program from its install folder is open. " +
+        "The game is backed up about two minutes after you close it. A game counts as running while a program from its install folder is open. " +
         "Custom games are not watched: the agent only knows their save folder.";
 
     /// <summary>
@@ -235,7 +235,7 @@ public static class StatusText
         {
             ConnectionState.NotPaired => "Scheduled backups start once this computer is paired.",
             ConnectionState.TokenRevoked => "Scheduled backups stopped: this computer was unpaired on the server.",
-            _ when snapshot.NextScanAt is null => "Scheduled backups run while the agent is running.",
+            _ when snapshot.NextScanAt is null => "Scheduled backups happen only while the agent is open (window or tray).",
             ConnectionState.Connected => $"Next scheduled backup: {Until(n, now)}.",
             _ => "Scheduled backups run while the agent is connected to the server.",
         };

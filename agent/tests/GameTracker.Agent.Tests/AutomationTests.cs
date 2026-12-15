@@ -106,8 +106,8 @@ public class BackupScheduleTests
     [Theory]
     [InlineData(ConnectionState.NotPaired, true, "Scheduled backups start once this computer is paired.")]
     [InlineData(ConnectionState.TokenRevoked, true, "Scheduled backups stopped: this computer was unpaired on the server.")]
-    [InlineData(ConnectionState.Connected, false, "Scheduled backups run while the agent is running.")]
-    [InlineData(ConnectionState.Connecting, false, "Scheduled backups run while the agent is running.")]
+    [InlineData(ConnectionState.Connected, false, "Scheduled backups happen only while the agent is open (window or tray).")]
+    [InlineData(ConnectionState.Connecting, false, "Scheduled backups happen only while the agent is open (window or tray).")]
     [InlineData(ConnectionState.CannotReachServer, true, "Scheduled backups run while the agent is connected to the server.")]
     [InlineData(ConnectionState.Connecting, true, "Scheduled backups run while the agent is connected to the server.")]
     public void No_time_is_promised_when_no_backup_can_run_then(ConnectionState c, bool loopRunning, string expected) =>
