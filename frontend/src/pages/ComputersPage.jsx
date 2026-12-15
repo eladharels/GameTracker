@@ -49,14 +49,15 @@ export default function ComputersPage() {
         api.get(`${API_BASE}/user/me/agents`),
         api.get(`${API_BASE}/user/me/installed`),
         api.get(`${API_BASE}/user/me/commands`),
-        api.get(`${API_BASE}/user/me/backups`),
+        // Only the storage meter reads this: its failure hides the meter, not the page.
+        api.get(`${API_BASE}/user/me/backups`).catch(() => null),
       ])
       if (mine !== generation.current) return
       const next = {
         agents: agents.data?.agents,
         games: installed.data?.games,
         commands: commands.data?.commands,
-        usage: backups.data?.usage || null,
+        usage: backups?.data?.usage || null,
       }
       if (!shapeOk(next)) throw new Error('unexpected response')
       setData(next)
@@ -67,6 +68,26 @@ export default function ComputersPage() {
       if (mine === generation.current) setLoadError(true)
     }
   }, [])
+
+  // "Try again" stays visibly busy for a moment, or a fast second failure looks like the
+  // button did nothing (the library page's retry floor, for the same reason).
+  const [retrying, setRetrying] = useState(false)
+  const retrying_ = useRef(false)
+  const retry = useCallback(async () => {
+    if (retrying_.current) return
+    retrying_.current = true
+    setRetrying(true)
+    await Promise.all([load(), new Promise((r) => setTimeout(r, 600))])
+    retrying_.current = false
+    setRetrying(false)
+  }, [load])
+
+  // A success notice clears itself once the request list can say the rest; an error stays.
+  useEffect(() => {
+    if (notice?.kind !== 'success') return undefined
+    const t = setTimeout(() => setNotice(null), 10000)
+    return () => clearTimeout(t)
+  }, [notice])
 
   useEffect(() => {
     load()
@@ -121,7 +142,7 @@ export default function ComputersPage() {
     return (
       <div className="computers-page">
         {loadError
-          ? <div className="gt-alert gt-alert--danger" role="alert"><FaExclamationCircle aria-hidden="true" /><div>Couldn&rsquo;t load your computers. <button className="link-btn" onClick={load}>Try again</button></div></div>
+          ? <div className="gt-alert gt-alert--danger" role="alert"><FaExclamationCircle aria-hidden="true" /><div>Couldn&rsquo;t load your computers. <button className="link-btn" onClick={retry} aria-disabled={retrying || undefined}>{retrying ? 'Trying again…' : 'Try again'}</button></div></div>
           : <p className="computers-loading" role="status">Loading your computers…</p>}
       </div>
     )
@@ -140,7 +161,7 @@ export default function ComputersPage() {
       {loadError && (
         <div className="gt-alert gt-alert--warning" role="alert">
           <FaExclamationCircle aria-hidden="true" />
-          <div>Couldn&rsquo;t refresh. What you see may be out of date. <button className="link-btn" onClick={load}>Try again</button></div>
+          <div>Couldn&rsquo;t refresh. What you see may be out of date. <button className="link-btn" onClick={retry} aria-disabled={retrying || undefined}>{retrying ? 'Trying again…' : 'Try again'}</button></div>
         </div>
       )}
 
@@ -216,6 +237,7 @@ function StorageMeter({ usage }) {
       <div className="computer-storage-label">
         <FaHdd aria-hidden="true" />
         <span>Save backups use <strong>{formatBytes(used)}</strong> of {formatBytes(quota)}</span>
+        {pct >= 90 && <span className="computer-storage-warn">Almost full</span>}
       </div>
       <div className="computer-storage-bar" role="meter" aria-label="Backup storage used"
            aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct} aria-valuetext={`${pct}%`}>
@@ -288,13 +310,13 @@ function ComputerCard({ agent, games, commands, nameOf, pending, onScan, onBacku
         </div>
       )}
 
+      {games.length === 0 ? (
+        <p className="computer-section computer-muted">Installed games: none reported yet.</p>
+      ) : (
       <details className="computer-section computer-games">
         <summary>
           Installed games <span className="computer-muted">({games.length}, {withSaves} with saves)</span>
         </summary>
-        {games.length === 0 ? (
-          <p className="computer-muted">This computer has not reported any games yet.</p>
-        ) : (
           <ul className="computer-game-list" role="list">
             {games.map((g) => {
               const key = `backup-${agent.id}-${g.gameKey}`
@@ -318,8 +340,8 @@ function ComputerCard({ agent, games, commands, nameOf, pending, onScan, onBacku
               )
             })}
           </ul>
-        )}
       </details>
+      )}
     </li>
   )
 }

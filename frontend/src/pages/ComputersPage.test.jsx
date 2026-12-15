@@ -116,3 +116,25 @@ it('unpairs only after the alertdialog, which opens on Cancel', async () => {
   await waitFor(() => expect(api.delete).toHaveBeenCalledWith(expect.stringMatching(/\/user\/me\/agents\/2$/)))
   expect(await screen.findByText('OLD-LAPTOP was unpaired. Its backups are still here.')).toBeTruthy()
 })
+
+it('a failed storage read hides only the meter, never the computers (UI/UX review)', async () => {
+  serve({ '/user/me/backups': new Error('500') })
+  render(<ComputersPage />)
+  expect(await card('ANN-DESKTOP')).toBeTruthy()
+  expect(screen.queryByRole('meter')).toBeNull()
+  expect(screen.queryByText(/Couldn.t load your computers/)).toBeNull()
+})
+
+it('a nearly full quota is said in words, not only by the bar\'s colour', async () => {
+  serve({ '/user/me/backups': { backups: [], usage: { storedBytes: 4.6e9, reservedBytes: 0, quotaBytes: 5e9 } } })
+  render(<ComputersPage />)
+  expect(await screen.findByText('Almost full')).toBeTruthy()
+})
+
+it('a computer that has reported no games says so without an empty list to open', async () => {
+  serve({ '/user/me/installed': { games: GAMES.filter((g) => g.agentId === 1) } })
+  render(<ComputersPage />)
+  const laptop = within(await card('OLD-LAPTOP'))
+  expect(laptop.getByText('Installed games: none reported yet.')).toBeTruthy()
+  expect(laptop.queryByText(/with saves/)).toBeNull()
+})

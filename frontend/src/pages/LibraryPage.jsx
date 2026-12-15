@@ -834,7 +834,7 @@ export default function LibraryPage({ user }) {
                   )}
                   <div className="game-cover-container">
                     {installedOn.has(game.game_id) && (
-                      <span className="installed-badge" title={`Installed on ${installedOn.get(game.game_id).join(', ')}`}>
+                      <span className={`installed-badge${filter === 'backlog' && game.backlog_order != null ? ' installed-badge--below' : ''}`} title={`Installed on ${installedOn.get(game.game_id).join(', ')}`}>
                         <FaDesktop aria-hidden="true" />
                         <span className="installed-badge-text" aria-hidden="true">Installed</span>
                         <span className="visually-hidden">Installed on {installedOn.get(game.game_id).join(', ')}</span>

@@ -7091,7 +7091,8 @@ button[aria-disabled="true"] {
 .computer-storage-label strong { color: var(--color-fg); }
 .computer-storage-bar { height: 8px; border-radius: var(--radius-full); background: var(--surface-4); overflow: hidden; }
 .computer-storage-fill { height: 100%; border-radius: inherit; background: var(--color-accent); }
-.computer-storage-fill--full { background: var(--color-danger); }
+.computer-storage-fill--full { background: var(--color-error-icon); }
+.computer-storage-warn { color: var(--color-error-icon); font-weight: 600; }
 
 .computer-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 1.25rem; }
 .computer-card {
@@ -7172,28 +7173,36 @@ p.computer-muted { margin: 0; }
 @media (max-width: 640px) {
   .computer-card { padding: 1rem; }
   .computer-game { grid-template-columns: minmax(0, 1fr) auto; }
+  .computer-game > button { justify-self: start; }
   .computer-game > :nth-child(2), .computer-game > :nth-child(3) { font-size: 0.78rem; }
   .computer-command { grid-template-columns: minmax(0, 1fr) auto; }
   .computer-command time { grid-column: 1 / -1; }
 }
 
 /* The library card's "installed on a paired computer" badge (AG-4). Over the cover, so
-   arriving after the card rendered moves nothing. Icon-only in the list view's thumbnail. */
-.game-cover-container { position: relative; }
+   arriving after the card rendered moves nothing. TOP-left in the grid: the card's title
+   and controls cover the bottom of the cover there (UI/UX review), the crack dot is
+   top-right, and the backlog's position badge pushes it down a row. Icon-only in the list
+   view's thumbnail. */
 .installed-badge {
-  position: absolute; left: 8px; bottom: 8px; z-index: 1;
+  position: absolute; left: 10px; top: 10px; z-index: 2;
   display: inline-flex; align-items: center; gap: 0.35rem;
   padding: 0.2rem 0.55rem; border-radius: var(--radius-full);
   font-size: 0.72rem; font-weight: 700; color: #fff;
   background: rgba(8, 8, 13, 0.82); border: 1px solid rgba(255, 255, 255, 0.18);
   backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
 }
-.games-list.list-view .installed-badge { left: 4px; bottom: 4px; padding: 0.2rem 0.35rem; }
+.installed-badge--below { top: 40px; }
+.games-list.list-view .installed-badge { left: 4px; top: auto; bottom: 4px; padding: 0.2rem 0.35rem; }
 .games-list.list-view .installed-badge-text { display: none; }
 
 /* The detail dialog's save backups (AG-4). */
 .gdm-saves { margin-top: 1.25rem; }
-.gdm-saves h3 { margin: 0 0 0.5rem; }
+/* The same kicker as the dialog's "Update Status" heading, in the AA muted token. */
+.gdm-saves h3 {
+  font-family: var(--font-display); font-size: 0.74rem; letter-spacing: 0.14em;
+  text-transform: uppercase; color: var(--color-fg-muted); margin: 0 0 10px;
+}
 .gdm-saves h3:focus { outline: none; }
 .gdm-saves h3:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
 .gdm-saves-installed { display: flex; align-items: center; gap: 0.45rem; margin: 0 0 0.6rem; color: var(--color-fg-muted); font-size: 0.88rem; }
