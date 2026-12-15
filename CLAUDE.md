@@ -623,6 +623,9 @@ GameTracker/
 │   │                               #   flushed atomic JSON), AgentService (scan, backup, the
 │   │                               #   heartbeat loop; a claimed command is ALWAYS answered;
 │   │                               #   a failed scan keeps the last known saves),
+│   │                               #   Automation/BackupAutomation (AG-6: the scheduled and
+│   │                               #   after-exit passes, backoff, resume of a cut-short pass,
+│   │                               #   over IAutomationHost; it calls the ONE backup loop),
 │   │                               #   AgentSetup (pairing and folder rules, shared by hosts).
 │   │                               #   Ludusavi/ILudusavi (the seam the tests stub),
 │   │                               #   ManifestStore (the pinned manifest: hash-checked, HELD

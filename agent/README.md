@@ -14,7 +14,7 @@ tray icon (`GameTrackerAgent.exe`). Both hosts run the same core; neither has ru
 
 | Path | What it is |
 |---|---|
-| `src/GameTracker.Agent.Core` | Everything that is not a user interface: the server client (`Api/`), pairing, the launcher scanners (`Games/`), Ludusavi (`Ludusavi/`), packing and upload (`Backup/`), the agent's files (`Storage/`), and `AgentService` (scan, backup, heartbeat, commands) |
+| `src/GameTracker.Agent.Core` | Everything that is not a user interface: the server client (`Api/`), pairing, the launcher scanners (`Games/`), Ludusavi (`Ludusavi/`), packing and upload (`Backup/`), the agent's files (`Storage/`), `AgentService` (scan, backup, heartbeat, commands), and `Automation/` (`BackupAutomation`: the scheduled and after-exit passes, the schedule's bookkeeping, process polling and the backoff; it calls the service's one backup loop) |
 | `src/GameTracker.Agent.Cli` | `gt-agent`, a thin host over `AgentService` |
 | `src/GameTracker.Agent.Window` | `GameTrackerAgent.exe`: the WPF window and tray icon, a host over `AgentRuntime` (Windows only; it also BUILDS on Linux) |
 | `tests/GameTracker.Agent.Tests` | xunit tests. No network, no registry, no Ludusavi |
@@ -214,6 +214,16 @@ While the agent runs (the window, or `gt-agent run`), it backs up on its own:
   nothing automatic is tried again for 5 minutes, doubling with each pass stopped in a row up
   to an hour; the server's `Retry-After` is the minimum, and a pass that completes starts the
   doubling over. One game failing for itself is recorded on that game and the pass goes on.
+- **A cut-short scheduled pass goes on where it stopped.** The games it already went through
+  in this period (uploaded, unchanged, or failed for themselves) are not tried again by the next
+  attempt; the game it stopped on is. So an account whose checks keep hitting the server's
+  budget still reaches every game, a part at a time, instead of starting from the first game on
+  every attempt. A game counts as done for ONE schedule period from when it was handled, never
+  longer (passes cut short again and again record no period, so a game handled seven hours
+  into a 6-hour schedule is due again), and never when that time is later than the clock (a
+  clock put back). A new period, a new schedule, or turning the schedule off starts from the
+  first game again. This is kept in memory only, like the backoff: a restart starts the
+  period's pass over.
 
 Change them in the window's Settings (*Automatic backups*), or with `gt-agent config` when the
 window is not running (`config` with options needs the agent's lock, which the running window

@@ -3070,8 +3070,8 @@ The original notes:
 **Part 1: the agent (built).** Scheduled backups (off, or every 1, 6, 12 or 24 hours) and
 after-exit backups, both settings in the window and the CLI. See agent/PLAN.md "As built:
 AG-6 part 1".
-- [ ] Follow-up (Architect N6): split the automation orchestration (the passes, the schedule and process bookkeeping, the backoff) out of `AgentService` into its own class.
-- [ ] Follow-up (CISO, c07b23d note 1): an account with >500 backups AND well over ~120 games whose last backup is older than the newest 500 can spend `saveTransferLimit` on per-game list checks every pass, so games late in the list are never reached. Fix: a server check taking several backup ids at once, or resume a cut-short pass from the game it stopped on.
+- [x] Follow-up (Architect N6), done: `Automation/BackupAutomation.cs` over a narrow `IAutomationHost`; AgentService keeps the gate, the loop, the commands and the one backup loop. Was: split the automation orchestration (the passes, the schedule and process bookkeeping, the backoff) out of `AgentService` into its own class.
+- [x] Follow-up (CISO, c07b23d note 1), done agent-side, no server change: a cut-short scheduled pass resumes from the game it stopped on (in memory per period and schedule; a restart starts over). Was: an account with >500 backups AND well over ~120 games whose last backup is older than the newest 500 can spend `saveTransferLimit` on per-game list checks every pass, so games late in the list are never reached. Fix: a server check taking several backup ids at once, or resume a cut-short pass from the game it stopped on.
 
 **Part 2: not started.** A self-contained installer, and signed auto-update (R6).
 - **Needs the owner:** an Ed25519 signing key held as a secret of a GitHub-hosted
