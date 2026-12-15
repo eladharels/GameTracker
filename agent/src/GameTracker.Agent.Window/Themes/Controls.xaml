@@ -131,7 +131,8 @@
     <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
     <Setter Property="Foreground" Value="{DynamicResource TextPrimary}"/>
     <Setter Property="Background" Value="{DynamicResource Surface1}"/>
-    <Setter Property="BorderBrush" Value="{DynamicResource BorderStrong}"/>
+    <!-- At least 3:1 against the surface (WCAG 1.4.11); BorderStrong was about 1.6:1. -->
+    <Setter Property="BorderBrush" Value="{DynamicResource ControlBorder}"/>
     <Setter Property="BorderThickness" Value="1"/>
     <Setter Property="Padding" Value="10,7"/>
     <Setter Property="MinHeight" Value="34"/>
@@ -176,7 +177,7 @@
         <ControlTemplate TargetType="CheckBox">
           <StackPanel Orientation="Horizontal" Background="Transparent">
             <Border x:Name="Box" Width="18" Height="18" CornerRadius="5" BorderThickness="1.5"
-                    BorderBrush="{DynamicResource BorderStrong}" Background="{DynamicResource Surface1}" VerticalAlignment="Center">
+                    BorderBrush="{DynamicResource ControlBorder}" Background="{DynamicResource Surface1}" VerticalAlignment="Center">
               <Path x:Name="Tick" Data="M 3.5 9 L 7.5 13 L 14.5 5" Stroke="{DynamicResource AccentContrast}"
                     StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Visibility="Collapsed"/>
             </Border>
@@ -184,8 +185,9 @@
           </StackPanel>
           <ControlTemplate.Triggers>
             <Trigger Property="IsChecked" Value="True">
-              <Setter TargetName="Box" Property="Background" Value="{DynamicResource Accent}"/>
-              <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Accent}"/>
+              <!-- The fill, not the raw accent: the white tick needs 4.5:1 on every preset. -->
+              <Setter TargetName="Box" Property="Background" Value="{DynamicResource AccentFill}"/>
+              <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource AccentFill}"/>
               <Setter TargetName="Tick" Property="Visibility" Value="Visible"/>
             </Trigger>
             <Trigger Property="IsMouseOver" Value="True">
@@ -268,9 +270,11 @@
       <Trigger Property="IsMouseOver" Value="True">
         <Setter TargetName="Row" Property="Background" Value="{DynamicResource Surface3}"/>
       </Trigger>
+      <!-- The selected row is a tint and a GREY border; the focus ring is the accent's light
+           tint, outside the row. Both violet made them indistinguishable (UI/UX). -->
       <Trigger Property="IsSelected" Value="True">
         <Setter TargetName="Row" Property="Background" Value="{DynamicResource AccentSoft}"/>
-        <Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource Accent}"/>
+        <Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource SelectedBorder}"/>
       </Trigger>
     </ControlTemplate.Triggers>
   </ControlTemplate>
@@ -293,9 +297,11 @@
             <Trigger Property="IsMouseOver" Value="True">
               <Setter TargetName="Row" Property="Background" Value="{DynamicResource Surface3}"/>
             </Trigger>
+            <!-- The selected row is a tint and a GREY border; the focus ring is the accent's
+                 light tint, outside the row. Both violet made them indistinguishable. -->
             <Trigger Property="IsSelected" Value="True">
               <Setter TargetName="Row" Property="Background" Value="{DynamicResource AccentSoft}"/>
-              <Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource Accent}"/>
+              <Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource SelectedBorder}"/>
             </Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>
@@ -379,10 +385,11 @@
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="Thumb">
-          <Border x:Name="T" CornerRadius="4" Background="{DynamicResource Surface4}"/>
+          <!-- 3:1 against the surface (ControlBorder), lighter when pointed at. -->
+          <Border x:Name="T" CornerRadius="4" Background="{DynamicResource ControlBorder}"/>
           <ControlTemplate.Triggers>
             <Trigger Property="IsMouseOver" Value="True">
-              <Setter TargetName="T" Property="Background" Value="{DynamicResource BorderStrong}"/>
+              <Setter TargetName="T" Property="Background" Value="{DynamicResource TextSecondary}"/>
             </Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>

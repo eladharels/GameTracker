@@ -23,8 +23,13 @@
   <SolidColorBrush x:Key="Good" Color="{x:Static SystemColors.WindowTextColor}"/>
   <SolidColorBrush x:Key="Attention" Color="{x:Static SystemColors.WindowTextColor}"/>
   <SolidColorBrush x:Key="Problem" Color="{x:Static SystemColors.WindowTextColor}"/>
-  <SolidColorBrush x:Key="ProblemHover" Color="{x:Static SystemColors.HotTrackColor}"/>
+  <!-- Error TEXT: the window's own text colour, never HotTrack, which is the system's LINK
+       colour (an error must not read as something to click). The words say it failed. -->
+  <SolidColorBrush x:Key="ProblemHover" Color="{x:Static SystemColors.WindowTextColor}"/>
   <SolidColorBrush x:Key="ProblemSoft" Color="{x:Static SystemColors.WindowColor}"/>
   <SolidColorBrush x:Key="FocusRing" Color="{x:Static SystemColors.HighlightColor}"/>
+  <SolidColorBrush x:Key="ControlBorder" Color="{x:Static SystemColors.WindowTextColor}"/>
+  <!-- Not Highlight: that is the focus ring, and the two must differ. -->
+  <SolidColorBrush x:Key="SelectedBorder" Color="{x:Static SystemColors.WindowTextColor}"/>
   <SolidColorBrush x:Key="WindowBackground" Color="{x:Static SystemColors.WindowColor}"/>
 </ResourceDictionary>

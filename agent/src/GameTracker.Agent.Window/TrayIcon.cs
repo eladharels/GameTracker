@@ -7,17 +7,21 @@ using GameTracker.Agent.Presentation;
 namespace GameTracker.Agent.Window;
 
 /// <summary>
-/// The notification-area icon: its colour is the top bar's state (green, amber, red), its
-/// tooltip the state in words, and its menu opens the window, scans, or quits.
+/// The notification-area icon: its colour AND shape are the top bar's state, its tooltip the
+/// state in words, and its menu starts with that state (a line that does nothing when
+/// clicked), then opens the window, scans, or quits.
 /// </summary>
 internal sealed class TrayIcon : IDisposable
 {
     private readonly NotifyIcon _icon;
     private readonly Dictionary<StatusLevel, Icon> _icons = TrayIcons.TrayIconsByLevel();
     private readonly ContextMenuStrip _menu = new();
+    private readonly ToolStripMenuItem _status = new("GameTracker Agent") { Enabled = false };
 
     public TrayIcon(Action open, Action scan, Action quit)
     {
+        _menu.Items.Add(_status);
+        _menu.Items.Add(new ToolStripSeparator());
         var openItem = new ToolStripMenuItem("Open GameTracker Agent", null, (_, _) => open()) { Font = new Font(SystemFonts.MenuFont ?? Control.DefaultFont, FontStyle.Bold) };
         _menu.Items.Add(openItem);
         _menu.Items.Add(new ToolStripMenuItem("Scan now", null, (_, _) => scan()));
@@ -38,9 +42,12 @@ internal sealed class TrayIcon : IDisposable
         set => _icon.Visible = value;
     }
 
-    public void Show(StatusLevel level, string tooltip)
+    public string StatusLine => _status.Text ?? "";
+
+    public void Show(StatusLevel level, string tooltip, string statusLine)
     {
         _icon.Icon = _icons[level];
+        _status.Text = statusLine;
         // NotifyIcon.Text throws past 127 characters; StatusText.Tooltip already bounds it.
         _icon.Text = tooltip.Length <= 127 ? tooltip : tooltip[..127];
     }

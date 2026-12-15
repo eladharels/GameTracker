@@ -22,9 +22,11 @@ internal abstract class ObservableObject : INotifyPropertyChanged
     protected void Notify(string name) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
 }
 
-/// <summary>A command whose work is asynchronous. It is disabled while it runs, so a second
-/// click cannot start the same work twice.</summary>
-internal sealed class AsyncCommand : ICommand
+/// <summary>A command whose work is asynchronous. A second click while it runs is IGNORED,
+/// so the same work cannot start twice; the command is NOT disabled meanwhile, because
+/// disabling the focused button threw keyboard focus away (UI/UX, AG-3 part 2). What is
+/// running is shown in words instead (the activity line, "Pairing…").</summary>
+internal sealed class AsyncCommand : ObservableObject, ICommand
 {
     private readonly Func<object?, Task> _run;
     private readonly Func<object?, bool>? _canRun;
@@ -38,13 +40,19 @@ internal sealed class AsyncCommand : ICommand
 
     public event EventHandler? CanExecuteChanged;
 
-    public bool CanExecute(object? parameter) => !_running && (_canRun?.Invoke(parameter) ?? true);
+    /// <summary>True while the work runs.</summary>
+    public bool IsRunning
+    {
+        get => _running;
+        private set => Set(ref _running, value);
+    }
+
+    public bool CanExecute(object? parameter) => _canRun?.Invoke(parameter) ?? true;
 
     public async void Execute(object? parameter)
     {
-        if (!CanExecute(parameter)) return;
-        _running = true;
-        Refresh();
+        if (_running || !CanExecute(parameter)) return;
+        IsRunning = true;
         try
         {
             // The view model catches what it can show; anything else reaches the
@@ -53,7 +61,7 @@ internal sealed class AsyncCommand : ICommand
         }
         finally
         {
-            _running = false;
+            IsRunning = false;
             Refresh();
         }
     }

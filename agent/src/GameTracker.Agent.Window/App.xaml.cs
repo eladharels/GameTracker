@@ -7,6 +7,7 @@ using System.Threading;
 using System.Windows;
 using GameTracker.Agent.Api;
 using GameTracker.Agent.Ludusavi;
+using GameTracker.Agent.Presentation;
 using GameTracker.Agent.Storage;
 
 namespace GameTracker.Agent.Window;
@@ -21,20 +22,12 @@ internal sealed partial class App : Application, IDisposable
     private AgentRuntime? _runtime;
     private TrayIcon? _tray;
     private MainWindow? _window;
-
-    /// <summary>Colours first (dark, or the system's high-contrast ones), then the templates
-    /// that use them.</summary>
-    internal static void LoadTheme(Application app)
-    {
-        var colors = SystemParameters.HighContrast ? "Themes/Colors.HighContrast.xaml" : "Themes/Colors.Dark.xaml";
-        app.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri(colors, UriKind.Relative) });
-        app.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("Themes/Controls.xaml", UriKind.Relative) });
-    }
+    private string? _accent;
 
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
-        LoadTheme(this);
+        Theme.Load(this, null);
         var args = HostArgs.Parse(e.Args);
         if (args.SelfTest is not null)
         {
@@ -49,23 +42,24 @@ internal sealed partial class App : Application, IDisposable
         {
             // Another agent has this folder. If it is this window, bring it forward;
             // otherwise (gt-agent) say why nothing opened.
-            if (EventWaitHandle.TryOpenExisting(signalName, out var other))
-            {
-                other.Set();
-                other.Dispose();
-            }
-            else
+            if (!SignalOtherWindow(signalName))
             {
                 MessageBox.Show(AgentLock.InUse, "GameTracker Agent", MessageBoxButton.OK, MessageBoxImage.Information);
             }
             Shutdown(0);
             return;
         }
+        _accent = SafeAccent(files);
+        if (_accent is not null) Theme.ApplyAccent(this, _accent);
+        // Windows' high contrast turned on or off, or its colours changed: re-colour at once.
+        SystemParameters.StaticPropertyChanged += OnSystemParameterChanged;
+        Microsoft.Win32.SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
 
+        _http = AgentHttp.Create();
         LudusaviRunner ludusavi;
         try
         {
-            ludusavi = AgentHost.Ludusavi(files, args.Ludusavi, args.Unpinned);
+            ludusavi = AgentHost.Ludusavi(files, _http, args.Ludusavi, args.Unpinned);
         }
         catch (LudusaviException ex)
         {
@@ -75,18 +69,32 @@ internal sealed partial class App : Application, IDisposable
         }
 
         var log = new ActivityLog();
-        _http = AgentHttp.Create();
+        // agent.log in the data folder: the Activity tab, kept across restarts (bounded).
+        var fileLog = new FileLog(files.LogPath);
+        log.Added += entry => fileLog.Write(entry.Text);
         _service = AgentHost.Service(files, ludusavi, log.Add);
         _runtime = new AgentRuntime(files, AgentHost.TokenStore(files), _http, _service, log);
         var autostart = new RunKeyAutostart(AgentHost.StartupCommand(Environment.ProcessPath, args.DataDir is null ? null : files.Root));
-        var vm = new MainViewModel(_runtime, files, Dispatcher, new ViewServices(() => _window), autostart);
+        var vm = new MainViewModel(_runtime, files, Dispatcher, new ViewServices(() => _window, a => { _accent = a; Theme.ApplyAccent(this, a); }), autostart);
         _window = new MainWindow(vm);
         _tray = new TrayIcon(Reveal, () => vm.ScanCommand.Execute(null), Quit);
-        vm.Rendered += () => _tray.Show(vm.Level, vm.Tooltip);
-        _tray.Show(vm.Level, vm.Tooltip);
+        vm.Rendered += () => _tray.Show(vm.Level, vm.Tooltip, vm.TrayStatus);
+        _tray.Show(vm.Level, vm.Tooltip, vm.TrayStatus);
         _tray.Visible = true;
-        _window.HiddenToTray += () => _tray.Balloon("GameTracker Agent is still running",
-            "It keeps backing up in the background. Open it again from this icon, or quit it from the icon's menu.");
+        // Once per computer, not once per start: it is a hint, not news.
+        _window.HiddenToTray += () =>
+        {
+            bool first;
+            try
+            {
+                first = AgentSetup.MarkTrayHintShown(files);
+            }
+            catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException or System.IO.InvalidDataException)
+            {
+                first = false;
+            }
+            if (first) _tray.Balloon(StatusText.TrayHintTitle, StatusText.TrayHintText);
+        };
 
         try
         {
@@ -120,8 +128,60 @@ internal sealed partial class App : Application, IDisposable
 
     private void Reveal() => _window?.Reveal();
 
+    /// <summary>The window's lock was taken a moment before its show signal exists: a second
+    /// launch in that gap retries briefly rather than read "another agent is running"
+    /// (Architect, AG-3 part 2). False when no window answers: a gt-agent holds the folder.</summary>
+    private static bool SignalOtherWindow(string signalName)
+    {
+        for (var attempt = 0; attempt < 20; attempt++)
+        {
+            if (EventWaitHandle.TryOpenExisting(signalName, out var other))
+            {
+                other.Set();
+                other.Dispose();
+                return true;
+            }
+            Thread.Sleep(100);
+        }
+        return false;
+    }
+
+    private static string? SafeAccent(AgentFiles files)
+    {
+        try
+        {
+            return files.LoadSettings().Accent;
+        }
+        catch (Exception e) when (e is System.IO.IOException or UnauthorizedAccessException or System.IO.InvalidDataException)
+        {
+            return null;
+        }
+    }
+
+    private void OnSystemParameterChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(SystemParameters.HighContrast)) Dispatcher.BeginInvoke(() => Theme.Reload(this, _accent));
+    }
+
+    private void OnUserPreferenceChanged(object? sender, Microsoft.Win32.UserPreferenceChangedEventArgs e)
+    {
+        // High-contrast colours are system colours: a new scheme arrives as Color/General.
+        if (e.Category is Microsoft.Win32.UserPreferenceCategory.Color or Microsoft.Win32.UserPreferenceCategory.General
+            or Microsoft.Win32.UserPreferenceCategory.Accessibility)
+        {
+            Dispatcher.BeginInvoke(() => Theme.Reload(this, _accent));
+        }
+    }
+
     private async void Quit()
     {
+        // An upload under way is lost by quitting: ask first (StatusText.QuitWarning).
+        var warning = _service is null ? null : StatusText.QuitWarning(_service.Snapshot().Activity);
+        if (warning is not null && MessageBox.Show(warning, "Quit GameTracker Agent?", MessageBoxButton.YesNo,
+                MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+        {
+            return;
+        }
         _tray!.Visible = false;
         if (_window is not null)
         {
@@ -141,6 +201,8 @@ internal sealed partial class App : Application, IDisposable
     /// <summary>Called from OnExit: an Application ends exactly once, when it exits.</summary>
     public void Dispose()
     {
+        SystemParameters.StaticPropertyChanged -= OnSystemParameterChanged;
+        Microsoft.Win32.SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
         _showWait?.Unregister(null);
         _showSignal?.Dispose();
         _tray?.Dispose();
@@ -157,8 +219,23 @@ internal sealed partial class App : Application, IDisposable
         return @"Local\GameTrackerAgent.Show." + Convert.ToHexString(hash.AsSpan(0, 8));
     }
 
-    private sealed class ViewServices(Func<System.Windows.Window?> owner) : IViewServices
+    private sealed class ViewServices(Func<System.Windows.Window?> owner, Action<string> applyAccent) : IViewServices
     {
+        public void ApplyAccent(string accent) => applyAccent(accent);
+
+        /// <summary>Explorer, through the shell, on a folder AgentSetup.SaveFolderToOpen
+        /// checked: a local, existing directory. A folder is opened, never a file run.</summary>
+        public void OpenFolder(string folder)
+        {
+            if (!System.IO.Directory.Exists(folder)) return;
+            using var _ = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = folder.EndsWith(System.IO.Path.DirectorySeparatorChar) ? folder : folder + System.IO.Path.DirectorySeparatorChar,
+                UseShellExecute = true,
+                Verb = "open",
+            });
+        }
+
         public string? PickFolder(string title)
         {
             var dialog = new Microsoft.Win32.OpenFolderDialog { Title = title, Multiselect = false };

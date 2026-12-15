@@ -19,7 +19,7 @@ namespace GameTracker.Agent.Window;
 /// backup" moves with time, and it changes IN PLACE: replacing the row made the list drop
 /// the selection, and keyboard focus with it, every minute (UI/UX, AG-3 part 2).</summary>
 internal sealed class GameRow(string key, string name, string source, string saves, string lastBackup,
-    string status, string statusKey, string? error, bool canBackUp) : ObservableObject
+    string status, string statusKey, string? error, bool canBackUp, string? saveFolder) : ObservableObject
 {
     private string _lastBackup = lastBackup;
 
@@ -32,6 +32,7 @@ internal sealed class GameRow(string key, string name, string source, string sav
     public string StatusKey { get; } = statusKey;
     public string? Error { get; } = error;
     public bool CanBackUp { get; } = canBackUp;
+    public string? SaveFolder { get; } = saveFolder;
     public string AutomationName => $"{Name}, {Source}, {Status}" + (Error is null ? "" : $": {Error}");
     public override string ToString() => AutomationName;
 }
@@ -47,11 +48,21 @@ internal sealed record CustomGameRow(string Name, string Folder)
     public override string ToString() => $"{Name}, saves in {Folder}";
 }
 
+/// <summary>One accent preset in Settings, with its swatch.</summary>
+internal sealed record AccentChoice(string Name, Brush Swatch)
+{
+    public override string ToString() => $"{Name} accent";
+}
+
 /// <summary>What the view needs from the person: a folder, or a yes.</summary>
 internal interface IViewServices
 {
     string? PickFolder(string title);
     bool Confirm(string title, string message);
+    /// <summary>Re-colours the open window with the chosen accent.</summary>
+    void ApplyAccent(string accent);
+    /// <summary>Shows a folder in Explorer (already checked by AgentSetup.SaveFolderToOpen).</summary>
+    void OpenFolder(string folder);
 }
 
 /// <summary>
@@ -91,7 +102,9 @@ internal sealed class MainViewModel : ObservableObject
         _pairing = runtime.Pairing();
         FixCommand = new AsyncCommand(_ => Fix());
         ScanCommand = new AsyncCommand(_ => Run(() => _runtime.ScanNowAsync(), m => OverviewError = m));
-        BackupCommand = new AsyncCommand(_ => BackUpSelected(), _ => SelectedGame is { CanBackUp: true } && _pairing.Paired);
+        BackupCommand = new AsyncCommand(_ => BackUpSelected(), _ => SelectedKeys().Count > 0 && _pairing.Paired);
+        BackupAllCommand = new AsyncCommand(_ => BackUpAllThatNeedIt(), _ => _pairing.Paired && _snapshot.Games.Any(StatusText.NeedsBackup));
+        OpenFolderCommand = new AsyncCommand(_ => OpenSaveFolder(), _ => SelectedGame?.SaveFolder is not null);
         PairCommand = new AsyncCommand(p => Pair((p as System.Windows.Controls.PasswordBox)?.Password ?? ""), _ => !string.IsNullOrWhiteSpace(PairServer) && !string.IsNullOrWhiteSpace(PairUser));
         ForgetCommand = new AsyncCommand(_ => Forget());
         AddFolderCommand = new AsyncCommand(_ => AddFolder());
@@ -100,6 +113,8 @@ internal sealed class MainViewModel : ObservableObject
         RemoveCustomCommand = new AsyncCommand(_ => RemoveCustom(), _ => SelectedCustom is not null);
 
         _startWithWindows = SafeAutostart();
+        foreach (var a in Accents.All) AccentChoices.Add(new AccentChoice(a.Name, Theme.Brush(a.Base)));
+        _selectedAccent = AccentChoices.First(a => a.Name == Accents.Find(SafeSettings()?.Accent).Name);
         PairComputer = Environment.MachineName;
         foreach (var e in runtime.Log.Entries()) Activity.Add(Row(e));
         LoadSettingsLists();
@@ -153,6 +168,11 @@ internal sealed class MainViewModel : ObservableObject
     public string VersionText { get => _versionText; private set => Set(ref _versionText, value); }
     public StatusLevel Level { get; private set; }
     public string Tooltip { get; private set; } = "GameTracker Agent";
+    /// <summary>The tray menu's first line.</summary>
+    public string TrayStatus { get; private set; } = "GameTracker Agent";
+
+    /// <summary>Raised when the games list was rebuilt, with the rows that should stay selected.</summary>
+    public event Action<IReadOnlyList<GameRow>>? GamesRebuilt;
 
     /// <summary>Raised after every render, for the tray icon.</summary>
     public event Action? Rendered;
@@ -209,6 +229,9 @@ internal sealed class MainViewModel : ObservableObject
     public string ProblemsText { get => _problems; private set => Set(ref _problems, value); }
     public bool HasProblems { get => _hasProblems; private set => Set(ref _hasProblems, value); }
     public string? OverviewError { get => _overviewError; private set => Set(ref _overviewError, value); }
+    private string? _scanError;
+    /// <summary>Why the last scan could not look for saves (Ludusavi, its game list), or null.</summary>
+    public string? ScanError { get => _scanError; private set => Set(ref _scanError, value); }
 
     public AsyncCommand ScanCommand { get; }
 
@@ -229,8 +252,32 @@ internal sealed class MainViewModel : ObservableObject
     public GameRow? SelectedGame
     {
         get => _selectedGame;
-        set { if (Set(ref _selectedGame, value)) BackupCommand.Refresh(); }
+        set
+        {
+            if (!Set(ref _selectedGame, value)) return;
+            BackupCommand.Refresh();
+            OpenFolderCommand.Refresh();
+        }
     }
+
+    // Every selected row (the list allows several); the view reports them, since a ListView's
+    // SelectedItems cannot be bound.
+    private List<GameRow> _selectedGames = [];
+
+    public void SetSelectedGames(IEnumerable<GameRow> rows)
+    {
+        _selectedGames = rows.ToList();
+        BackupCommand.Refresh();
+    }
+
+    private List<string> SelectedKeys()
+    {
+        var rows = _selectedGames.Count > 0 ? _selectedGames : SelectedGame is { } one ? [one] : [];
+        return rows.Where(r => r.CanBackUp).Select(r => r.Key).ToList();
+    }
+
+    public AsyncCommand BackupAllCommand { get; }
+    public AsyncCommand OpenFolderCommand { get; }
 
     public string? GamesMessage { get => _gamesMessage; private set => Set(ref _gamesMessage, value); }
     public string GamesEmptyText { get => _gamesEmpty; private set => Set(ref _gamesEmpty, value); }
@@ -238,7 +285,13 @@ internal sealed class MainViewModel : ObservableObject
 
     private async Task BackUpSelected()
     {
-        if (SelectedGame is not { } game) return;
+        var keys = SelectedKeys();
+        if (keys.Count > 1)
+        {
+            await BackUpMany(keys).ConfigureAwait(true);
+            return;
+        }
+        if (keys.Count == 0 || Games.FirstOrDefault(g => g.Key == keys[0]) is not { } game) return;
         var (ok, report) = await Run(() => _runtime.BackupNowAsync(game.Key), m => GamesMessage = m).ConfigureAwait(true);
         if (!ok || report is null) return;
         GamesMessage = report.Outcome switch
@@ -247,6 +300,35 @@ internal sealed class MainViewModel : ObservableObject
             BackupOutcome.Unchanged => $"{game.Name} has not changed since its last backup; nothing was uploaded.",
             _ => $"No save files were found for {game.Name}.",
         };
+    }
+
+    private Task BackUpAllThatNeedIt() =>
+        BackUpMany(_snapshot.Games.Where(StatusText.NeedsBackup).Select(g => g.Key).ToList());
+
+    private async Task BackUpMany(List<string> keys)
+    {
+        if (keys.Count == 0) return;
+        var (ok, results) = await Run(() => _runtime.BackupManyAsync(keys), m => GamesMessage = m).ConfigureAwait(true);
+        if (!ok || results is null) return;
+        GamesMessage = StatusText.BackupSummary(
+            results.Count(r => r.Report?.Outcome == BackupOutcome.Uploaded),
+            results.Count(r => r.Report?.Outcome == BackupOutcome.Unchanged),
+            results.Count(r => r.Report?.Outcome == BackupOutcome.NoSaves),
+            results.Count(r => r.Error is not null));
+    }
+
+    private Task OpenSaveFolder()
+    {
+        if (SelectedGame is not { } game) return Task.CompletedTask;
+        var folder = AgentSetup.SaveFolderToOpen(game.SaveFolder);
+        if (folder is null)
+        {
+            GamesMessage = $"{game.Name}'s save folder is not on this computer now. Scan again.";
+            return Task.CompletedTask;
+        }
+        GamesMessage = null;
+        _view.OpenFolder(folder);
+        return Task.CompletedTask;
     }
 
     // ------------------------------------------------------------------ activity
@@ -288,6 +370,46 @@ internal sealed class MainViewModel : ObservableObject
     public string? SettingsError { get => _settingsError; private set => Set(ref _settingsError, value); }
     public AsyncCommand PairCommand { get; }
     public AsyncCommand ForgetCommand { get; }
+
+    private string _pairButtonText = "_" + StatusText.PairButton(false);
+    /// <summary>"Pair", or "Pairing…" while it runs: the button stays focused and says so.</summary>
+    public string PairButtonText { get => _pairButtonText; private set => Set(ref _pairButtonText, value); }
+
+    // ------------------------------------------------------------------ appearance
+
+    public ObservableCollection<AccentChoice> AccentChoices { get; } = [];
+    private AccentChoice _selectedAccent;
+
+    public AccentChoice SelectedAccent
+    {
+        get => _selectedAccent;
+        set
+        {
+            if (value is null || !Set(ref _selectedAccent, value)) return;
+            try
+            {
+                AgentSetup.SetAccent(_files, value.Name);
+                SettingsError = null;
+            }
+            catch (Exception e) when (e is System.IO.IOException or UnauthorizedAccessException or System.IO.InvalidDataException)
+            {
+                SettingsError = $"The accent could not be saved: {e.Message}";
+            }
+            _view.ApplyAccent(value.Name);
+        }
+    }
+
+    private AgentSettings? SafeSettings()
+    {
+        try
+        {
+            return _files.LoadSettings();
+        }
+        catch (Exception e) when (e is System.IO.IOException or UnauthorizedAccessException or System.IO.InvalidDataException)
+        {
+            return null;
+        }
+    }
 
     public ObservableCollection<string> GameFolders { get; } = [];
     public ObservableCollection<CustomGameRow> CustomGames { get; } = [];
@@ -367,7 +489,16 @@ internal sealed class MainViewModel : ObservableObject
         }
         var user = PairUser.Trim();
         var computer = PairComputer.Trim().Length == 0 ? Environment.MachineName : PairComputer.Trim();
-        var (ok, _) = await Run(() => _runtime.PairAsync(server, user, password, computer), m => PairError = m).ConfigureAwait(true);
+        PairButtonText = StatusText.PairButton(true);
+        bool ok;
+        try
+        {
+            (ok, _) = await Run(() => _runtime.PairAsync(server, user, password, computer), m => PairError = m).ConfigureAwait(true);
+        }
+        finally
+        {
+            PairButtonText = "_" + StatusText.PairButton(false);
+        }
         if (!ok) return;
         PairPasswordClearRequested?.Invoke();
         SelectedTab = OverviewTab;
@@ -483,8 +614,10 @@ internal sealed class MainViewModel : ObservableObject
         HeartbeatText = s.LastHeartbeatAt is null ? "No heartbeat yet" : $"{StatusText.Ago(s.LastHeartbeatAt, now)} · {StatusText.Latency(s.LastLatency)}";
         VersionText = $"Agent {AgentHttp.Version.Split('+')[0]} · Ludusavi {s.LudusaviVersion ?? "–"}";
         Tooltip = StatusText.Tooltip(s, pairing);
+        TrayStatus = StatusText.TrayStatusLine(s, pairing);
 
-        ActivityText = StatusText.Activity(s.Activity);
+        ActivityText = StatusText.Activity(s.Activity, s.NextScanAt, now);
+        ScanError = s.LastScanError is null ? null : $"Saves were not checked in the last scan: {s.LastScanError}";
         IsBusy = s.Activity.Kind != ActivityKind.Idle;
         IsIndeterminate = IsBusy && s.Activity.Progress is null;
         Progress = (s.Activity.Progress ?? 0) * 100;
@@ -519,9 +652,13 @@ internal sealed class MainViewModel : ObservableObject
         {
             _shownGames = s.Games;
             var selected = SelectedGame?.Key;
+            // Read before Clear(): clearing the list empties the view's selection.
+            var many = _selectedGames.Select(g => g.Key).ToHashSet(StringComparer.Ordinal);
             Games.Clear();
             foreach (var g in s.Games) Games.Add(ToRow(g, now));
             SelectedGame = Games.FirstOrDefault(g => g.Key == selected);
+            _selectedGames = Games.Where(g => many.Contains(g.Key)).ToList();
+            GamesRebuilt?.Invoke(_selectedGames);
         }
         else
         {
@@ -535,6 +672,8 @@ internal sealed class MainViewModel : ObservableObject
             ? "No scan has run yet. Choose Scan now on the Overview tab."
             : "No games were found. Add a game folder or a custom game in Settings.";
         BackupCommand.Refresh();
+        BackupAllCommand.Refresh();
+        OpenFolderCommand.Refresh();
         Rendered?.Invoke();
     }
 
@@ -542,7 +681,7 @@ internal sealed class MainViewModel : ObservableObject
         g.Key, g.Name, StatusText.Source(g.Source),
         g.HasSaves ? AgentService.FormatBytes(g.SaveBytes) : "–",
         LastBackupText(g, now),
-        StatusText.Status(g.Status), g.Status.ToString(), g.LastError, g.HasSaves);
+        StatusText.Status(g.Status), g.Status.ToString(), g.LastError, g.HasSaves, g.SaveFolder);
 
     private static string LastBackupText(GameView g, DateTimeOffset now) =>
         g.LastBackupAt is null ? "Never" : StatusText.Ago(g.LastBackupAt, now);

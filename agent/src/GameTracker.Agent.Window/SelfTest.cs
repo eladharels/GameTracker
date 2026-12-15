@@ -47,7 +47,8 @@ internal static class SelfTest
             using var http = new HttpClient(new RefuseEverything());
             using var service = new AgentService(files, new LudusaviRunner(Path.Combine(temp, "none"), files.LudusaviConfigDir, null), null, null, log.Add);
             var runtime = new AgentRuntime(files, tokens, http, service, log);
-            var vm = new MainViewModel(runtime, files, app.Dispatcher, new NoView(), new NoAutostart());
+            var view = new NoView(app);
+            var vm = new MainViewModel(runtime, files, app.Dispatcher, view, new NoAutostart());
             var window = new MainWindow(vm)
             {
                 WindowStartupLocation = WindowStartupLocation.Manual,
@@ -66,7 +67,8 @@ internal static class SelfTest
                 new HeartbeatSummary(games.Count, games.Count(g => g.HasSaves), games.Count(g => g.Status == GameStatus.Changed),
                     games.Count(g => g.Status == GameStatus.NeverBackedUp), games.Count(g => g.Status == GameStatus.Failed),
                     new Dictionary<string, int> { ["steam"] = 7, ["epic"] = 2, ["gog"] = 1, ["custom"] = 1 }),
-                games, now.AddHours(-2), [], new AgentActivity(ActivityKind.BackingUp, "Hollow Knight", 0.62), "0.31.0");
+                games, now.AddHours(-2), [], new AgentActivity(ActivityKind.BackingUp, "Hollow Knight", 0.62), "0.31.0",
+                NextScanAt: now.AddHours(4));
             var paired = new PairingInfo(true, "https://gametracker.example.com", "ann", "ANN-DESKTOP");
 
             void Shot(string name, AgentSnapshot s, PairingInfo p, int tab, Action? also = null)
@@ -81,16 +83,36 @@ internal static class SelfTest
 
             Shot("1-overview-backing-up", connected, paired, MainViewModel.OverviewTab);
             Check(vm.ActivityText == "Backing up Hollow Knight… 62%", "the overview shows the upload's progress");
+            Check(vm.TrayStatus == "Connected · Backing up Hollow Knight… 62%", "the tray menu's first line says what is happening");
             Shot("2-games", connected with { Activity = AgentActivity.Idle }, paired, MainViewModel.GamesTab,
                 () => vm.SelectedGame = vm.Games.First(g => g.StatusKey == nameof(GameStatus.Failed)));
             Check(window.GamesList.Items.Count == games.Count, "every game is listed");
+            Check(vm.ActivityText.StartsWith("Idle · next scan in", StringComparison.Ordinal), "idle says when the next scan is due");
+            Check(vm.OpenFolderCommand.CanExecute(null), "a game with a save folder can open it");
+            Check(vm.BackupAllCommand.CanExecute(null), "games that are not up to date can all be backed up");
             // The 30 s tick re-renders the same list: the selected row must survive it.
             var selected = vm.SelectedGame;
             vm.Render(connected with { Activity = AgentActivity.Idle }, paired);
             Check(selected is not null && ReferenceEquals(vm.SelectedGame, selected) && ReferenceEquals(window.GamesList.SelectedItem, selected),
                 "a re-render keeps the selected game");
+            // Several rows at once (Ctrl/Shift): all stay selected across a re-render.
+            Shot("2b-games-several", connected with { Activity = AgentActivity.Idle }, paired, MainViewModel.GamesTab, () =>
+            {
+                window.GamesList.SelectedItems.Clear();
+                foreach (var row in vm.Games.Where(g => g.StatusKey == nameof(GameStatus.Changed))) window.GamesList.SelectedItems.Add(row);
+            });
+            vm.Render(connected with { Activity = AgentActivity.Idle, Games = [.. games] }, paired);   // a new list
+            Flush(window);
+            Check(window.GamesList.SelectedItems.Count == games.Count(g => g.Status == GameStatus.Changed),
+                "a rebuilt list keeps every selected game");
             Shot("3-activity", connected with { Activity = AgentActivity.Idle }, paired, MainViewModel.ActivityTab);
             Shot("4-settings-paired", connected with { Activity = AgentActivity.Idle }, paired, MainViewModel.SettingsTab);
+            // Every accent re-colours the window without a binding error; Emerald is kept.
+            foreach (var accent in vm.AccentChoices.ToList()) vm.SelectedAccent = accent;
+            vm.SelectedAccent = vm.AccentChoices.First(a => a.Name == "Emerald");
+            Check(files.LoadSettings().Accent == "Emerald" && view.Applied == "Emerald", "the accent is applied and kept");
+            Shot("4b-settings-emerald", connected with { Activity = AgentActivity.Idle }, paired, MainViewModel.SettingsTab);
+            vm.SelectedAccent = vm.AccentChoices.First(a => a.Name == "Violet");
             Shot("5-overview-unreachable", connected with
             {
                 Connection = ConnectionState.CannotReachServer,
@@ -98,7 +120,9 @@ internal static class SelfTest
                 LastError = "No such host is known. (gametracker.example.com:443)",
                 Activity = AgentActivity.Idle,
                 LastScanProblems = [@"Could not read D:\SteamLibrary\steamapps\libraryfolders.vdf: access denied."],
+                LastScanError = "Ludusavi is missing: C:\\Program Files\\GameTracker Agent\\ludusavi.exe",
             }, paired, MainViewModel.OverviewTab);
+            Check(vm.ScanError is not null, "a scan that could not check saves says why");
             Check(vm.HasFix && vm.FixLabel == "Try again", "an unreachable server offers Try again");
             var notPaired = new PairingInfo(false, null, null, null);
             Shot("6-first-run", new AgentSnapshot(ConnectionState.NotPaired, null, null, null,
@@ -109,13 +133,15 @@ internal static class SelfTest
                 new HeartbeatSummary(0, 0, 0, 0, 0, new Dictionary<string, int>()), [], null, [], AgentActivity.Idle, null),
                 notPaired, MainViewModel.SettingsTab);
             Check(!vm.IsPaired, "an unpaired computer shows the pairing form");
+            Check(vm.PairButtonText == "_Pair", "the pair button says Pair until it runs");
             Shot("8-unpaired-on-the-web", connected with { Connection = ConnectionState.TokenRevoked, Activity = AgentActivity.Idle },
                 paired, MainViewModel.OverviewTab);
             Check(vm.FixLabel == "Pair again", "a revoked token offers Pair again");
 
             using (var tray = new TrayIcon(() => { }, () => { }, () => { }))
             {
-                foreach (var level in Enum.GetValues<Presentation.StatusLevel>()) tray.Show(level, vm.Tooltip);
+                foreach (var level in Enum.GetValues<Presentation.StatusLevel>()) tray.Show(level, vm.Tooltip, vm.TrayStatus);
+                Check(tray.StatusLine == vm.TrayStatus, "the tray menu starts with the status line");
             }
             report.Add("tray icons built for every level");
 
@@ -185,7 +211,7 @@ internal static class SelfTest
         return
         [
             new("gog:1", "The Witcher 3: Wild Hunt", "gog", true, 412_000_000, now.AddDays(-9), GameStatus.Failed,
-                "Ludusavi could not read some of this game's save files. Is the game running?"),
+                "Ludusavi could not read some of this game's save files. Is the game running?", Path.GetTempPath()),
             new("steam:367520", "Hollow Knight", "steam", true, 1_900_000, now.AddDays(-3), GameStatus.Changed, null),
             new("steam:1145360", "Hades", "steam", true, 3_400_000, now.AddDays(-1), GameStatus.Changed, null),
             new("epic:abc", "Alan Wake 2", "epic", true, 22_000_000, null, GameStatus.NeverBackedUp, null),
@@ -213,10 +239,17 @@ internal static class SelfTest
             throw new HttpRequestException("The self-test makes no network requests.");
     }
 
-    private sealed class NoView : IViewServices
+    private sealed class NoView(Application app) : IViewServices
     {
+        public string? Applied { get; private set; }
         public string? PickFolder(string title) => null;
         public bool Confirm(string title, string message) => false;
+        public void ApplyAccent(string accent)
+        {
+            Applied = accent;
+            Theme.ApplyAccent(app, accent);
+        }
+        public void OpenFolder(string folder) { }   // never opens Explorer on the runner
     }
 
     private sealed class BindingErrorListener : TraceListener
