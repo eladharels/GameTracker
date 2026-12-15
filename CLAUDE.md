@@ -627,6 +627,15 @@ GameTracker/
 │   │                               #   agent/manifest-rules.json is the ONE rule for which
 │   │                               #   manifest locations a restore may never write; the agent
 │   │                               #   embeds it, ci/audit-manifest.js reports what it drops.
+│   │                               #   A restore also refuses: a link on the way to a target
+│   │                               #   that leads nowhere or cannot be followed; a save zip
+│   │                               #   whose entries are not the size they claim (the agent
+│   │                               #   counts them itself), ZIP64 or encrypted; any
+│   │                               #   <winPublic>/<winProgramData> or whole-install-folder
+│   │                               #   target. Targets are checked twice: at the preview and,
+│   │                               #   links resolved, right before `restore --force`. The
+│   │                               #   safety backup skips unchanged saves only while their
+│   │                               #   last backup is still on the server
 │   │                               #   FileLog: agent.log,
 │   │                               #   1 MB + one rotation, tokens/cookies/JWTs masked
 │   ├── src/GameTracker.Agent.Cli   # gt-agent: a thin host. Exit 0 ok, 1 failed, 2 usage, 3 not paired

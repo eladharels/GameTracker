@@ -2980,6 +2980,16 @@ in the plan.
   - No detection of a running game: a locked file fails as `restore_failed`, and both
     confirmations say to close the game first.
   - Registry backups are refused rather than checked (a follow-up, if anyone needs them).
+  - CISO review fixes: dangling and unfollowable links refused, tested on real junctions on
+    Windows (B1); a safety backup is never skipped when its predecessor was deleted (B2);
+    targets re-checked right before the write (N1); more code-running extensions refused
+    (N2); shared folders and whole install folders never restored (N4); zip entries counted,
+    not trusted (N5); length and depth caps (N6); a backup deleted during its started
+    restore is a 409 (N3); every format character stripped from the notice (N7).
+  - A same-user process can still swap a folder between the second check and Ludusavi's
+    write; it could write that folder directly anyway.
+  - About 190 games keep saves in Public or ProgramData: they back up, but are not restored.
+  - A backup with more than 65,535 files (ZIP64) cannot be restored.
   - A ROLLBACK to the release before 012 keeps the column, but that release's `cancel()`
     ignores `started_at`: during that window it can cancel a started restore, recording a run
     restore as cancelled (the old behaviour). A new agent on an old server fails safe: `/start`
