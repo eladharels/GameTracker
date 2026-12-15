@@ -363,12 +363,15 @@ async function completeUpload(tokenId, uploadId) {
       if (err.code === 'ENOENT') throw notFound('Upload');
       if (err.code !== 'EEXIST') throw err; // the owner already has this exact content
     }
-    // The same content as this game's newest backup is THAT backup, not a new one (AG-6,
-    // CISO): otherwise re-sending one save ten times would push every older backup of the
-    // game out of retention. Hashing it was still needed to know.
+    // The same content as THIS COMPUTER's newest backup of the game is that backup, not a
+    // new one (AG-6, CISO): otherwise re-sending one save ten times would push every older
+    // backup out of retention. Scoped to the computer, like retention, so the answer never
+    // names another computer's row (Architect). FOR KEY SHARE: a delete of that row waits
+    // for this commit, so a safety backup answered this way is still stored (CISO).
+    // The answer's createdAt is then when that content was FIRST stored, not now.
     const newest = await tx.query(
-      `SELECT * FROM save_backups WHERE user_id = ? AND game_key = ?
-        ORDER BY created_at DESC, id DESC LIMIT 1`, [agent.user_id, up.game_key]);
+      `SELECT * FROM save_backups WHERE user_id = ? AND agent_id = ? AND game_key = ?
+        ORDER BY created_at DESC, id DESC LIMIT 1 FOR KEY SHARE`, [agent.user_id, agent.id, up.game_key]);
     if (newest.rows.length && newest.rows[0].sha256 === up.sha256) {
       await tx.query('DELETE FROM save_uploads WHERE id = ?', [up.id]);
       return { view: backupView(newest.rows[0]), pruned: [] };

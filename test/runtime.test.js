@@ -2261,6 +2261,10 @@ check('the web\'s copies of the retention count and the quota maximum equal the 
   assert.ok(keep, 'GameDetailModal.jsx must declare KEEP_PER_GAME');
   assert.strictEqual(Number(keep[1]), saves.KEEP_PER_GAME);
   assert.ok(!/newest \d+ backups/.test(modal), 'the retention line must use KEEP_PER_GAME, not a literal');
+  const days = modal.match(/^const RETENTION_FLOOR_DAYS = (\d+)\b/m);
+  assert.ok(days, 'GameDetailModal.jsx must declare RETENTION_FLOOR_DAYS');
+  assert.strictEqual(Number(days[1]) * 24 * 60 * 60 * 1000, saves.RETENTION_FLOOR_MS);
+  assert.ok(!/last \d+ days/.test(modal), 'the retention line must use RETENTION_FLOOR_DAYS, not a literal');
   const dialog = fs.readFileSync(path.join(ROOT, 'frontend/src/SaveQuotaDialog.jsx'), 'utf8');
   const gb = dialog.match(/^const GB = 1000 \*\* 3$/m);
   const max = dialog.match(/^const MAX_GB = (\d+)$/m);

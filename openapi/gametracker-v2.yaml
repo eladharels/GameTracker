@@ -1624,6 +1624,12 @@ paths:
         Every chunk must have arrived. The server hashes the bytes it received; if the
         size or SHA-256 differs from what was declared the upload is discarded (`400`,
         field `sha256`) and a new one must be started.
+
+        If the content equals this computer's newest backup of the game, that backup is
+        returned and no new one is stored: its `createdAt` is when the content was first
+        stored, not now. Storing a backup may remove this computer's older backups of the
+        game (retention: the newest 10, never a pinned one, one under 7 days old, or one a
+        command still names).
       responses:
         '201':
           description: Stored.

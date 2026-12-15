@@ -20,6 +20,7 @@ import RestorePanel from './RestorePanel'
 
 // Retention (AG-6): services/saves.js#KEEP_PER_GAME, held equal by test/runtime.test.js.
 const KEEP_PER_GAME = 10
+const RETENTION_FLOOR_DAYS = 7   // services/saves.js#RETENTION_FLOOR_MS
 
 // Why a backup exists, in words (services/saves.js#TRIGGERS).
 const TRIGGER_LABEL = {
@@ -284,7 +285,7 @@ export default function GameDetailModal({ game, onClose, onSetStatus, onRemove, 
                 {Array.isArray(backups) && (
                   <p className="stats-note gdm-saves-retention">
                     Each computer keeps its newest {KEEP_PER_GAME} backups of a game, and every backup from the
-                    last 7 days; older ones are removed automatically. Pinned backups are kept until you delete them.
+                    last {RETENTION_FLOOR_DAYS} days; older ones are removed automatically. Pinned backups are kept until you delete them.
                   </p>
                 )}
                 {Array.isArray(backups) && backups.length > 0 && (

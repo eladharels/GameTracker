@@ -534,6 +534,15 @@ check('both crack-status routes carry the per-user limiter', () => {
   }
 });
 
+// AG-6: pinning a backup is a write; its budget must sit after the session guard too.
+check('the backup pin route carries its per-user limiter, after authentication (AG-6)', () => {
+  const route = liveRoutes().find((r) => r.key === 'PUT /api/user/me/backups/:backupId/pin');
+  assert.ok(route, 'PUT /api/user/me/backups/:backupId/pin is not a live route — update this pin with the rename');
+  assert.ok(route.names.includes('backupPinLimit'), `the pin route has no limiter. Its chain is: ${route.names.join(' -> ')}`);
+  assertAfterAuthz(route, 'backupPinLimit');
+  assert.ok(route.names.indexOf('backupPinLimit') > route.names.indexOf('cookieSessionOnly'), 'backupPinLimit runs before cookieSessionOnly');
+});
+
 const live = new Set(liveRoutes().map((r) => r.key));
   for (const key of specKeys.keys()) {
     assert.ok(live.has(key),

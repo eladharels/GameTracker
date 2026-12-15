@@ -3046,8 +3046,9 @@ The original notes:
     - another computer's backup (CISO: one compromised PC must not erase the others');
     - a backup an open command names, by `commands.js#OPEN_COMMAND_SQL`. A lapsed
       (expired or timed-out) command protects nothing (Architect).
-  - The game's newest content again is not a new backup: the completion returns the
-    existing one, so re-sending one save cannot push older ones out.
+  - The same content as this computer's newest backup of the game is not a new backup:
+    the completion returns the existing one (its `createdAt` is when it was first
+    stored), so re-sending one save cannot push older ones out.
   - Residual: a compromised computer can still push ITS OWN backups older than 7 days out
     with 10 new ones, and backups from an unpaired computer are never pruned (the quota
     bounds them; the owner deletes them).

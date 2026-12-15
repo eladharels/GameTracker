@@ -964,7 +964,8 @@ GameTracker/
 >
 > `NOT pinned` is on the OUTER DELETE as well, because a pin committing during the
 > DELETE's lock wait is only re-checked there. A completion whose content equals the
-> game's newest backup returns THAT backup instead of inserting a row. Files go after
+> SAME computer's newest backup of the game returns THAT backup (locked FOR KEY SHARE)
+> instead of inserting a row. Files go after
 > the commit, through the same `removeIfUnreferenced` as a delete. `pinned` (migration 009) is
 > set by the owner through `PUT /api/user/me/backups/:id/pin` (browser-session).
 
