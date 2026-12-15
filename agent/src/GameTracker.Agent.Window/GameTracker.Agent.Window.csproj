@@ -16,6 +16,11 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <!-- WinForms' implicit usings would make "Application" and friends ambiguous. -->
     <ImplicitUsings>disable</ImplicitUsings>
+    <!-- Directory.Build.props sets invariant globalization for the agent; WPF cannot run under
+         it (every binding throws "Cannot find non-neutral culture related to 'en-us'", found by
+         the self-test). The window uses the person's culture; the words in StatusText format
+         with the invariant one explicitly, so they read the same either way. -->
+    <InvariantGlobalization>false</InvariantGlobalization>
     <!-- WFO0003 asks WinForms apps to set DPI awareness in code. This is a WPF app, whose DPI
          awareness (per-monitor v2) is declared in app.manifest; WinForms is only the tray icon. -->
     <NoWarn>$(NoWarn);WFO0003</NoWarn>

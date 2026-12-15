@@ -38,7 +38,7 @@ internal sealed partial class App : Application, IDisposable
         var args = HostArgs.Parse(e.Args);
         if (args.SelfTest is not null)
         {
-            Shutdown(SelfTest.Run(this, args.SelfTest));
+            Shutdown(SelfTest.Run(this, new System.IO.DirectoryInfo(args.SelfTest)));
             return;
         }
 

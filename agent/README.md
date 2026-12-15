@@ -5,9 +5,10 @@ files to your GameTracker server, and answers the web app's requests while it is
 `PLAN.md` holds the design and the owner's decisions. `SPIKE.md` records what Ludusavi 0.31
 really does.
 
-This is **AG-3 part 1**: the core library and a command-line host, `gt-agent`. The window and
-tray icon are part 2. Restore is AG-5: until then the agent refuses a restore request from the
-web app and reports `failed` / `other`.
+This is **AG-3**: the core library, a command-line host (`gt-agent`), and the window with its
+tray icon (`GameTrackerAgent.exe`). Both hosts run the same core; neither has rules of its own.
+Restore is AG-5: until then the agent refuses a restore request from the web app and reports
+`failed` / `other`.
 
 ## Layout
 
@@ -15,6 +16,7 @@ web app and reports `failed` / `other`.
 |---|---|
 | `src/GameTracker.Agent.Core` | Everything that is not a user interface: the server client (`Api/`), pairing, the launcher scanners (`Games/`), Ludusavi (`Ludusavi/`), packing and upload (`Backup/`), the agent's files (`Storage/`), and `AgentService` (scan, backup, heartbeat, commands) |
 | `src/GameTracker.Agent.Cli` | `gt-agent`, a thin host over `AgentService` |
+| `src/GameTracker.Agent.Window` | `GameTrackerAgent.exe`: the WPF window and tray icon, a host over `AgentRuntime` (Windows only; it also BUILDS on Linux) |
 | `tests/GameTracker.Agent.Tests` | xunit tests. No network, no registry, no Ludusavi |
 | `ludusavi.json` | The ONE Ludusavi pin: version, release zip URL, zip SHA-256 and exe SHA-256. Embedded in the agent, and read by CI |
 | `ci/check-backup.js` | CI only: opens a stored backup and checks what it holds |
@@ -42,6 +44,28 @@ gt-agent forget                                      # delete the token here
   - `settings.json` (no secrets) and `state.json`;
   - `token.bin`, the agent token, DPAPI-protected for the current Windows user;
   - Ludusavi's config and its local copy of the latest backup.
+
+## The window
+
+`GameTrackerAgent.exe` (`--minimized` starts it in the tray, as *Start with Windows* does;
+`--data-dir`, `--ludusavi` and `--ludusavi-unpinned` mean what they do for `gt-agent`).
+
+- **Top bar:** the connection state and the button that fixes it (*Pair this computer*,
+  *Try again*, *Pair again*); server, account, computer, last heartbeat and latency, versions.
+- **Overview, Games, Activity, Settings.** Overview counts what the heartbeat sends the web
+  app, so both show the same numbers. Games backs one game up now. Settings pairs and
+  forgets, edits the game folders and custom games, and sets *Start with Windows* (the
+  current user's `Run` key, no administrator rights).
+- **Tray:** green (connected), amber (connecting, the server unreachable, or a backup failed
+  last time) or red (not paired, or unpaired on the web). Closing the window hides it there.
+- **Where the words come from:** `Presentation/StatusText.cs` in Core, so the tray and the
+  window cannot describe one state two ways, and the wording is unit-tested on Linux.
+- **High contrast:** in Windows' high-contrast mode the window draws with the system's
+  colours (`Themes/Colors.HighContrast.xaml`), not the dark theme.
+- **One agent per data folder.** The window and every `gt-agent` command except `status`
+  hold an exclusive lock file, `agent.lock`, released by Windows when the process ends.
+  A second window brings the first one forward; a `gt-agent` beside the window is refused
+  with a message saying why.
 
 ## Rules the code keeps
 
@@ -87,11 +111,16 @@ on the self-hosted runner, which is the production host, because it downloads an
 third-party binary; `test/runtime.test.js` pins that. The job:
 
 1. Builds the agent and runs the unit tests.
-2. Downloads the Ludusavi release zip and checks its SHA-256 BEFORE extracting, then checks the
+2. Runs `GameTrackerAgent.exe --self-test`: the real window over sample data. It fails on any
+   WPF binding error (a mistyped binding is otherwise just an empty field), and prints each
+   screen as a base64 PNG between `BEGIN-PNG` and `END-PNG` in the log. To view one, copy the
+   line between the markers into `base64 -d > screen.png`.
+3. Downloads the Ludusavi release zip and checks its SHA-256 BEFORE extracting, then checks the
    exe's SHA-256.
-3. Starts the backend and a throwaway Postgres on the runner.
-4. Drives the real `gt-agent` through pairing, a scan, a backup, an unchanged re-backup, a
-   changed backup, a queued rescan and a revoked token.
+4. Starts the backend and a throwaway Postgres on the runner.
+5. Drives the real `gt-agent` through pairing, a scan, a backup, an unchanged re-backup, a
+   changed backup, the folder lock (a `scan` beside a running `run` is refused), a queued
+   rescan and a revoked token.
 
 ## The Ludusavi pin
 

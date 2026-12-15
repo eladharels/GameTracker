@@ -26,9 +26,10 @@ namespace GameTracker.Agent.Window;
 /// </summary>
 internal static class SelfTest
 {
-    public static int Run(Application app, string outDir)
+    public static int Run(Application app, DirectoryInfo outDir)
     {
-        Directory.CreateDirectory(outDir);
+        // A DirectoryInfo, not a string: every file below is named here, inside it.
+        outDir.Create();
         var report = new List<string>();
         var bindingErrors = new BindingErrorListener();
         PresentationTraceSources.Refresh();
@@ -74,7 +75,7 @@ internal static class SelfTest
                 vm.SelectedTab = tab;
                 also?.Invoke();
                 Flush(window);
-                Save(window.Root, Path.Combine(outDir, name + ".png"));
+                Save(window.Root, Path.Combine(outDir.FullName, name + ".png"));
                 report.Add($"rendered {name}");
             }
 
@@ -116,17 +117,17 @@ internal static class SelfTest
             if (bindingErrors.Errors.Count > 0)
             {
                 report.AddRange(bindingErrors.Errors.Select(e => "BINDING ERROR: " + e));
-                File.WriteAllLines(Path.Combine(outDir, "self-test.log"), report);
+                File.WriteAllLines(Path.Combine(outDir.FullName, "self-test.log"), report);
                 return 1;
             }
             report.Add("OK");
-            File.WriteAllLines(Path.Combine(outDir, "self-test.log"), report);
+            File.WriteAllLines(Path.Combine(outDir.FullName, "self-test.log"), report);
             return 0;
         }
         catch (Exception e) when (e is not OutOfMemoryException)
         {
             report.Add("FAILED: " + e);
-            File.WriteAllLines(Path.Combine(outDir, "self-test.log"), report);
+            File.WriteAllLines(Path.Combine(outDir.FullName, "self-test.log"), report);
             return 1;
         }
         finally

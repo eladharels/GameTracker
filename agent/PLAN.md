@@ -273,3 +273,20 @@ Every phase: CISO and Architect review; UI/UX for the web app and the agent wind
 - **Restore** is refused (`failed` / `other`) until AG-5.
 - **Commands**: every claimed command is answered, whatever fails. A backup that finds no saves
   reports `failed` / `backup_failed`, never `succeeded`.
+
+## As built: AG-3 part 2 (the window and tray)
+
+- **Scope.** The plan put the top bar, Overview and Settings in AG-3. The Games table (with
+  *Back up now*, no restore) and the Activity tab came with it, because the owner asked to
+  see the saved games themselves, not only their counts.
+- **One agent per data folder** is a lock FILE (`agent.lock`, opened exclusively), not a
+  named mutex: what two agents would race on is the folder, so the folder is what is locked,
+  and `--data-dir` gives a test its own. A second window signals the first (a per-session,
+  per-folder named event) to come forward.
+- **The counts are exclusive** (`GameStatus`, worst first): a game whose backup failed is
+  counted as failed only, not also as never backed up. The web app's Computers page (AG-4)
+  reads these same numbers.
+- **The accent** is the default violet. The web app's six presets are a browser setting the
+  agent cannot read.
+- **Forget** deletes the token on this computer. The agent cannot unpair itself on the server
+  (that route is browser-session only, by design), so the window says to finish on the web.
