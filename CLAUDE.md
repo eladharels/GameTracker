@@ -466,7 +466,12 @@ GameTracker/
 │                                   #   and drives the real gt-agent: pair, scan (Ludusavi must
 │                                   #   find the custom game's saves), backup, an
 │                                   #   unchanged re-backup, a two-chunk backup checked from the
-│                                   #   stored blob, a queued rescan, a revoked token (exit 3).
+│                                   #   stored blob, a queued rescan, a revoked token (exit 3),
+│                                   #   and a RESTORE queued through the web route (cookie, CSRF,
+│                                   #   password): the save comes back, the safety backup
+│                                   #   predates started_at, a tampered backup is unsafe_archive.
+│                                   #   The pin step also runs the manifest AUDIT on the verified
+│                                   #   file: a report, not a gate (the agent's drop enforces).
 │                                   #   The manifest pin: commit on the official `data` branch
 │                                   #   (checked first), then the hash; no redirects, https only
 ├── .github/scripts/
@@ -611,7 +616,18 @@ GameTracker/
 │   │                               #   Ludusavi/ILudusavi (the seam the tests stub),
 │   │                               #   ManifestStore (the pinned manifest: hash-checked, HELD
 │   │                               #   open for the run), SecondaryManifests (finds a planted
-│   │                               #   .ludusavi.yaml and stops every run). FileLog: agent.log,
+│   │                               #   .ludusavi.yaml and stops every run). Restore/ (AG-5):
+│   │                               #   Ludusavi does not confine a restore, so the agent unpacks
+│   │                               #   the outer archive itself, builds an allow-list from the
+│   │                               #   PARSED pinned manifest (placeholders resolved, junctions
+│   │                               #   followed), checks `restore --preview` against it, takes a
+│   │                               #   `before_restore` safety backup, calls /start, then runs
+│   │                               #   `restore --force` with the SAME config and staging. Any
+│   │                               #   refusal is `unsafe_archive`, nothing written.
+│   │                               #   agent/manifest-rules.json is the ONE rule for which
+│   │                               #   manifest locations a restore may never write; the agent
+│   │                               #   embeds it, ci/audit-manifest.js reports what it drops.
+│   │                               #   FileLog: agent.log,
 │   │                               #   1 MB + one rotation, tokens/cookies/JWTs masked
 │   ├── src/GameTracker.Agent.Cli   # gt-agent: a thin host. Exit 0 ok, 1 failed, 2 usage, 3 not paired
 │   ├── src/GameTracker.Agent.Window # GameTrackerAgent.exe: WPF window + tray over AgentRuntime.
