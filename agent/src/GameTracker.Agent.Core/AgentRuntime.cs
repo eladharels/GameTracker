@@ -162,7 +162,9 @@ public sealed class AgentRuntime : IAsyncDisposable
         lock (_lock)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            task = action(linked.Token);
+            // Queued, not run here: the action must never execute while _lock is held.
+            var token = linked.Token;
+            task = Task.Run(() => action(token), CancellationToken.None);
             _actions.Add(task);
         }
         try
@@ -199,6 +201,6 @@ public sealed class AgentRuntime : IAsyncDisposable
         catch (Exception e) when (e is not OutOfMemoryException) { }
         _stop?.Dispose();
         _closing.Dispose();
-        _pairGate.Dispose();
+        // _pairGate is not disposed: a pairing still running on quit releases it in a finally.
     }
 }
