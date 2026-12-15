@@ -17,6 +17,9 @@ const path = require('path');
 
 const [manifestPath, summaryPath] = process.argv.slice(2);
 const rules = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'manifest-rules.json'), 'utf8'));
+// The patterns are this repository's own committed manifest-rules.json (the file the agent
+// embeds), read from a fixed path beside this script: never a value from the manifest or a request.
+// nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp
 const compiled = [...rules.entryRules, ...rules.segmentRules].map((r) => ({ id: r.id, re: new RegExp(r.regex, 'i') }));
 const dropReason = (p) => (compiled.find((r) => r.re.test(p)) || {}).id || null;
 
