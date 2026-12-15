@@ -161,6 +161,8 @@ GameTracker/
 │   │                               #   scope rule. Scopes only ever NARROW the privilege
 │   │                               #   read from `users` — never grant. Deliberately does
 │   │                               #   NOT contain the interactive LDAP login
+│   ├── agent-presence.js           # ONLINE_WINDOW_MS (90 s) alone, shared by agents.js and
+│   │                               #   commands.js so neither requires the other
 │   ├── agents.js                   # Paired computers (ROADMAP AG-2b): pairing (the token and
 │   │                               #   its `agents` row in ONE transaction -- the only way an
 │   │                               #   agent token is minted), the heartbeat, the installed-games
@@ -192,6 +194,8 @@ GameTracker/
 │   │                               #   only the claiming computer's token may report a result,
 │   │                               #   once, from a closed set of error codes. Unclaimed for 5
 │   │                               #   min reads `expired`, claimed for 30 `timeout`.
+│   │                               #   cancel() lets the OWNER fail an open one (`cancelled`);
+│   │                               #   the computer's late result is then a 404.
 │   │                               #   restoreSummary() is the web's "are you sure?" (R9: no
 │   │                               #   confirmation on the PC)
 │   ├── session.js                  # The BROWSER session (SEC-14): issue/verify the 12h JWT,
@@ -387,7 +391,9 @@ GameTracker/
 │   └── v1-shapes.js                # The published v1 key sets, ONE copy shared by the pins,
 │                                   #   the Android gate and library-shape.test.js
 ├── schema-migrate.js               # Ordered transactional migration runner (fatal on error)
-├── migrations/                     # Numbered .sql schema migrations. 010 adds
+├── migrations/                     # Numbered .sql schema migrations. 011 makes a
+│                                   #   finished restore outlive its backup (SET NULL +
+│                                   #   a trigger failing OPEN restores). 010 adds
 │                                   #   agent_commands. 009 adds save_backups
 │                                   #   and save_uploads. 008 adds agents and
 │                                   #   agent_games (the Windows agent). 007 widens the
@@ -701,7 +707,7 @@ GameTracker/
 > it would silently demote a game already in the library on every re-add.
 
 > **Every new route must be added to `test/api-surface.test.js`.** It walks the live Express
-> router and asserts the authorization tier of all 106 routes — public / auth / browser-session /
+> router and asserts the authorization tier of all 107 routes — public / auth / browser-session /
 > owner-or-admin / admin / self-only / pat / pat-library / pat-agent / pat-admin — derived from the middleware chain, not from the path. CI
 > fails on a route that is not in the inventory, on a tier that changed, and on any
 > unauthenticated route outside the two-item allowlist (`GET /api/health`,
@@ -864,7 +870,7 @@ GameTracker/
 ### `agents` and `agent_games` (migration 008, ROADMAP AG-2b)
 | Table | Notes |
 |---|---|
-| `agents` | One paired Windows computer. `token_id` is UNIQUE, FK to `api_tokens` **ON DELETE CASCADE**: the computer's identity IS its token, so revoking the token unpairs it. `user_id` cascades with the account. `last_seen_at` decides "online" (90 s, `services/agents.js#ONLINE_WINDOW_MS`). `summary` is the last heartbeat's validated counts (JSONB) |
+| `agents` | One paired Windows computer. `token_id` is UNIQUE, FK to `api_tokens` **ON DELETE CASCADE**: the computer's identity IS its token, so revoking the token unpairs it. `user_id` cascades with the account. `last_seen_at` decides "online" (90 s, `services/agent-presence.js#ONLINE_WINDOW_MS`, its own module so `agents.js` and `commands.js` need not require each other). `summary` is the last heartbeat's validated counts (JSONB) |
 | `agent_games` | What the computer reported as installed. Replaced wholesale by each report; `(agent_id, game_key)` primary key; `game_key` is TEXT; cascades with the agent and the account |
 
 ### `save_backups` and `save_uploads` (migration 009, ROADMAP AG-2b part 2)
@@ -884,10 +890,10 @@ GameTracker/
 | Column | Notes |
 |---|---|
 | `kind` | CHECK `restore` / `backup` / `rescan`. A restore MUST name `backup_id`, nothing else may (CHECK); a backup must name `game_key` |
-| `backup_id` | FK `save_backups` **ON DELETE CASCADE**: deleting a backup cancels a restore that named it |
+| `backup_id` | FK `save_backups` **ON DELETE SET NULL** (migration 011): a FINISHED restore keeps its history row. An OPEN restore naming the backup is failed (`backup_deleted`) by a BEFORE DELETE trigger on `save_backups`, so even the previous release never delivers a restore with no backup. The CHECK allows a NULL only on a finished restore |
 | `user_id`, `agent_id` | Both cascade: unpairing or deleting the account drops its commands |
 | `state` | `pending` → `claimed` (by a heartbeat) → `succeeded` / `failed`. `expires_at` (5 min) bounds `pending`; a claim older than 30 min reads as `timeout`. Neither is written back: `commandView` folds them on read |
-| `error_code` | CHECK `^[a-z_]{1,40}$`; the service accepts only `commands.ERROR_CODES` |
+| `error_code` | CHECK `^[a-z_]{1,40}$`; from the agent, the service accepts only `commands.ERROR_CODES`. The server writes its own: `cancelled` (the owner), `backup_deleted` (the trigger); `expired`/`timeout` are folded on read (`SERVER_ERROR_CODES`) |
 
 ### `user_shares`
 | Column | Type | Notes |
@@ -1117,7 +1123,9 @@ The `resolveApiKey(envName)` helper checks `settings.json → apikeys` first, th
   **The slow checks hold a reservation** (`rate-limits.js#beginAttempt`, REV-2): login and
   sudo mode reserve a slot before bcrypt or the bind, so a concurrent burst gets no more
   guesses than the budget. A new password check uses it, never a read-then-count
-- **Request bodies**: `express.json()`'s 100 kB default everywhere, with ONE exception:
+- **Request bodies**: `express.json()`'s 100 kB default everywhere. `/api/v2` is parsed INSIDE
+  `v2Router`, after `patRequired` (`v2JsonBody`), so a malformed body is problem+json and an
+  unauthenticated caller makes the server parse nothing. ONE exception to the size:
   `PUT /api/v2/agent/games` (a computer's installed-games list) is parsed on its own route at
   1 MB, AFTER the agent token and the rate limit (`LARGE_JSON_ROUTES` in `index.js`). A new
   exception is a reviewed decision. The second: a save-backup CHUNK,
@@ -1151,7 +1159,9 @@ The `resolveApiKey(envName)` helper checks `settings.json → apikeys` first, th
   chose no confirmation on the PC itself, so this dialog is the only one. The computer must be
   online and have no other open command. The heartbeat's answer carries the command, claimed
   atomically so it is delivered once; the computer answers on
-  `POST /api/v2/agent/commands/:commandId/result` (`pat-agent`), as its OWN token's computer
+  `POST /api/v2/agent/commands/:commandId/result` (`pat-agent`), as its OWN token's computer.
+  The owner withdraws an open one with `POST /api/user/me/commands/:commandId/cancel`
+  (browser-session); a claimed one may still run on the computer, and the page says so
 - **CORS**: deny-by-default allowlist via `CORS_ORIGINS` (same-origin app needs none)
 - **Security headers**: X-Frame-Options, X-Content-Type-Options, X-XSS-Protection, Referrer-Policy from the Node app; CSP + Permissions-Policy from `frontend/nginx.conf`. **HSTS is not set anywhere in this repo** — it belongs on the TLS-terminating edge proxy.
 - **Root user**: seeded from `ROOT_PASSWORD`, else a random password printed once at first boot (no hardcoded default; existing DBs keep their current root password)

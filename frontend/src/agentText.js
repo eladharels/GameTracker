@@ -36,9 +36,12 @@ export const SOURCE_LABEL = {
 const KIND_LABEL = { backup: 'Back up', rescan: 'Scan', restore: 'Restore' }
 
 // A command's failure, in words the owner can act on. errorCode is from the server's
-// closed set (services/commands.js#ERROR_CODES, plus the two time limits it folds in).
+// closed set (services/commands.js#ERROR_CODES), or one of the server's own reasons
+// (SERVER_ERROR_CODES: the two time limits, a cancel, a deleted backup).
 const FAILURE = {
   expired: 'The computer did not pick it up in time',
+  cancelled: 'Cancelled',
+  backup_deleted: 'Cancelled: the backup was deleted',
   timeout: 'The computer did not answer',
   busy: 'The computer was busy with another backup',
   game_running: 'The game was running',

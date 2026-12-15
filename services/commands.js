@@ -4,7 +4,7 @@
 //
 // THE RULES (R4):
 //   - Creating a command: the computer AND the backup belong to the caller, and the
-//     computer was seen within agents.ONLINE_WINDOW_MS. An offline computer cannot be given
+//     computer was seen within agent-presence.ONLINE_WINDOW_MS. An offline computer cannot be given
 //     work -- the owner asked that the web app offer a restore only while the agent is up.
 //   - One open command per computer at a time (pending or claimed): a second click is a
 //     CONFLICT, never a queue of restores that would run back to back.
@@ -22,7 +22,7 @@
 
 const db = require('../db');
 const { serviceError, CODES } = require('./errors');
-const { ONLINE_WINDOW_MS } = require('./agents');
+const { ONLINE_WINDOW_MS } = require('./agent-presence');
 
 const KINDS = Object.freeze(['restore', 'backup', 'rescan']);
 const PENDING_TTL_MS = 5 * 60 * 1000;      // unclaimed for this long = never delivered
@@ -37,6 +37,11 @@ const ERROR_CODES = Object.freeze([
   'busy', 'game_running', 'unknown_game', 'ludusavi_missing', 'backup_failed',
   'download_failed', 'hash_mismatch', 'unsafe_archive', 'restore_failed', 'other',
 ]);
+
+// Reasons only the SERVER writes, never accepted from an agent: the owner cancelled an open
+// command, or deleted the backup an open restore named (migration 011's trigger). With
+// `expired` and `timeout` (folded in on read) they complete what a client may see.
+const SERVER_ERROR_CODES = Object.freeze(['cancelled', 'backup_deleted', 'expired', 'timeout']);
 
 const iso = (v) => (v ? new Date(v).toISOString() : null);
 const invalid = (message, field) => serviceError(CODES.VALIDATION, message, { field });
@@ -202,6 +207,27 @@ async function listForOwner(userId, { agentId } = {}) {
   return rows.map((r) => commandView(r));
 }
 
+// The owner withdraws an OPEN command (pending, or claimed and not timed out). This is how a
+// computer that claimed a command and never answered stops blocking new ones before its
+// 30 minutes are up. A claimed command may still be running on the computer: cancelling it
+// frees the queue and records the owner's decision, it cannot reach into the PC. The
+// computer's later report then finds nothing to update and gets NOT_FOUND, which the agent
+// reads as "cancelled on the web".
+async function cancel(userId, commandId) {
+  const id = positiveId(commandId);
+  if (!id) throw notFound('Command');
+  const row = await db.promises.get(
+    `UPDATE agent_commands SET state = 'failed', error_code = 'cancelled', finished_at = now()
+      WHERE id = ? AND user_id = ?
+        AND ((state = 'pending' AND expires_at > now())
+          OR (state = 'claimed' AND claimed_at > now() - (? * interval '1 millisecond')))
+      RETURNING *`, [id, userId, CLAIMED_TTL_MS]);
+  if (row) return commandView(row);
+  const exists = await db.promises.get('SELECT 1 FROM agent_commands WHERE id = ? AND user_id = ?', [id, userId]);
+  if (!exists) throw notFound('Command');
+  throw serviceError(CODES.CONFLICT, 'That request has already finished');
+}
+
 // Delivery. Called by the heartbeat: claims every pending command for THIS computer in one
 // statement, so a command is delivered once even when two heartbeats race.
 async function claimForAgent(agentId) {
@@ -247,7 +273,7 @@ async function reportResult(tokenId, commandId, body) {
 }
 
 module.exports = {
-  KINDS, PENDING_TTL_MS, CLAIMED_TTL_MS, ERROR_CODES, STATES,
+  KINDS, PENDING_TTL_MS, CLAIMED_TTL_MS, ERROR_CODES, SERVER_ERROR_CODES, STATES,
   commandView, agentView,
-  parseCreate, create, restoreSummary, listForOwner, claimForAgent, reportResult,
+  parseCreate, create, restoreSummary, listForOwner, cancel, claimForAgent, reportResult,
 };

@@ -2092,4 +2092,43 @@ check('the frontend component tests exist and CI runs them', () => {
   assert.ok(!/continue-on-error|\bif:|\|\|/.test(step), 'the component-test step can no longer fail the job');
 });
 
+check('text on a filled accent surface passes WCAG AA on every preset, at rest, hover and press (FE accent)', () => {
+  // The presets mutate --color-accent at RUNTIME, so no stylesheet linter sees the pairs.
+  // White failed AA on all six (amber 2.15:1). The ink, the hover and press mixes are read
+  // from App.css and the presets from App.jsx, so changing any of them re-runs this.
+  const css = fs.readFileSync(path.join(ROOT, 'frontend/src/App.css'), 'utf8');
+  const jsx = fs.readFileSync(path.join(ROOT, 'frontend/src/App.jsx'), 'utf8');
+  const presets = [...jsx.matchAll(/\{\s*name:\s*'(\w+)',\s*value:\s*'(#[0-9a-f]{6})'\s*\}/gi)].map((m) => [m[1], m[2]]);
+  assert.equal(presets.length, 6, `expected the six accent presets in App.jsx, found ${presets.length}`);
+  const ink = css.match(/--color-accent-contrast:\s*(#[0-9a-f]{6})\s*;/i)?.[1];
+  assert.ok(ink, '--color-accent-contrast must be a literal #rrggbb');
+  const mixOf = (name) => {
+    const m = css.match(new RegExp(`--color-accent-${name}:\\s*color-mix\\(in srgb, var\\(--color-accent\\), (#fff|#000) (\\d+)%\\)`));
+    assert.ok(m, `--color-accent-${name} is no longer a plain srgb mix this check can evaluate`);
+    return [m[1] === '#fff' ? 255 : 0, Number(m[2]) / 100];
+  };
+  const rgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+  const mix = (c, [to, p]) => c.map((v) => v * (1 - p) + to * p);
+  const lum = (c) => {
+    const [r, g, b] = c.map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+  const states = { rest: null, hover: mixOf('hover'), press: mixOf('press') };
+  for (const [name, hex] of presets) {
+    for (const [state, m] of Object.entries(states)) {
+      const bg = m ? mix(rgb(hex), m) : rgb(hex);
+      const r = ratio(bg, rgb(ink));
+      assert.ok(r >= 4.5, `${name} ${state}: ${r.toFixed(2)}:1 against ${ink}, under AA 4.5:1`);
+    }
+  }
+  // A literal white on an accent fill bypasses the token; every fill must name it.
+  for (const m of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    const body = m[2];
+    if (!/background(?:-color)?:\s*(?:var\(--color-accent(?:-hover|-press)?\)|linear-gradient\([^;]*var\(--color-accent\))/.test(body)) continue;
+    assert.ok(!/(?<![-\w])color:\s*(?:#fff\b|#ffffff\b|white\b)/i.test(body),
+      `${m[1].trim()} puts literal white on an accent fill; use var(--color-accent-contrast)`);
+  }
+});
+
 console.log(`\n${n} runtime assertions passed.`);

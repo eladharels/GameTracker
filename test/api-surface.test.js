@@ -199,6 +199,7 @@ const EXPECTED = {
   'GET /api/user/me/agents/:agentId/restore-summary': 'browser-session',
   'POST /api/user/me/agents/:agentId/commands': 'browser-session',
   'GET /api/user/me/commands': 'browser-session',
+  'POST /api/user/me/commands/:commandId/cancel': 'browser-session',
   // AG-4: the library's side of the agent (installed badges, a game's backups).
   'GET /api/user/me/installed': 'browser-session',
   'GET /api/user/me/games/:gameId/backups': 'browser-session',
@@ -637,9 +638,12 @@ check('no v2 route is registered below the catch-all that would shadow it', () =
   assert.ok(v2Layer, 'the /api/v2 router is no longer mounted');
 
   const stack = v2Layer.handle.stack;
-  // A catch-all is a path-less `.use()` that is not the authenticator.
+  // A catch-all is a path-less `.use()` that is not one of the two known PASS-THROUGH
+  // middlewares: the authenticator and v2's own JSON parser (which only ever calls next).
+  // Named, not "anything that calls next()": a new root middleware is a reviewed addition.
+  const PASS_THROUGH = new Set(['patRequired', 'v2JsonBody']);
   const firstCatchAll = stack.findIndex(
-    (l) => !l.route && typeof l.handle === 'function' && l.handle.name !== 'patRequired'
+    (l) => !l.route && typeof l.handle === 'function' && !PASS_THROUGH.has(l.handle.name)
            && mountedAtRoot(l));
   if (firstCatchAll === -1) return;   // no terminal handler yet; nothing to shadow
   const shadowed = stack.slice(firstCatchAll + 1).filter((l) => l.route).map((l) => l.route.path);

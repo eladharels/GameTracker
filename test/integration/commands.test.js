@@ -137,12 +137,50 @@ async function check(label, fn) { try { await fn(); ok(label); } catch (e) { fai
       (e) => e.code === '23514');
     });
 
-    await check('deleting the backup cancels a restore that named it', async () => {
+    await check('deleting the backup FAILS an open restore that named it (migration 011), never deletes the row', async () => {
       const victim = await backupOf(owner, 'steam:400');
       const cmd = await restore(owner, pc.id, victim);
       await db.promises.run('DELETE FROM save_backups WHERE id = ?', [victim]);
-      assert.ok(!(await db.promises.get('SELECT 1 FROM agent_commands WHERE id = ?', [cmd.id])));
+      const row = await db.promises.get('SELECT state, error_code, backup_id, game_key FROM agent_commands WHERE id = ?', [cmd.id]);
+      assert.deepStrictEqual(row, { state: 'failed', error_code: 'backup_deleted', backup_id: null, game_key: 'steam:400' });
       assert.deepStrictEqual((await agents.heartbeat(pc.tokenId, {})).commands, []);
+    });
+
+    await check('deleting the backup KEEPS a finished restore\'s history (Architect, PR #38)', async () => {
+      const kept = await backupOf(owner, 'steam:401');
+      const cmd = await restore(owner, pc.id, kept);
+      await finishAll(pc.id);
+      await db.promises.run('DELETE FROM save_backups WHERE id = ?', [kept]);
+      const row = await db.promises.get('SELECT state, backup_id, game_key FROM agent_commands WHERE id = ?', [cmd.id]);
+      assert.deepStrictEqual(row, { state: 'succeeded', backup_id: null, game_key: 'steam:401' });
+      const listed = (await commands.listForOwner(owner)).find((c) => c.id === cmd.id);
+      assert.strictEqual(listed.kind, 'restore');
+      assert.strictEqual(listed.backupId, null);
+      // ...and the relaxed CHECK still refuses an OPEN restore with no backup, and a
+      // non-restore that names one.
+      await assert.rejects(db.promises.run(
+        "INSERT INTO agent_commands (user_id, agent_id, kind, state, expires_at) VALUES (?, ?, 'restore', 'claimed', now())", [owner, pc.id]),
+      (e) => e.code === '23514');
+      await assert.rejects(db.promises.run(
+        "INSERT INTO agent_commands (user_id, agent_id, kind, backup_id, expires_at) VALUES (?, ?, 'rescan', ?, now())", [owner, pc.id, backup]),
+      (e) => e.code === '23514');
+    });
+
+    console.log('\ncancelling (AG-2b follow-up):');
+    await check('the owner cancels a claimed command; the computer is free again and its late report is NOT_FOUND', async () => {
+      const cmd = await commands.create(owner, pc.id, { kind: 'rescan' });
+      const [claimed] = (await agents.heartbeat(pc.tokenId, {})).commands;
+      assert.strictEqual(claimed.id, cmd.id);
+      await assert.rejects(commands.cancel(other, cmd.id), (e) => e.code === 'not_found');
+      const cancelled = await commands.cancel(owner, cmd.id);
+      assert.strictEqual(cancelled.state, 'failed');
+      assert.strictEqual(cancelled.errorCode, 'cancelled');
+      await assert.rejects(commands.cancel(owner, cmd.id), (e) => e.code === 'conflict');
+      await assert.rejects(commands.reportResult(pc.tokenId, cmd.id, { state: 'succeeded' }), (e) => e.code === 'not_found');
+      const next = await commands.create(owner, pc.id, { kind: 'rescan' });
+      assert.strictEqual(next.state, 'pending', 'a cancelled command still blocks the computer');
+      await commands.cancel(owner, next.id);
+      await assert.rejects(commands.cancel(owner, 999999999), (e) => e.code === 'not_found');
     });
 
     await check('the restore summary describes the same backup and computer, and owner-only', async () => {

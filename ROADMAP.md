@@ -2721,7 +2721,7 @@ in the plan.
   the three known values, so no row today is affected. The comment in `migrations/003` still
   describes the old fallback; it stays, because an applied migration is never edited.
 
-### [ ] AG-2b Backend: `agent` scope, migrations, services, v2 + v1 routes, storage, chunked upload
+### [x] AG-2b Backend: `agent` scope, migrations, services, v2 + v1 routes, storage, chunked upload
 - Against `agent/PLAN.md` R2, R3, R4, R7 and R8. Shipped in three reviewed parts, so each is
   small enough to review properly:
   - [x] **Part 1 (2026-12-14): the scope, pairing, heartbeat and installed games.**
@@ -2785,25 +2785,24 @@ in the plan.
       a 400 before the password is checked, so it spends no attempt; a retried result report
       gets the stored row instead of a 404; expiry uses the database clock alone; the spec's
       command enums are cross-checked against the service in `test/openapi.test.js`.
-  - [ ] Follow-ups from the part 3 reviews:
-    - A computer that claims a command and never reports (or whose heartbeat response was
-      lost) blocks new commands for 30 minutes, and there is no cancel. Add a cancel for the
-      owner, or re-delivery (AG-5).
-    - The restore summary promises "current saves are backed up first". AG-5's restore
-      round-trip test must assert the `before_restore` backup exists before anything is
-      replaced, or the dialog says something untrue (CISO).
-    - The owner is to be NOTIFIED of a remote restore (R4); with no confirmation on the PC
-      (R9) that notice is how a restore by a stolen session plus password would be seen (CISO).
-    - Deleting a backup cascades away a finished restore's history row; `ON DELETE SET NULL`
-      with the CHECK relaxed for finished rows would keep it (Architect).
-    - `commands.js` and `agents.js` require each other (the heartbeat's require is lazy). Move
-      `ONLINE_WINDOW_MS` into a small shared module to remove the cycle (Architect).
-    - `withPasswordConfirmed`'s log and 429 texts still say "mint"; generalise them now that
-      pairing and restores use it too.
-  - [ ] Follow-up (Architect, part 1): a malformed JSON body on any v2 route OTHER than
-    `/agent/games` fails in the app-wide parser, before `v2Router`, so it answers v1's
-    `{error}` envelope instead of problem+json. Fix by giving `/api/v2` its own parser
-    inside the router; it changes no route's success shape.
+  - [x] **Follow-ups from the part 1 and part 3 reviews (follow-ups PR, 2026-12-15):**
+    - The owner can CANCEL an open request: `POST /api/user/me/commands/:commandId/cancel`
+      (browser-session) and a Cancel button on the Computers page. A computer that claimed a
+      command and went quiet no longer blocks new ones for 30 minutes. A late result for a
+      cancelled command is the same 404 as an unknown one (the agent logs it and carries on).
+    - Migration 011: `agent_commands.backup_id` is `ON DELETE SET NULL`, with the CHECK relaxed
+      for FINISHED restores only, so deleting a backup keeps a finished restore's history. An
+      OPEN restore naming it is failed (`backup_deleted`) by a trigger in the same statement,
+      so the previous release, which knows nothing of this, still never delivers a restore
+      with no backup.
+    - `ONLINE_WINDOW_MS` lives in `services/agent-presence.js`; `commands.js` and `agents.js`
+      no longer require each other.
+    - `withPasswordConfirmed`'s log and 429 texts no longer say "mint".
+    - `/api/v2` parses its own JSON inside `v2Router`, after the token check: a malformed body
+      on any v2 route is problem+json 400, and an unauthenticated caller makes the server
+      parse nothing. Pinned over real HTTP in `test/api-contract.test.js`.
+  - Moved to AG-5, where the restore is built: the `before_restore` backup must exist before
+    anything is replaced, and the owner is notified of a remote restore (both CISO).
 
 ### [ ] AG-3 Agent MVP: pairing, heartbeat, installed-games scan, backup + upload, the window
 
@@ -2897,10 +2896,21 @@ in the plan.
   success notice clears itself, and a computer with no games says so without an empty
   list to open.
 - [ ] Follow-up (CISO): if a restore is ever started from the game dialog, a name-only link
-  must not be enough. The R9 summary must name the backup's own game and computer.- [ ] Follow-up: the web app's filled accent buttons are white on violet at 4.23:1 (an AA
-  fail for normal text). The new buttons are outlined; fix the token for the rest.
+  must not be enough. The R9 summary must name the backup's own game and computer.
+- [x] Follow-up (follow-ups PR, 2026-12-15): filled accent buttons were white on the accent,
+  an AA fail on all six presets (violet 4.23:1, amber 2.15:1). Their text is now
+  `--color-accent-contrast`, a dark ink (#0b0b12) that passes on every preset at rest, hover
+  and press, and the press state lightens instead of darkening. Every accent fill that hard-
+  coded white now uses the token. `test/runtime.test.js` computes all eighteen ratios from
+  App.css and App.jsx, and refuses a literal white on an accent fill.
 
 ### [ ] AG-5 Restore: local, and from the web only while the agent is online
+- Carried from the AG-2b part 3 reviews (CISO):
+  - The restore round-trip test asserts the `before_restore` backup exists before anything is
+    replaced; the restore summary promises it.
+  - The owner is NOTIFIED of a remote restore through their channels (R4). With no
+    confirmation on the PC (R9), that notice is how a restore by a stolen session plus
+    password would be seen.
 
 ### [ ] AG-6 Automation: schedules, retention, quota, installer, auto-update
 

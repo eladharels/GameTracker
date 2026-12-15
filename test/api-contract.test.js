@@ -2281,6 +2281,44 @@ checkAsync('PUT /api/v2/agent/games over HTTP: >1 MB is 413, malformed JSON is 4
   }
 });
 
+checkAsync('malformed JSON on ANY v2 route is a problem+json 400, and is not parsed before the token (AG-2b follow-up)', async () => {
+  // It used to fail in the app-wide parser, before v2Router, and answer v1's {error} envelope.
+  const http = require('http');
+  const authService = require('../services/auth');
+  const { app } = require('../index.js');
+  const realVerify = authService.verifyToken;
+  authService.verifyToken = async (t) => (t === 'gt_pat_good' ? { ...scopedIdentity(['library'], false), tokenId: 77 } : null);
+  const server = http.createServer(app);
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const send = (path, token, body) => new Promise((resolve, reject) => {
+    const req = http.request({
+      host: '127.0.0.1', port: server.address().port, method: 'POST', path,
+      headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) },
+    }, (res) => {
+      let data = '';
+      res.on('data', (c) => { data += c; });
+      res.on('end', () => resolve({ status: res.statusCode, type: res.headers['content-type'] || '', body: data }));
+    });
+    req.on('error', reject);
+    req.end(body);
+  });
+  try {
+    const bad = await send('/api/v2/library/games', 'gt_pat_good', '{not json');
+    assert.strictEqual(bad.status, 400, `malformed JSON answered ${bad.status}: ${bad.body.slice(0, 200)}`);
+    assert.match(bad.type, /application\/problem\+json/);
+    assert.strictEqual(JSON.parse(bad.body).code, 'validation');
+    // No token: the token check answers first; the body is never parsed.
+    const anon = await send('/api/v2/library/games', null, '{not json');
+    assert.strictEqual(anon.status, 401, `an unauthenticated malformed body answered ${anon.status}`);
+    // v1 is unchanged: its parser still runs app-wide and answers in v1's own way.
+    const v1 = await send('/api/auth/login', null, '{not json');
+    assert.ok(!/problem\+json/.test(v1.type), 'v1 started answering problem+json');
+  } finally {
+    authService.verifyToken = realVerify;
+    await new Promise((r) => server.close(r));
+  }
+});
+
 // AG-4: the library's side of the agent. New browser routes; their shapes are pinned here
 // from the first release, like any other v1 route.
 console.log('GET /api/user/me/installed and GET /api/user/me/games/:gameId/backups (AG-4):');
@@ -2444,6 +2482,36 @@ checkAsync('v2 command results act as the TOKEN\'s computer', async () => {
     await new Promise((r) => setImmediate(r));
   } finally { commandsService.reportResult = real; }
   assert.deepStrictEqual(seen, [[42, 5]]);
+});
+
+checkAsync('POST /api/user/me/commands/:id/cancel: the SESSION\'s user, the command view, {error} on a conflict', async () => {
+  const commandsService = require('../services/commands');
+  const real = commandsService.cancel;
+  const seen = [];
+  const row = { id: 5, agent_id: 7, kind: 'rescan', backup_id: null, game_key: null, state: 'failed', error_code: 'cancelled',
+    created_at: '2026-12-15T00:00:00Z', expires_at: '2026-12-15T00:05:00Z', claimed_at: null, finished_at: '2026-12-15T00:01:00Z' };
+  commandsService.cancel = async (userId, id) => {
+    seen.push([userId, id]);
+    if (id === 6) { const e = new Error('That request has already finished'); e.code = 'conflict'; throw e; }
+    return commandsService.commandView(row);
+  };
+  const call = async (commandId) => {
+    const res = recordingRes();
+    handlerFor('post', '/api/user/me/commands/:commandId/cancel')(
+      { params: { commandId }, body: { userId: 1 }, user: { id: 31, username: 'someone', can_manage_users: false } }, res);
+    for (let i = 0; i < 20 && !res.headersSent; i++) await new Promise((r) => setImmediate(r));
+    return res;
+  };
+  const errors = console.error; console.error = () => {};
+  try {
+    const ok = await call('5');
+    assert.strictEqual(ok.statusCode, 200);
+    assertKeys(ok.body, ['id', 'agentId', 'kind', 'backupId', 'gameKey', 'state', 'errorCode', 'createdAt', 'claimedAt', 'finishedAt'], 'cancelled command');
+    const done = await call('6');
+    assert.strictEqual(done.statusCode, 409);
+    assertKeys(done.body, ['error'], 'cancel conflict');
+  } finally { commandsService.cancel = real; console.error = errors; }
+  assert.deepStrictEqual(seen, [[31, 5], [31, 6]]);
 });
 
 // The async cases run last. A rejection here must fail the process — an async

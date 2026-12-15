@@ -114,6 +114,25 @@ export default function ComputersPage() {
     }
   }
 
+  // Withdraw an open request. A computer that claimed one and went quiet otherwise blocks new
+  // requests for 30 minutes; the server decides whether it is still open (409 if not).
+  async function cancel(agent, command, title) {
+    const key = `cancel-${command.id}`
+    if (pending[key]) return
+    setPending((p) => ({ ...p, [key]: true }))
+    setNotice(null)
+    try {
+      await api.post(`${API_BASE}/user/me/commands/${command.id}/cancel`)
+      setNotice({ kind: 'success', text: `Cancelled: ${title}.${command.state === 'claimed' ? ` ${agent.name} may still finish it.` : ''}` })
+      await load()
+    } catch (err) {
+      setNotice({ kind: 'error', text: errorText(err, `Couldn't cancel that. Try again.`) })
+      await load()
+    } finally {
+      setPending((p) => { const n = { ...p }; delete n[key]; return n })
+    }
+  }
+
   async function unpair() {
     if (!unpairTarget || unpairing) return
     setUnpairing(true)
@@ -199,6 +218,7 @@ export default function ComputersPage() {
               onScan={() => send(agent, { kind: 'rescan' }, `scan-${agent.id}`, `${agent.name} will scan for games now.`)}
               onBackup={(g) => send(agent, { kind: 'backup', gameKey: g.gameKey }, `backup-${agent.id}-${g.gameKey}`, `${agent.name} will back up ${g.name} now.`)}
               onUnpair={() => setUnpairTarget(agent)}
+              onCancel={(c, title) => cancel(agent, c, title)}
             />
           ))}
         </ul>
@@ -247,7 +267,7 @@ function StorageMeter({ usage }) {
   )
 }
 
-function ComputerCard({ agent, games, commands, nameOf, pending, onScan, onBackup, onUnpair }) {
+function ComputerCard({ agent, games, commands, nameOf, pending, onScan, onBackup, onUnpair, onCancel }) {
   const seen = ago(agent.lastSeenAt)
   const summary = agent.summary || null
   const offlineReason = agent.online ? null
@@ -299,13 +319,26 @@ function ComputerCard({ agent, games, commands, nameOf, pending, onScan, onBacku
         <div className="computer-section">
           <h3>Recent requests</h3>
           <ul className="computer-commands" role="list">
-            {commands.map((c) => (
-              <li key={c.id} className={`computer-command computer-command--${c.state}`}>
-                <span className="computer-command-what">{commandTitle(c, nameOf(c.gameKey))}</span>
-                <span className="computer-command-state">{commandStateText(c)}</span>
-                <time className="computer-muted" dateTime={c.createdAt}>{ago(c.createdAt)}</time>
-              </li>
-            ))}
+            {commands.map((c) => {
+              const title = commandTitle(c, nameOf(c.gameKey))
+              const open = c.state === 'pending' || c.state === 'claimed'
+              const busy = !!pending[`cancel-${c.id}`]
+              return (
+                <li key={c.id} className={`computer-command computer-command--${c.state}`}>
+                  <span className="computer-command-what">{title}</span>
+                  <span className="computer-command-state">{commandStateText(c)}</span>
+                  <time className="computer-muted" dateTime={c.createdAt}>{ago(c.createdAt)}</time>
+                  {open ? (
+                    <button className="computer-btn computer-btn--small computer-command-cancel"
+                            onClick={() => { if (!busy) onCancel(c, title) }}
+                            aria-disabled={busy || undefined}
+                            aria-label={`Cancel: ${title}`}>
+                      {busy ? 'Cancelling…' : 'Cancel'}
+                    </button>
+                  ) : <span />}
+                </li>
+              )
+            })}
           </ul>
         </div>
       )}

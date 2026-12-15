@@ -138,3 +138,15 @@ it('a computer that has reported no games says so without an empty list to open'
   expect(laptop.getByText('Installed games: none reported yet.')).toBeTruthy()
   expect(laptop.queryByText(/with saves/)).toBeNull()
 })
+
+it('an open request can be cancelled; a finished one offers nothing (AG-2b follow-up)', async () => {
+  const open = { id: 9, agentId: 1, kind: 'rescan', gameKey: null, state: 'claimed', errorCode: null, createdAt: NOW }
+  serve({ '/user/me/commands': { commands: [open, ...COMMANDS] } })
+  render(<ComputersPage />)
+  const desktop = within(await card('ANN-DESKTOP'))
+  const buttons = desktop.getAllByRole('button', { name: /^Cancel:/ })
+  expect(buttons.map((b) => b.getAttribute('aria-label'))).toEqual(['Cancel: Scan for games'])   // the failed one has none
+  fireEvent.click(buttons[0])
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith(expect.stringMatching(/\/user\/me\/commands\/9\/cancel$/)))
+  expect(await screen.findByText(/Cancelled: Scan for games\. ANN-DESKTOP may still finish it\./)).toBeTruthy()
+})
