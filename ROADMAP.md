@@ -54,7 +54,7 @@ Severity: **P0** means fix first. After that, sections are ordered by impact.
 
 AG-2b and AG-3 are built, shipped and deployed (PRs #36 to #40), and stay open only for the
 follow-ups listed under them. AG-5 (restore) is built and deployed; AG-6 part 1 (retention,
-quota, scheduled and after-exit backups) is in progress, part 2 (installer, signed updates) not started.
+quota, scheduled and after-exit backups) is built, part 2 (installer, signed updates) not started.
 
 ---
 
@@ -3067,7 +3067,7 @@ The original notes:
 - No v2 twin for either route: the client is the browser (the narrow door). A script
   wanting them is a follow-up with a spec change.
 
-**Part 1: the agent (being built in the same PR).** Scheduled backups (off, or every 1, 6, 12 or 24 hours) and
+**Part 1: the agent (built).** Scheduled backups (off, or every 1, 6, 12 or 24 hours) and
 after-exit backups, both settings in the window and the CLI. See agent/PLAN.md "As built:
 AG-6 part 1".
 
