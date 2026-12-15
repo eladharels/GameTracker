@@ -2122,12 +2122,58 @@ check('text on a filled accent surface passes WCAG AA on every preset, at rest, 
       assert.ok(r >= 4.5, `${name} ${state}: ${r.toFixed(2)}:1 against ${ink}, under AA 4.5:1`);
     }
   }
-  // A literal white on an accent fill bypasses the token; every fill must name it.
-  for (const m of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
-    const body = m[2];
-    if (!/background(?:-color)?:\s*(?:var\(--color-accent(?:-hover|-press)?\)|linear-gradient\([^;]*var\(--color-accent\))/.test(body)) continue;
-    assert.ok(!/(?<![-\w])color:\s*(?:#fff\b|#ffffff\b|white\b)/i.test(body),
-      `${m[1].trim()} puts literal white on an accent fill; use var(--color-accent-contrast)`);
+  // Every SOLID accent fill must say what its text is: --color-accent-contrast, set on the rule
+  // itself or on the base rule a :hover/:focus/:active state inherits it from. Every stylesheet
+  // under frontend/src, and inline styles in the JSX (UI/UX: SharedLibrary, ApiDocs.css and a
+  // hover-only rule had kept white). Soft mixes (accent-soft, a % in color-mix) are not fills.
+  const FILL = /background(?:-color)?:\s*(?:var\(--color-accent(?:-hover|-press)?\)|linear-gradient\([^;]*var\(--color-accent(?:-hover|-press)?\)\s*\d*%?\s*,\s*var\(--color-accent)/;
+  // Fills with no text on them. Each is a graphic, not a label.
+  const NO_TEXT = /::-webkit-scrollbar-thumb|\.game-card::before|\.gdm-timeline-item::before|\.computer-storage-fill|\.enhanced-slider|switch|\.theme-switcher\b|\.accent-dot|\.toggle-slider|progress|-bar-fill|-dot\b/;
+  const splitSel = (s) => {
+    // Top-level commas only: `:is(.a, .b):active` is one selector.
+    const out = []; let depth = 0, cur = '';
+    for (const ch of s) {
+      if (ch === '(') depth++;
+      if (ch === ')') depth--;
+      if (ch === ',' && depth === 0) { out.push(cur.trim()); cur = ''; } else cur += ch;
+    }
+    return [...out, cur.trim()].filter(Boolean);
+  };
+  const colorOf = (body) => body.match(/(?<![-\w])color:\s*([^;]+);?/)?.[1].trim();
+  const srcDir = path.join(ROOT, 'frontend/src');
+  const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) =>
+    e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]);
+  const files = walk(srcDir);
+  let fills = 0;
+  for (const f of files.filter((x) => x.endsWith('.css'))) {
+    const text = fs.readFileSync(f, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+    const rules = [...text.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({ sel: m[1].trim(), body: m[2] }));
+    const baseColor = (sel) => {
+      // The text colour a state selector inherits from its base rule, if any.
+      const base = sel.replace(/:(?:hover|focus-visible|focus|active)\b|:not\(:disabled\)/g, '').trim();
+      for (const r of rules) {
+        if (splitSel(r.sel).includes(base) && colorOf(r.body)) return colorOf(r.body);
+      }
+      return undefined;
+    };
+    for (const r of rules) {
+      if (!FILL.test(r.body) || NO_TEXT.test(r.sel)) continue;
+      fills++;
+      for (const sel of splitSel(r.sel)) {
+        const c = colorOf(r.body) ?? baseColor(sel);
+        assert.strictEqual(c, 'var(--color-accent-contrast)',
+          `${path.relative(ROOT, f)}: ${sel} is an accent fill whose text is ${c ?? 'inherited (light)'}; use var(--color-accent-contrast)`);
+      }
+    }
+  }
+  assert.ok(fills >= 25, `only ${fills} accent fills found: the scan no longer sees the stylesheets`);
+  for (const f of files.filter((x) => x.endsWith('.jsx'))) {
+    const text = fs.readFileSync(f, 'utf8');
+    for (const m of text.matchAll(/style=\{\{([^}]*)\}\}/g)) {
+      if (!/background(?:Color)?:\s*'var\(--color-accent(?:-hover|-press)?\)'/.test(m[1])) continue;
+      assert.ok(/color:\s*'var\(--color-accent-contrast\)'/.test(m[1]),
+        `${path.relative(ROOT, f)}: an inline accent fill does not use var(--color-accent-contrast): ${m[1].slice(0, 120)}`);
+    }
   }
 });
 

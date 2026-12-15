@@ -149,4 +149,17 @@ it('an open request can be cancelled; a finished one offers nothing (AG-2b follo
   fireEvent.click(buttons[0])
   await waitFor(() => expect(api.post).toHaveBeenCalledWith(expect.stringMatching(/\/user\/me\/commands\/9\/cancel$/)))
   expect(await screen.findByText(/Cancelled: Scan for games\. ANN-DESKTOP may still finish it\./)).toBeTruthy()
+  // Focus stays in the card, on its requests heading, never falls to <body> (FE-19).
+  await waitFor(() => expect(document.activeElement).toBe(desktop.getByRole('heading', { name: 'Recent requests' })))
+})
+
+it('a cancelled request reads as muted, not as a failure; a deleted backup stays red', async () => {
+  serve({ '/user/me/commands': { commands: [
+    { id: 11, agentId: 1, kind: 'rescan', gameKey: null, state: 'failed', errorCode: 'cancelled', createdAt: NOW },
+    { id: 12, agentId: 1, kind: 'rescan', gameKey: null, state: 'failed', errorCode: 'backup_deleted', createdAt: NOW },
+  ] } })
+  render(<ComputersPage />)
+  const desktop = within(await card('ANN-DESKTOP'))
+  const rows = desktop.getAllByRole('listitem').filter((li) => li.classList.contains('computer-command'))
+  expect(rows.map((li) => li.classList.contains('computer-command--cancelled'))).toEqual([true, false])
 })

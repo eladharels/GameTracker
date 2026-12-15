@@ -36,6 +36,7 @@ export default function ComputersPage() {
   const [loadError, setLoadError] = useState(false)
   const [notice, setNotice] = useState(null)      // { kind: 'success' | 'error', text }
   const [pending, setPending] = useState({})      // which buttons are waiting for the server
+  const [focusCard, setFocusCard] = useState(null) // after a cancel: which card takes focus back
   const [unpairTarget, setUnpairTarget] = useState(null)
   const [unpairing, setUnpairing] = useState(false)
   const generation = useRef(0)
@@ -130,6 +131,9 @@ export default function ComputersPage() {
       await load()
     } finally {
       setPending((p) => { const n = { ...p }; delete n[key]; return n })
+      // The Cancel button is gone after the reload; keep focus in the card rather than
+      // letting it fall to <body> (FE-19). The card focuses its own heading once rendered.
+      setFocusCard({ agentId: agent.id })
     }
   }
 
@@ -219,6 +223,7 @@ export default function ComputersPage() {
               onBackup={(g) => send(agent, { kind: 'backup', gameKey: g.gameKey }, `backup-${agent.id}-${g.gameKey}`, `${agent.name} will back up ${g.name} now.`)}
               onUnpair={() => setUnpairTarget(agent)}
               onCancel={(c, title) => cancel(agent, c, title)}
+              focusRequest={focusCard && focusCard.agentId === agent.id ? focusCard : null}
             />
           ))}
         </ul>
@@ -267,7 +272,13 @@ function StorageMeter({ usage }) {
   )
 }
 
-function ComputerCard({ agent, games, commands, nameOf, pending, onScan, onBackup, onUnpair, onCancel }) {
+function ComputerCard({ agent, games, commands, nameOf, pending, onScan, onBackup, onUnpair, onCancel, focusRequest }) {
+  const requestsHeading = useRef(null)
+  const cardHeading = useRef(null)
+  useEffect(() => {
+    if (!focusRequest) return
+    ;(requestsHeading.current || cardHeading.current)?.focus()
+  }, [focusRequest])
   const seen = ago(agent.lastSeenAt)
   const summary = agent.summary || null
   const offlineReason = agent.online ? null
@@ -279,7 +290,7 @@ function ComputerCard({ agent, games, commands, nameOf, pending, onScan, onBacku
       <div className="computer-head">
         <FaDesktop className="computer-icon" aria-hidden="true" />
         <div className="computer-title">
-          <h2 id={`computer-${agent.id}`}>{agent.name}</h2>
+          <h2 id={`computer-${agent.id}`} ref={cardHeading} tabIndex={-1}>{agent.name}</h2>
           <div className="computer-sub">
             <span className={`computer-pill ${agent.online ? 'computer-pill--online' : 'computer-pill--offline'}`}>
               {agent.online ? 'Online' : 'Offline'}
@@ -317,14 +328,14 @@ function ComputerCard({ agent, games, commands, nameOf, pending, onScan, onBacku
 
       {commands.length > 0 && (
         <div className="computer-section">
-          <h3>Recent requests</h3>
+          <h3 ref={requestsHeading} tabIndex={-1}>Recent requests</h3>
           <ul className="computer-commands" role="list">
             {commands.map((c) => {
               const title = commandTitle(c, nameOf(c.gameKey))
               const open = c.state === 'pending' || c.state === 'claimed'
               const busy = !!pending[`cancel-${c.id}`]
               return (
-                <li key={c.id} className={`computer-command computer-command--${c.state}`}>
+                <li key={c.id} className={`computer-command computer-command--${c.state}${c.errorCode === 'cancelled' ? ' computer-command--cancelled' : ''}`}>
                   <span className="computer-command-what">{title}</span>
                   <span className="computer-command-state">{commandStateText(c)}</span>
                   <time className="computer-muted" dateTime={c.createdAt}>{ago(c.createdAt)}</time>

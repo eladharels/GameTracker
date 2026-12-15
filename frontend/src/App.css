@@ -1162,7 +1162,7 @@ body, html {
   cursor: not-allowed;
 }
 .status-btn:not(:disabled):hover {
-  background: var(--color-accent-press);
+  background: var(--color-accent-hover);
 }
 .status-btn:active {
   transform: scale(0.96);
@@ -1211,7 +1211,7 @@ body, html {
   margin-top: 0.7em;
 }
 .add-btn:hover {
-  background: var(--color-accent-press);
+  background: var(--color-accent-hover);
 }
 .add-btn:active {
   transform: scale(0.96);
@@ -1685,7 +1685,7 @@ body, html {
   transition: background 0.2s;
 }
 .user-form button:hover {
-  background: var(--color-accent-press);
+  background: var(--color-accent-hover);
 }
 .user-table {
   width: 100%;
@@ -1730,7 +1730,7 @@ body, html {
   transition: background 0.2s;
 }
 .user-table button:hover {
-  background: var(--color-accent-press);
+  background: var(--color-accent-hover);
 }
 .logout-btn {
   background: var(--color-danger);
@@ -2251,7 +2251,7 @@ button.stats-chip { font-family: inherit; line-height: inherit; appearance: none
   box-shadow: 0 2px 8px color-mix(in srgb, var(--color-accent) 20%, transparent);
 }
 .test-notification-btn:hover:not(:disabled) {
-  background: var(--color-accent-press);
+  background: var(--color-accent-hover);
   transform: translateY(-1px);
   box-shadow: 0 4px 12px color-mix(in srgb, var(--color-accent) 30%, transparent);
 }
@@ -2373,7 +2373,7 @@ button.stats-chip { font-family: inherit; line-height: inherit; appearance: none
   box-shadow: 0 2px 8px color-mix(in srgb, var(--color-accent) 20%, transparent);
 }
 .save-settings-btn:hover {
-  background: var(--color-accent-press);
+  background: var(--color-accent-hover);
   transform: translateY(-1px);
   box-shadow: 0 4px 12px color-mix(in srgb, var(--color-accent) 30%, transparent);
 }
@@ -2525,7 +2525,7 @@ button.stats-chip { font-family: inherit; line-height: inherit; appearance: none
   justify-content: center;
 }
 .calendar-nav-btn:hover {
-  background: var(--color-accent-press);
+  background: var(--color-accent-hover);
   box-shadow: 0 2px 8px var(--accent-soft-strong);
 }
 .calendar-month-label {
@@ -2613,6 +2613,8 @@ button.stats-chip { font-family: inherit; line-height: inherit; appearance: none
 .calendar-game-title-small {
   font-size: 0.82em;
   font-weight: 600;
+  /* Deliberately WHITE, not --color-accent-contrast: this sits on a 65% accent mix over the
+     card, where dark ink is 2.7:1 on violet and white is the one that passes (UI/UX). */
   color: #fff;
   background: color-mix(in srgb, var(--color-accent) 65%, transparent);
   border-radius: 4px;
@@ -3350,7 +3352,7 @@ button.stats-chip { font-family: inherit; line-height: inherit; appearance: none
 }
 
 .playing-btn:hover {
-  background: linear-gradient(135deg, var(--color-accent-press) 0%, var(--color-accent-press) 100%);
+  background: linear-gradient(135deg, var(--color-accent-hover) 0%, var(--color-accent-hover) 100%);
   transform: translateY(-2px);
   box-shadow: 0 8px 25px color-mix(in srgb, var(--color-accent) 40%, transparent);
 }
@@ -3464,7 +3466,7 @@ button.stats-chip { font-family: inherit; line-height: inherit; appearance: none
 }
 
 .back-btn:hover {
-  background: var(--color-accent-press);
+  background: var(--color-accent-hover);
   transform: translateY(-2px);
 }
 
@@ -4654,12 +4656,15 @@ button.stats-chip { font-family: inherit; line-height: inherit; appearance: none
 }
 
 .pagination-btn:disabled {
-  opacity: 0.5;
+  /* Not opacity: half-transparent dark ink on a dimmed accent read as a smudge (UI/UX). */
+  background: var(--surface-3);
+  border-color: var(--surface-3);
+  color: var(--color-fg-muted);
   cursor: not-allowed;
 }
 
 .pagination-btn:not(:disabled):hover {
-  background: var(--color-accent-press);
+  background: var(--color-accent-hover);
   transform: translateY(-2px);
 }
 
@@ -6360,7 +6365,9 @@ button.stats-chip { font-family: inherit; line-height: inherit; appearance: none
   place-items: center;
   transition: 0.18s;
 }
-.gdm-close:hover { background: var(--color-accent); border-color: transparent; transform: rotate(90deg); }
+.gdm-close:hover,
+.gdm-close:focus-visible { background: var(--color-accent); border-color: transparent; color: var(--color-accent-contrast); }
+.gdm-close:hover { transform: rotate(90deg); }
 
 .gdm-body {
   position: relative;
@@ -7146,13 +7153,19 @@ p.computer-muted { margin: 0; }
 
 .computer-section h3 { margin: 0 0 0.5rem; font-size: 0.9rem; color: var(--color-fg-muted); font-weight: 600; }
 .computer-commands, .computer-game-list { list-style: none; margin: 0; padding: 0; }
-.computer-command { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; align-items: center; gap: 0.25rem 1rem; padding: 0.45rem 0; border-top: 1px solid var(--color-border); font-size: 0.88rem; }
+/* One grid for the whole list, each row a subgrid, so state, time and Cancel line up
+   across rows whatever their widths (UI/UX). */
+.computer-commands { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; column-gap: 1rem; }
+.computer-command { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: center; row-gap: 0.25rem; padding: 0.45rem 0; border-top: 1px solid var(--color-border); font-size: 0.88rem; }
+.computer-command time { text-align: end; }
 .computer-command:first-child { border-top: 0; }
 .computer-command-what { overflow-wrap: anywhere; }
 .computer-command--succeeded .computer-command-state { color: var(--color-success); }
 .computer-command--failed .computer-command-state { color: var(--color-danger-hover); }
 .computer-command--pending .computer-command-state,
 .computer-command--claimed .computer-command-state { color: var(--color-fg-muted); }
+/* The owner chose this; it is not a failure. A deleted backup keeps the red. */
+.computer-command--cancelled .computer-command-state { color: var(--color-fg-muted); }
 
 .computer-games > summary { cursor: pointer; font-weight: 600; padding: 0.25rem 0; border-radius: var(--radius-sm); }
 .computer-games > summary:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
@@ -7180,9 +7193,9 @@ p.computer-muted { margin: 0; }
   .computer-game { grid-template-columns: minmax(0, 1fr) auto; }
   .computer-game > button { justify-self: start; }
   .computer-game > :nth-child(2), .computer-game > :nth-child(3) { font-size: 0.78rem; }
-  .computer-command { grid-template-columns: minmax(0, 1fr) auto; }
-  .computer-command time { grid-column: 1; }
-  .computer-command-cancel { justify-self: end; }
+  .computer-commands { grid-template-columns: minmax(0, 1fr) auto; }
+  .computer-command time { grid-column: 1; text-align: start; }
+  .computer-command-cancel { justify-self: end; min-height: 44px; }
 }
 
 /* The library card's "installed on a paired computer" badge (AG-4). Over the cover, so
@@ -7228,3 +7241,21 @@ p.computer-muted { margin: 0; }
 .gdm-saves-btn--danger { color: var(--color-danger-hover); border-color: color-mix(in srgb, var(--color-danger) 60%, transparent); }
 .gdm-saves-btn--danger:hover { border-color: var(--color-danger); background: color-mix(in srgb, var(--color-danger) 14%, transparent); }
 .gdm-saves-error { margin: 0.5rem 0 0; color: var(--color-danger-hover); font-size: 0.85rem; }
+
+/* ==========================================================================
+   PRESS on filled accent buttons (UI/UX, follow-ups PR). Hover brightens to
+   --color-accent-hover (+20% white); pressing settles back to --color-accent-press
+   (+10%), so rest, hover and press are three visible steps and dark ink passes AA
+   on all of them (pinned in test/runtime.test.js).
+   ========================================================================== */
+:is(.status-btn, .add-btn, .user-form button, .user-table button, .test-notification-btn,
+    .save-settings-btn, .calendar-nav-btn, .back-btn, .pagination-btn):active:not(:disabled) {
+  background: var(--color-accent-press);
+  color: var(--color-accent-contrast);
+  transform: scale(0.97);
+}
+@media (prefers-reduced-motion: reduce) {
+  :is(.status-btn, .add-btn, .user-form button, .user-table button, .test-notification-btn,
+      .save-settings-btn, .calendar-nav-btn, .back-btn, .pagination-btn):active:not(:disabled) { transform: none; }
+}
+.computer-section h3:focus-visible, .computer-title h2:focus-visible { outline: 2px solid var(--accent-ring); outline-offset: 2px; border-radius: 4px; }

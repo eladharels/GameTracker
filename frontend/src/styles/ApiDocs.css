@@ -193,7 +193,8 @@
 .api-docs-page .swagger-ui .btn:hover { background: var(--surface-4); border-color: var(--accent-border); }
 .api-docs-page .swagger-ui .btn.authorize { background: var(--accent-soft); border-color: var(--accent-border); }
 .api-docs-page .swagger-ui .btn.authorize svg { fill: var(--color-accent); }
-.api-docs-page .swagger-ui .btn.execute { background: var(--color-accent); border-color: var(--color-accent); color: #fff; }
+.api-docs-page .swagger-ui .btn.execute { background: var(--color-accent); border-color: var(--color-accent); color: var(--color-accent-contrast); }
+.api-docs-page .swagger-ui .btn.execute svg { fill: currentColor; }
 
 /* Focus visibility: Swagger's default focus ring disappears on a dark surface, which
    makes the whole page unusable by keyboard. */
