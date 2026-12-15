@@ -147,7 +147,8 @@ app.use(cors({
 // AG-2b part 1 follow-up), and an unauthenticated caller makes this process parse nothing.
 const jsonBody = express.json();
 const LARGE_JSON_ROUTES = new Set(['PUT /api/v2/agent/games']);
-const isV2 = (path) => path === '/api/v2' || path.startsWith('/api/v2/');
+// Case-INSENSITIVE, like Express's routing: `/API/V2/...` reaches v2Router too (CISO).
+const isV2 = (path) => /^\/api\/v2(?:\/|$)/i.test(path);
 app.use((req, res, next) => (isV2(req.path) ? next() : jsonBody(req, res, next)));
 
 // Security headers
@@ -1724,7 +1725,7 @@ v2Router.use(patRequired);
 // reach the router's problem+json error handler at the bottom of this section. The large
 // routes parse for themselves after their scope guard.
 v2Router.use(function v2JsonBody(req, res, next) {
-  return LARGE_JSON_ROUTES.has(`${req.method} ${req.baseUrl}${req.path}`) ? next() : jsonBody(req, res, next);
+  return LARGE_JSON_ROUTES.has(`${req.method} ${(req.baseUrl + req.path).toLowerCase()}`) ? next() : jsonBody(req, res, next);
 });
 
 // GET /api/v2/me — identity and EFFECTIVE privilege, for orientation.

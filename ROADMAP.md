@@ -2792,7 +2792,8 @@ in the plan.
       cancelled command is the same 404 as an unknown one (the agent logs it and carries on).
     - Migration 011: `agent_commands.backup_id` is `ON DELETE SET NULL`, with the CHECK relaxed
       for FINISHED restores only, so deleting a backup keeps a finished restore's history. An
-      OPEN restore naming it is failed (`backup_deleted`) by a trigger in the same statement,
+      OPEN restore naming it is failed (`backup_deleted`; a lapsed one keeps `expired`/`timeout`)
+      by a trigger in the same statement,
       so the previous release, which knows nothing of this, still never delivers a restore
       with no backup.
     - `ONLINE_WINDOW_MS` lives in `services/agent-presence.js`; `commands.js` and `agents.js`
@@ -2911,6 +2912,11 @@ in the plan.
   - The owner is NOTIFIED of a remote restore through their channels (R4). With no
     confirmation on the PC (R9), that notice is how a restore by a stolen session plus
     password would be seen.
+- From the follow-ups PR review (Architect): cancelling a CLAIMED command records it as
+  cancelled and the computer's later result is a 404, so a cancelled restore that did run
+  would be recorded as "Cancelled". Before restore ships, either the agent re-confirms the
+  command before the destructive step (a `claimed -> running` transition that `cancel()`
+  then refuses with 409), or a late result for a row cancelled while claimed is stored.
 
 ### [ ] AG-6 Automation: schedules, retention, quota, installer, auto-update
 

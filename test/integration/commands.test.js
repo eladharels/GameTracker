@@ -18,7 +18,7 @@ const fail = (label, e) => { n++; failed++; console.log('  FAIL ' + label + ' ->
 async function check(label, fn) { try { await fn(); ok(label); } catch (e) { fail(label, e); } }
 
 (async () => {
-  const names = ['cmdowner', 'cmdother'];
+  const names = ['cmdowner', 'cmdother', 'cmdgone'];
   await db.promises.run('DELETE FROM users WHERE username = ANY(?::text[])', [names]);
   const add = async (u) => (await db.promises.run(
     "INSERT INTO users (username, password, can_manage_users, created_at, origin) VALUES (?, 'x', 0, 'now', 'local') RETURNING id",
@@ -164,6 +164,40 @@ async function check(label, fn) { try { await fn(); ok(label); } catch (e) { fai
       await assert.rejects(db.promises.run(
         "INSERT INTO agent_commands (user_id, agent_id, kind, backup_id, expires_at) VALUES (?, ?, 'rescan', ?, now())", [owner, pc.id, backup]),
       (e) => e.code === '23514');
+    });
+
+    await check('deleting the backup keeps a LAPSED restore\'s own reason, expired, not backup_deleted (CISO, Architect)', async () => {
+      const old = await backupOf(owner, 'steam:402');
+      const cmd = await restore(owner, pc.id, old);
+      await db.promises.run("UPDATE agent_commands SET expires_at = now() - interval '1 second' WHERE id = ?", [cmd.id]);
+      await db.promises.run('DELETE FROM save_backups WHERE id = ?', [old]);
+      const row = await db.promises.get('SELECT state, error_code FROM agent_commands WHERE id = ?', [cmd.id]);
+      assert.deepStrictEqual(row, { state: 'failed', error_code: 'expired' }, 'the trigger rewrote a lapsed restore\'s reason');
+      const listed = (await commands.listForOwner(owner)).find((c) => c.id === cmd.id);
+      assert.strictEqual(listed.errorCode, 'expired');
+    });
+
+    await check('deleting an ACCOUNT, or a computer\'s token, holding open and finished restores succeeds, in one transaction too (CISO)', async () => {
+      // The trigger's UPDATE must not touch rows whose owner is going: in a transaction that
+      // also wrote them, it would re-check their user FK and fail the whole delete.
+      const gone = await add('cmdgone');
+      await db.withTransaction(async (tx) => {
+        const a = (await tx.query("INSERT INTO api_tokens (user_id, name, token_hash, scopes, created_at) VALUES (?, 'Agent · X', ?, '[\"agent\"]', now()) RETURNING id", [gone, 'f'.repeat(64)])).rows[0].id;
+        const ag = (await tx.query("INSERT INTO agents (user_id, token_id, name, last_seen_at) VALUES (?, ?, 'X', now()) RETURNING id", [gone, a])).rows[0].id;
+        const b1 = (await tx.query("INSERT INTO save_backups (user_id, agent_name, game_key, game_name, size_bytes, sha256, trigger) VALUES (?, 'X', 'steam:1', 'G', 1, ?, 'manual') RETURNING id", [gone, 'b'.repeat(64)])).rows[0].id;
+        await tx.query("INSERT INTO agent_commands (user_id, agent_id, kind, backup_id, game_key, state, finished_at, expires_at) VALUES (?, ?, 'restore', ?, 'steam:1', 'succeeded', now(), now())", [gone, ag, b1]);
+        await tx.query("INSERT INTO agent_commands (user_id, agent_id, kind, backup_id, game_key, expires_at) VALUES (?, ?, 'restore', ?, 'steam:1', now() + interval '5 minutes')", [gone, ag, b1]);
+        await tx.query('DELETE FROM users WHERE id = ?', [gone]);
+      });
+      assert.strictEqual((await db.promises.get('SELECT count(*)::int AS n FROM agent_commands WHERE user_id = ?', [gone])).n, 0);
+      // Unpairing (the token goes, the agent and its commands cascade) with an open restore.
+      const spare = await pairUp(owner, 'Spare');
+      await agents.heartbeat(spare.tokenId, {});
+      const b2 = await backupOf(owner, 'steam:403');
+      const cmd = await restore(owner, spare.id, b2);
+      await db.promises.run('DELETE FROM api_tokens WHERE id = ?', [spare.tokenId]);
+      assert.ok(!(await db.promises.get('SELECT 1 FROM agent_commands WHERE id = ?', [cmd.id])));
+      assert.ok(await db.promises.get('SELECT 1 FROM save_backups WHERE id = ?', [b2]), 'unpairing took the backup');
     });
 
     console.log('\ncancelling (AG-2b follow-up):');

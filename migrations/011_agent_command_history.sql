@@ -35,9 +35,26 @@ ALTER TABLE agent_commands
 
 CREATE OR REPLACE FUNCTION agent_commands_fail_open_restores() RETURNS trigger AS $$
 BEGIN
+  -- Every unfinished restore naming the backup must be closed here: the CHECK refuses a
+  -- pending or claimed restore with no backup, which SET NULL would otherwise produce. One
+  -- still OPEN says why it ended (`backup_deleted`); one that had already LAPSED keeps the
+  -- reason it already read as -- `expired` / `timeout`, the same windows as
+  -- services/commands.js (PENDING via expires_at, CLAIMED_TTL_MS = 30 minutes, pinned in
+  -- test/runtime.test.js) -- so deleting a backup never rewrites history (CISO, Architect).
   UPDATE agent_commands
-     SET state = 'failed', error_code = 'backup_deleted', finished_at = now()
-   WHERE backup_id = OLD.id AND state IN ('pending', 'claimed');
+     SET state = 'failed',
+         error_code = CASE
+           WHEN state = 'pending' AND expires_at <= now() THEN 'expired'
+           WHEN state = 'claimed' AND claimed_at <= now() - interval '30 minutes' THEN 'timeout'
+           ELSE 'backup_deleted' END,
+         finished_at = CASE
+           WHEN state = 'pending' AND expires_at <= now() THEN expires_at
+           WHEN state = 'claimed' AND claimed_at <= now() - interval '30 minutes' THEN claimed_at + interval '30 minutes'
+           ELSE now() END
+   WHERE backup_id = OLD.id AND state IN ('pending', 'claimed')
+     -- Not while the OWNER is being deleted: the cascade removes these rows anyway, and an
+     -- UPDATE of a row the same transaction wrote would re-check its user FK and fail.
+     AND EXISTS (SELECT 1 FROM users u WHERE u.id = agent_commands.user_id);
   RETURN OLD;
 END $$ LANGUAGE plpgsql;
 

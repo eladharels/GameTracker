@@ -2131,4 +2131,23 @@ check('text on a filled accent surface passes WCAG AA on every preset, at rest, 
   }
 });
 
+check('command error codes: the agent cannot send a server code, every code has words, the migration uses only server codes (Architect)', () => {
+  const commands = require('../services/commands');
+  const agentCodes = new Set(commands.ERROR_CODES);
+  for (const c of commands.SERVER_ERROR_CODES) assert.ok(!agentCodes.has(c), `${c} is both an agent and a server code: an agent could forge it`);
+  const text = fs.readFileSync(path.join(ROOT, 'frontend/src/agentText.js'), 'utf8');
+  const table = text.match(/const FAILURE = \{([\s\S]*?)\n\}/)?.[1] ?? '';
+  const keys = new Set([...table.matchAll(/^\s*([a-z_]+):/gm)].map((m) => m[1]));
+  for (const c of [...commands.ERROR_CODES, ...commands.SERVER_ERROR_CODES]) assert.ok(keys.has(c), `agentText.js FAILURE has no words for ${c}`);
+  const sql = fs.readFileSync(path.join(ROOT, 'migrations/011_agent_command_history.sql'), 'utf8').replace(/--.*$/gm, '');
+  const written = [...sql.matchAll(/THEN '([a-z_]+)'|ELSE '([a-z_]+)'/g)].map((m) => m[1] || m[2]);
+  assert.deepStrictEqual([...new Set(written)].sort(), ['backup_deleted', 'expired', 'timeout']);
+  for (const c of written) assert.ok(commands.SERVER_ERROR_CODES.includes(c), `migration 011 writes ${c}, not a SERVER_ERROR_CODE`);
+  // The trigger repeats the claim timeout in SQL; it must equal the service's.
+  assert.strictEqual(commands.CLAIMED_TTL_MS, 30 * 60 * 1000);
+  assert.ok((sql.match(/interval '30 minutes'/g) || []).length >= 2, 'migration 011 no longer uses the 30-minute claim window');
+  const cancelSrc = fs.readFileSync(path.join(ROOT, 'services/commands.js'), 'utf8');
+  assert.ok(/error_code = 'cancelled'/.test(cancelSrc) && commands.SERVER_ERROR_CODES.includes('cancelled'));
+});
+
 console.log(`\n${n} runtime assertions passed.`);

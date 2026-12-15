@@ -2310,9 +2310,17 @@ checkAsync('malformed JSON on ANY v2 route is a problem+json 400, and is not par
     // No token: the token check answers first; the body is never parsed.
     const anon = await send('/api/v2/library/games', null, '{not json');
     assert.strictEqual(anon.status, 401, `an unauthenticated malformed body answered ${anon.status}`);
+    // A case variant reaches v2Router too (Express routes case-insensitively), so it must
+    // not be parsed before the token either (CISO).
+    for (const p of ['/API/V2/library/games', '/api/V2/library/games']) {
+      const v = await send(p, null, '{not json');
+      assert.strictEqual(v.status, 401, `${p} unauthenticated with a malformed body answered ${v.status}`);
+    }
     // v1 is unchanged: its parser still runs app-wide and answers in v1's own way.
     const v1 = await send('/api/auth/login', null, '{not json');
     assert.ok(!/problem\+json/.test(v1.type), 'v1 started answering problem+json');
+    assert.strictEqual(v1.status, 400);
+    assert.deepStrictEqual(Object.keys(JSON.parse(v1.body)), ['error'], 'v1 malformed-JSON body is no longer the {error} envelope');
   } finally {
     authService.verifyToken = realVerify;
     await new Promise((r) => server.close(r));

@@ -700,6 +700,14 @@ GameTracker/
 > token's scopes: an admin ACCOUNT presenting a library-scoped token is not an admin here.
 > Re-deriving that from `req.auth.scopes` would be a second copy of the scope rule.
 >
+> **One sanctioned exception to "decisions live in services": migration 011's trigger**
+> (`save_backups_fail_open_restores`), which closes the restores naming a backup as it is
+> deleted. It is in the database only so the PREVIOUS release, which deletes backups without
+> knowing the rule, cannot violate the CHECK or deliver a restore with no backup after a
+> rollback. Its codes and its 30-minute window are pinned equal to `services/commands.js` in
+> `test/runtime.test.js`. Do not take it as precedent: a rule goes in a trigger only when
+> rollback safety cannot be had any other way.
+
 > **The v2 adapters own no rules.** Where one calls two services in sequence
 > (`POST /library/games` resolves then stores; `PATCH /settings` writes two stores) the
 > DECISIONS live in the services — `catalog.resolveGame`, `library.addResolvedGame` — and the
@@ -889,8 +897,8 @@ GameTracker/
 ### `agent_commands` (migration 010, ROADMAP AG-2b part 3)
 | Column | Notes |
 |---|---|
-| `kind` | CHECK `restore` / `backup` / `rescan`. A restore MUST name `backup_id`, nothing else may (CHECK); a backup must name `game_key` |
-| `backup_id` | FK `save_backups` **ON DELETE SET NULL** (migration 011): a FINISHED restore keeps its history row. An OPEN restore naming the backup is failed (`backup_deleted`) by a BEFORE DELETE trigger on `save_backups`, so even the previous release never delivers a restore with no backup. The CHECK allows a NULL only on a finished restore |
+| `kind` | CHECK `restore` / `backup` / `rescan`. An OPEN restore MUST name `backup_id` (a finished one may have lost it, migration 011), nothing else may (CHECK); a backup must name `game_key` |
+| `backup_id` | FK `save_backups` **ON DELETE SET NULL** (migration 011): a FINISHED restore keeps its history row. An unfinished restore naming the backup is failed by a BEFORE DELETE trigger on `save_backups` (`backup_deleted`, or the `expired`/`timeout` it already read as), so even the previous release never delivers a restore with no backup. The CHECK allows a NULL only on a finished restore |
 | `user_id`, `agent_id` | Both cascade: unpairing or deleting the account drops its commands |
 | `state` | `pending` → `claimed` (by a heartbeat) → `succeeded` / `failed`. `expires_at` (5 min) bounds `pending`; a claim older than 30 min reads as `timeout`. Neither is written back: `commandView` folds them on read |
 | `error_code` | CHECK `^[a-z_]{1,40}$`; from the agent, the service accepts only `commands.ERROR_CODES`. The server writes its own: `cancelled` (the owner), `backup_deleted` (the trigger); `expired`/`timeout` are folded on read (`SERVER_ERROR_CODES`) |
