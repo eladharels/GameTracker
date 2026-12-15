@@ -169,7 +169,7 @@ public class CommandTimeoutTests
 {
     // A stand-in for Ludusavi (POSIX shell): `backup --path P -- G` lays out what the real one
     // writes for game G; anything else answers an empty preview.
-    private const string FakeLudusavi = """
+    internal const string FakeLudusavi = """
         #!/bin/sh
         path=""; title=""; prev=""; after=0
         for a in "$@"; do

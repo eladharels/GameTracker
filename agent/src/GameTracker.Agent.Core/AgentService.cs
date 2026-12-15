@@ -32,6 +32,52 @@ public sealed record BackupReport(string GameKey, BackupOutcome Outcome, SaveBac
 /// <summary>A game the last scan found, as reported to the server.</summary>
 public sealed record DiscoveredGame(InstalledGame Game, string? LudusaviTitle, bool HasSaves, long SaveBytes, string? Change);
 
+/// <summary>What the agent is doing right now.</summary>
+public enum ActivityKind
+{
+    Idle,
+    Scanning,
+    BackingUp,
+}
+
+/// <summary>The current activity. <see cref="Progress"/> is 0..1 while an upload is under
+/// way and null when there is nothing to measure.</summary>
+public sealed record AgentActivity(ActivityKind Kind, string? GameName, double? Progress)
+{
+    public static readonly AgentActivity Idle = new(ActivityKind.Idle, null, null);
+}
+
+/// <summary>How one game stands, worst first: one rule for the window's table and the counts.</summary>
+public enum GameStatus
+{
+    Failed,
+    Changed,
+    NeverBackedUp,
+    UpToDate,
+    NoSaves,
+}
+
+/// <summary>One game as the window lists it.</summary>
+public sealed record GameView(
+    string Key, string Name, string Source, bool HasSaves, long SaveBytes,
+    DateTimeOffset? LastBackupAt, GameStatus Status, string? LastError);
+
+/// <summary>
+/// Everything a host shows, as one immutable value: the window re-renders from it, and no
+/// two of its fields can come from different moments (Architect, AG-3 part 1).
+/// </summary>
+public sealed record AgentSnapshot(
+    ConnectionState Connection,
+    string? LastError,
+    DateTimeOffset? LastHeartbeatAt,
+    TimeSpan? LastLatency,
+    HeartbeatSummary Summary,
+    IReadOnlyList<GameView> Games,
+    DateTimeOffset? LastScanAt,
+    IReadOnlyList<string> LastScanProblems,
+    AgentActivity Activity,
+    string? LudusaviVersion);
+
 /// <summary>
 /// Everything the agent does, with no UI: scan, back up, and the heartbeat loop that
 /// carries the web app's commands. The CLI and the window (AG-3 part 2) are two hosts over
@@ -56,11 +102,17 @@ public sealed class AgentService : IDisposable
     private readonly string? _epicManifests;
     private readonly Action<string> _log;
     private readonly SemaphoreSlim _work = new(1, 1);
-    private string? _ludusaviVersion;
+    private volatile string? _ludusaviVersion;
 
-    // The counts the heartbeat and the window show, recomputed whenever state.json is
+    // What the heartbeat and the window show of state.json, recomputed whenever it is
     // written, so neither ever reads the file while a scan or backup is replacing it.
-    private volatile HeartbeatSummary? _summary;
+    private volatile StateView? _view;
+    private volatile AgentActivity _activity = AgentActivity.Idle;
+
+    // Released to send the next heartbeat now instead of at the end of the interval.
+    private readonly SemaphoreSlim _wake = new(0, 1);
+
+    private sealed record StateView(HeartbeatSummary Summary, IReadOnlyList<GameView> Games, DateTimeOffset? LastScanAt, IReadOnlyList<string> Problems);
 
     /// <summary>How often <see cref="RunAsync"/> sends a heartbeat (tests shorten it).</summary>
     public TimeSpan HeartbeatEvery { get; init; } = HeartbeatInterval;
@@ -70,7 +122,10 @@ public sealed class AgentService : IDisposable
     public TimeSpan? LastLatency { get; private set; }
     public string? LastError { get; private set; }
 
-    public event Action? Changed;
+    /// <summary>Raised, on whatever thread made the change, with the state after it.</summary>
+    public event Action<AgentSnapshot>? Changed;
+
+    public AgentActivity Activity => _activity;
 
     public AgentService(AgentFiles files, LudusaviRunner ludusavi, IRegistryReader? registry, string? epicManifests, Action<string>? log = null)
     {
@@ -81,7 +136,50 @@ public sealed class AgentService : IDisposable
         _log = log ?? (_ => { });
     }
 
-    public void Dispose() => _work.Dispose();
+    public void Dispose()
+    {
+        _work.Dispose();
+        _wake.Dispose();
+    }
+
+    /// <summary>The whole state at this moment.</summary>
+    public AgentSnapshot Snapshot()
+    {
+        var view = View();
+        ConnectionState connection;
+        string? error;
+        lock (_connectionLock)
+        {
+            connection = Connection;
+            error = LastError;
+        }
+        return new AgentSnapshot(connection, error, LastHeartbeatAt, LastLatency, view.Summary, view.Games,
+            view.LastScanAt, view.Problems, _activity, _ludusaviVersion);
+    }
+
+    private void Raise() => Changed?.Invoke(Snapshot());
+
+    private void SetActivity(AgentActivity activity)
+    {
+        _activity = activity;
+        Raise();
+    }
+
+    /// <summary>Sends the next heartbeat now (the window's "Try again").</summary>
+    public void WakeHeartbeat()
+    {
+        try
+        {
+            if (_wake.CurrentCount == 0) _wake.Release();
+        }
+        catch (SemaphoreFullException)
+        {
+            // Already woken.
+        }
+    }
+
+    /// <summary>For a host that deleted the token: nothing is paired any more.</summary>
+    public void MarkNotPaired() => SetConnection(ConnectionState.NotPaired, null);
 
     // ---------------------------------------------------------------- scanning
 
@@ -127,11 +225,14 @@ public sealed class AgentService : IDisposable
         await _work.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            SetActivity(new AgentActivity(ActivityKind.Scanning, null, null));
             return await ScanLockedAsync(api, ct).ConfigureAwait(false);
         }
         finally
         {
+            _activity = AgentActivity.Idle;
             _work.Release();
+            Raise();
         }
     }
 
@@ -207,7 +308,6 @@ public sealed class AgentService : IDisposable
                 d.Game.Key, d.Game.Name, d.Game.Source, d.Game.SteamAppId, Truncate(d.LudusaviTitle, 200), d.HasSaves,
                 d.HasSaves ? d.SaveBytes : null)).ToList(), ct).ConfigureAwait(false);
         }
-        Changed?.Invoke();
         return discovered;
     }
 
@@ -260,7 +360,9 @@ public sealed class AgentService : IDisposable
         }
         finally
         {
+            _activity = AgentActivity.Idle;
             _work.Release();
+            Raise();
         }
     }
 
@@ -275,6 +377,7 @@ public sealed class AgentService : IDisposable
         {
             return new BackupReport(gameKey, BackupOutcome.NoSaves, null);
         }
+        SetActivity(new AgentActivity(ActivityKind.BackingUp, game.Name, null));
         try
         {
             WriteLudusaviConfig(_files.LoadSettings());
@@ -305,8 +408,12 @@ public sealed class AgentService : IDisposable
             var packed = BackupPacker.Pack(folder, Path.Combine(_files.PackDir, Guid.NewGuid().ToString("N") + ".gtsave"));
             try
             {
+                // Inline, not Progress<T>: that posts to whatever SynchronizationContext built
+                // it, and the window's Changed handler marshals for itself.
+                var progress = new InlineProgress<(int Done, int Total)>(p =>
+                    SetActivity(new AgentActivity(ActivityKind.BackingUp, game.Name, p.Total == 0 ? null : (double)p.Done / p.Total)));
                 var saved = await new Uploader(api).UploadAsync(packed, gameKey, game.Name, trigger,
-                    Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), null, ct).ConfigureAwait(false);
+                    Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), progress, ct).ConfigureAwait(false);
                 game.LastUploadedZipSha256 = zipSha;
                 game.LastBackupId = saved.Id;
                 game.LastBackupAt = saved.CreatedAt;
@@ -339,8 +446,8 @@ public sealed class AgentService : IDisposable
     private void SaveState(AgentState state)
     {
         _files.SaveState(state);
-        _summary = ComputeSummary(state);
-        Changed?.Invoke();
+        _view = ComputeView(state);
+        Raise();
     }
 
     public static string FormatBytes(long bytes) => bytes switch
@@ -355,34 +462,52 @@ public sealed class AgentService : IDisposable
 
     /// <summary>The counts the heartbeat carries: ONE source for the numbers the window and
     /// the web app's Computers page both show (PLAN).</summary>
-    public HeartbeatSummary Summary()
+    public HeartbeatSummary Summary() => View().Summary;
+
+    private StateView View()
     {
-        var summary = _summary;
-        if (summary is not null) return summary;
+        var view = _view;
+        if (view is not null) return view;
         try
         {
-            summary = ComputeSummary(_files.LoadState());
+            view = ComputeView(_files.LoadState());
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            return ComputeSummary(new AgentState());
+            return ComputeView(new AgentState());
         }
-        _summary = summary;
-        return summary;
+        _view = view;
+        return view;
     }
 
-    private static HeartbeatSummary ComputeSummary(AgentState state)
+    /// <summary>One game's status. Failed wins: a game whose last backup failed is not "up
+    /// to date" because an older backup exists.</summary>
+    public static GameStatus StatusOf(GameState g) =>
+        g.LastError is not null ? GameStatus.Failed
+        : !g.HasSaves ? GameStatus.NoSaves
+        : g.LastUploadedZipSha256 is null ? GameStatus.NeverBackedUp
+        : g.Change == "Different" ? GameStatus.Changed
+        : GameStatus.UpToDate;
+
+    private static StateView ComputeView(AgentState state)
     {
         var games = state.Games.Values.ToList();
         var bySource = games.Where(g => g.Source is not null && GameSources.All.Contains(g.Source))
             .GroupBy(g => g.Source!).ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal);
-        return new HeartbeatSummary(
+        var summary = new HeartbeatSummary(
             Discovered: games.Count,
             WithSaves: games.Count(g => g.HasSaves),
-            Changed: games.Count(g => g.HasSaves && g.LastUploadedZipSha256 is not null && g.Change == "Different"),
-            NeverBackedUp: games.Count(g => g.HasSaves && g.LastUploadedZipSha256 is null),
-            Failed: games.Count(g => g.LastError is not null),
+            Changed: games.Count(g => StatusOf(g) == GameStatus.Changed),
+            NeverBackedUp: games.Count(g => StatusOf(g) == GameStatus.NeverBackedUp),
+            Failed: games.Count(g => StatusOf(g) == GameStatus.Failed),
             BySource: bySource);
+        var views = state.Games
+            .Where(kv => kv.Value.Name is not null)
+            .Select(kv => new GameView(kv.Key, kv.Value.Name!, kv.Value.Source ?? "", kv.Value.HasSaves, kv.Value.SaveBytes,
+                kv.Value.LastBackupAt, StatusOf(kv.Value), kv.Value.LastError))
+            .OrderBy(g => g.Status).ThenBy(g => g.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        return new StateView(summary, views, state.LastScanAt, state.LastScanProblems.ToList());
     }
 
     public async Task<HeartbeatResult> HeartbeatAsync(AgentApi api, CancellationToken ct = default)
@@ -438,7 +563,7 @@ public sealed class AgentService : IDisposable
             Connection = state;
             LastError = error;
         }
-        if (changed) Changed?.Invoke();
+        if (changed) Raise();
     }
 
     /// <summary>Carries out one command from the web app and reports how it ended. A kind
@@ -530,6 +655,9 @@ public sealed class AgentService : IDisposable
     /// </summary>
     public async Task RunAsync(AgentApi api, CancellationToken ct)
     {
+        // A fresh run (after pairing again, say) starts from "connecting", never from the
+        // previous run's revoked state, which would end it before its first heartbeat.
+        SetConnection(ConnectionState.Connecting, null);
         var queue = Channel.CreateBounded<WorkItem>(new BoundedChannelOptions(QueueCapacity)
         {
             SingleReader = true,
@@ -574,7 +702,7 @@ public sealed class AgentService : IDisposable
                     // HeartbeatAsync has already set the connection state the window shows.
                     _log($"Could not reach the server: {ApiException.Sanitize(e.Message)}");
                 }
-                await Task.Delay(HeartbeatEvery, stop.Token).ConfigureAwait(false);
+                await _wake.WaitAsync(HeartbeatEvery, stop.Token).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -632,6 +760,12 @@ public sealed class AgentService : IDisposable
             }
         }
     }
+}
+
+/// <summary>An <see cref="IProgress{T}"/> that reports on the calling thread.</summary>
+internal sealed class InlineProgress<T>(Action<T> report) : IProgress<T>
+{
+    public void Report(T value) => report(value);
 }
 
 public sealed class UnknownGameException : Exception

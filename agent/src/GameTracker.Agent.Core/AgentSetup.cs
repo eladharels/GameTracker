@@ -60,6 +60,27 @@ public static class AgentSetup
         return game;
     }
 
+    /// <summary>Stops scanning a game folder. True when it was in the list.</summary>
+    public static bool RemoveGameFolder(AgentFiles files, string folder)
+    {
+        ArgumentNullException.ThrowIfNull(files);
+        var settings = files.LoadSettings();
+        // The stored form: a removed folder may no longer exist, so it is not checked again.
+        var removed = settings.GameFolders.RemoveAll(f => string.Equals(f, folder, StringComparison.OrdinalIgnoreCase)) > 0;
+        if (removed) files.SaveSettings(settings);
+        return removed;
+    }
+
+    /// <summary>Stops backing up a custom game. Its backups on the server are kept.</summary>
+    public static bool RemoveCustomGame(AgentFiles files, string name)
+    {
+        ArgumentNullException.ThrowIfNull(files);
+        var settings = files.LoadSettings();
+        var removed = settings.CustomGames.RemoveAll(c => string.Equals(c.Name, name, StringComparison.Ordinal)) > 0;
+        if (removed) files.SaveSettings(settings);
+        return removed;
+    }
+
     /// <summary>A folder that exists and is not a drive, the user's whole profile, or one of
     /// the system folders: backing one of those up by mistake would upload far more than
     /// saves, and the 1 GB cap would be the only stop.</summary>
