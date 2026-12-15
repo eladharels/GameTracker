@@ -263,6 +263,7 @@ internal static class SelfTest
         public string? Applied { get; private set; }
         public string? PickFolder(string title) => null;
         public bool Confirm(string title, string message) => false;
+        public int? PickOne(string title, string prompt, System.Collections.Generic.IReadOnlyList<string> choices, string okLabel) => null;
         public void ApplyAccent(string accent)
         {
             Applied = accent;

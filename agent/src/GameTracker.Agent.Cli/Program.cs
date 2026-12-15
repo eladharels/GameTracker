@@ -23,6 +23,10 @@ internal static class Cli
           add-custom <name> <save-folder>
                                   Back up <save-folder> as the game <name>.
           backup <game-key>       Back up one game now (keys are listed by `status`).
+          restore <backup-id> [--yes]
+                                  Restore a stored backup on this computer. Its game's
+                                  current saves are backed up first. Asks to confirm
+                                  unless --yes is given.
           run [--once]            Stay connected: heartbeat, scans, web app commands.
           forget                  Delete this computer's token here (unpair it on the web too).
 
@@ -169,6 +173,40 @@ internal static class Cli
                 });
                 return report.Outcome == BackupOutcome.NoSaves ? 1 : 0;
             }
+            case "restore":
+            {
+                var paired = Require(api);
+                var text = o.Positional(0) ?? throw new ArgumentException("Name the backup's id (the web app's Computers page lists them).");
+                if (!long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var backupId) || backupId <= 0)
+                {
+                    throw new ArgumentException("A backup id is a positive number.");
+                }
+                var backup = (await paired.ListBackupsAsync(null, ct).ConfigureAwait(false)).FirstOrDefault(b => b.Id == backupId)
+                    ?? throw new ArgumentException($"There is no backup {backupId} on the server.");
+                var name = files.LoadState().Games.GetValueOrDefault(backup.GameKey)?.Name ?? backup.GameName;
+                Console.WriteLine(StatusText.RestoreConfirmation(name, backup));
+                if (!o.Flag("yes"))
+                {
+                    if (Console.IsInputRedirected) throw new ArgumentException("Add --yes to restore without a question.");
+                    Console.Write("Type yes to restore: ");
+                    if (!string.Equals(Console.ReadLine()?.Trim(), "yes", StringComparison.OrdinalIgnoreCase))
+                    {
+                        Console.WriteLine("Nothing was restored.");
+                        return 1;
+                    }
+                }
+                try
+                {
+                    var report = await agent.RestoreAsync(paired, backupId, backup.GameKey, null, ct).ConfigureAwait(false);
+                    Console.WriteLine(StatusText.RestoreDone(report));
+                    return 0;
+                }
+                catch (GameTracker.Agent.Restore.RestoreFailedException e)
+                {
+                    Console.Error.WriteLine($"{e.Message} ({e.ErrorCode})");
+                    return 1;
+                }
+            }
             case "run":
             {
                 var paired = Require(api);
@@ -212,7 +250,7 @@ internal sealed class Options
 {
     private readonly Dictionary<string, string?> _named = new(StringComparer.Ordinal);
     private readonly List<string> _positional = [];
-    private static readonly HashSet<string> Flags = ["once", "ludusavi-unpinned"];
+    private static readonly HashSet<string> Flags = ["once", "ludusavi-unpinned", "yes"];
     private static readonly HashSet<string> Valued = ["server", "user", "name", "data-dir", "ludusavi"];
 
     public static Options? Parse(string[] args)
