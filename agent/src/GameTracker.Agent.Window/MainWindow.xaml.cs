@@ -32,6 +32,8 @@ internal sealed partial class MainWindow : System.Windows.Window
         if (Quitting) return;
         e.Cancel = true;
         Hide();
+        // A password typed for a pairing that failed is not kept while nobody is looking.
+        PasswordBox.Clear();
         if (_toldAboutTray) return;
         _toldAboutTray = true;
         HiddenToTray?.Invoke();

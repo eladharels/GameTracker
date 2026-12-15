@@ -26,11 +26,17 @@ public sealed class AgentLock : IDisposable
             return new AgentLock(new FileStream(System.IO.Path.Combine(files.Root, "agent.lock"),
                 FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.None));
         }
-        catch (IOException)
+        catch (IOException e) when (HeldElsewhere(e))
         {
             return null;
         }
     }
+
+    // Only "someone else has it open" means another agent. A disk or permission error is
+    // shown as itself (CISO, AG-3 part 2), never as "another agent is running".
+    private static bool HeldElsewhere(IOException e) =>
+        !OperatingSystem.IsWindows()
+        || (e.HResult & 0xFFFF) is 32 or 33;   // ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
 
     public void Dispose() => _file.Dispose();
 }

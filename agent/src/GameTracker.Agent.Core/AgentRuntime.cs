@@ -20,6 +20,13 @@ public sealed class AgentRuntime : IAsyncDisposable
     private CancellationTokenSource? _stop;
     private Task _loop = Task.CompletedTask;
     private AgentApi? _api;
+    private bool _disposed;
+    // Pairing and forgetting replace the token: one at a time, whoever asks.
+    private readonly SemaphoreSlim _pairGate = new(1, 1);
+    // The host's own actions (scan, back up now): cancelled and awaited on dispose, so the
+    // service is never disposed under them.
+    private readonly CancellationTokenSource _closing = new();
+    private readonly HashSet<Task> _actions = [];
 
     public AgentRuntime(AgentFiles files, ITokenStore tokens, HttpClient http, AgentService service, ActivityLog log)
     {
@@ -36,10 +43,13 @@ public sealed class AgentRuntime : IAsyncDisposable
     /// <summary>Raised after pairing or forgetting, on the thread that did it.</summary>
     public event Action<PairingInfo>? PairingChanged;
 
+    /// <summary>What is STORED, never whether the loop runs: a host reads this before
+    /// <see cref="Start"/>, and a paired computer must not look unpaired then.</summary>
     public PairingInfo Pairing()
     {
         var settings = _files.LoadSettings();
-        return new PairingInfo(_api is not null, settings.Server, settings.Username, settings.ComputerName);
+        var paired = settings.Server is not null && _tokens.Load() is not null;
+        return new PairingInfo(paired, settings.Server, settings.Username, settings.ComputerName);
     }
 
     /// <summary>Starts the heartbeat loop if this computer is paired. Safe to call again.</summary>
@@ -48,6 +58,7 @@ public sealed class AgentRuntime : IAsyncDisposable
         var api = AgentHost.Api(_http, _files.LoadSettings(), _tokens);
         lock (_lock)
         {
+            if (_disposed) return;
             _api = api;
             if (api is null || !_loop.IsCompleted) return;
             _stop?.Dispose();
@@ -85,16 +96,24 @@ public sealed class AgentRuntime : IAsyncDisposable
     /// scans on its first heartbeat.</summary>
     public async Task<PairResult> PairAsync(ServerAddress server, string username, string password, string computerName, CancellationToken ct = default)
     {
-        await StopAsync().ConfigureAwait(false);
+        await _pairGate.WaitAsync(ct).ConfigureAwait(false);
         PairResult paired;
         try
         {
-            paired = await AgentSetup.PairAsync(_files, _tokens, _http, server, username, password, computerName, ct).ConfigureAwait(false);
+            await StopAsync().ConfigureAwait(false);
+            try
+            {
+                paired = await AgentSetup.PairAsync(_files, _tokens, _http, server, username, password, computerName, ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                // Whatever happened, run on what is stored now (the old pairing, if this failed).
+                Start();
+            }
         }
         finally
         {
-            // Whatever happened, run on what is stored now (the old pairing, if this failed).
-            Start();
+            _pairGate.Release();
         }
         Log.Add($"Paired as \"{paired.AgentName}\" with {server}.");
         PairingChanged?.Invoke(Pairing());
@@ -106,20 +125,55 @@ public sealed class AgentRuntime : IAsyncDisposable
     /// it could be used from.</summary>
     public async Task ForgetAsync()
     {
-        await StopAsync().ConfigureAwait(false);
-        _tokens.Delete();
-        lock (_lock) _api = null;
-        Service.MarkNotPaired();
+        await _pairGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            await StopAsync().ConfigureAwait(false);
+            _tokens.Delete();
+            lock (_lock) _api = null;
+            Service.MarkNotPaired();
+        }
+        finally
+        {
+            _pairGate.Release();
+        }
         Log.Add("This computer's token was deleted here. Unpair it on the web app's Computers page as well.");
         PairingChanged?.Invoke(Pairing());
     }
 
     /// <summary>Scans now, and reports the result when paired.</summary>
-    public Task ScanNowAsync(CancellationToken ct = default) => Service.ScanAsync(CurrentApi(), ct);
+    public Task ScanNowAsync(CancellationToken ct = default) =>
+        Track(c => Service.ScanAsync(CurrentApi(), c), ct);
 
     /// <summary>Backs one game up now. Needs a pairing: the backup lives on the server.</summary>
-    public Task<BackupReport> BackupNowAsync(string gameKey, CancellationToken ct = default) =>
-        Service.BackupAsync(CurrentApi() ?? throw new TokenRejectedException("This computer is not paired."), gameKey, SaveTriggers.Manual, ct);
+    public Task<BackupReport> BackupNowAsync(string gameKey, CancellationToken ct = default)
+    {
+        var api = CurrentApi() ?? throw new TokenRejectedException("This computer is not paired.");
+        return Track(c => Service.BackupAsync(api, gameKey, SaveTriggers.Manual, c), ct);
+    }
+
+    private async Task Track(Func<CancellationToken, Task> action, CancellationToken ct) =>
+        await Track(async c => { await action(c).ConfigureAwait(false); return true; }, ct).ConfigureAwait(false);
+
+    private async Task<T> Track<T>(Func<CancellationToken, Task<T>> action, CancellationToken ct)
+    {
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _closing.Token);
+        Task<T> task;
+        lock (_lock)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            task = action(linked.Token);
+            _actions.Add(task);
+        }
+        try
+        {
+            return await task.ConfigureAwait(false);
+        }
+        finally
+        {
+            lock (_lock) _actions.Remove(task);
+        }
+    }
 
     /// <summary>The window's "Try again": the next heartbeat now.</summary>
     public void RetryNow() => Service.WakeHeartbeat();
@@ -131,7 +185,20 @@ public sealed class AgentRuntime : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        Task[] actions;
+        lock (_lock)
+        {
+            if (_disposed) return;
+            _disposed = true;   // a PairAsync still running cannot Start() a new loop now
+            actions = [.. _actions];
+        }
+        await _closing.CancelAsync().ConfigureAwait(false);
         await StopAsync().ConfigureAwait(false);
+        // Their outcome was reported where they were started; here they only have to end.
+        try { await Task.WhenAll(actions).ConfigureAwait(false); }
+        catch (Exception e) when (e is not OutOfMemoryException) { }
         _stop?.Dispose();
+        _closing.Dispose();
+        _pairGate.Dispose();
     }
 }

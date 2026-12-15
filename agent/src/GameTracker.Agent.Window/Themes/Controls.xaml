@@ -138,7 +138,8 @@
   <ControlTemplate x:Key="InputTemplate" TargetType="Control">
     <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
             BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="8" SnapsToDevicePixels="True">
-      <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" VerticalAlignment="Center"
+      <!-- No Margin here: the text view applies the control's Padding itself. -->
+      <ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="Center"
                     Focusable="False" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden"/>
     </Border>
     <ControlTemplate.Triggers>

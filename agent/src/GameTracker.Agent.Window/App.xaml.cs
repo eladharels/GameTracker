@@ -78,7 +78,7 @@ internal sealed partial class App : Application, IDisposable
         _http = AgentHttp.Create();
         _service = AgentHost.Service(files, ludusavi, log.Add);
         _runtime = new AgentRuntime(files, AgentHost.TokenStore(files), _http, _service, log);
-        var autostart = new RunKeyAutostart(Environment.ProcessPath ?? "GameTrackerAgent.exe", args.DataDir is null ? null : files.Root);
+        var autostart = new RunKeyAutostart(AgentHost.StartupCommand(Environment.ProcessPath, args.DataDir is null ? null : files.Root));
         var vm = new MainViewModel(_runtime, files, Dispatcher, new ViewServices(() => _window), autostart);
         _window = new MainWindow(vm);
         _tray = new TrayIcon(Reveal, () => vm.ScanCommand.Execute(null), Quit);
@@ -88,8 +88,17 @@ internal sealed partial class App : Application, IDisposable
         _window.HiddenToTray += () => _tray.Balloon("GameTracker Agent is still running",
             "It keeps backing up in the background. Open it again from this icon, or quit it from the icon's menu.");
 
-        _showSignal = new EventWaitHandle(false, EventResetMode.AutoReset, signalName);
-        _showWait = ThreadPool.RegisterWaitForSingleObject(_showSignal, (_, _) => Dispatcher.BeginInvoke(Reveal), null, Timeout.Infinite, false);
+        try
+        {
+            _showSignal = new EventWaitHandle(false, EventResetMode.AutoReset, signalName);
+            _showWait = ThreadPool.RegisterWaitForSingleObject(_showSignal, (_, _) => Dispatcher.BeginInvoke(Reveal), null, Timeout.Infinite, false);
+        }
+        catch (Exception ex) when (ex is WaitHandleCannotBeOpenedException or UnauthorizedAccessException)
+        {
+            // Another program took the name (CISO, AG-3 part 2). The lock still keeps one
+            // agent per folder; only "a second launch brings this window forward" is lost.
+            log.Add("Another program is using this agent's window signal; opening it a second time will not bring it forward.");
+        }
 
         DispatcherUnhandledException += (_, ex) =>
         {

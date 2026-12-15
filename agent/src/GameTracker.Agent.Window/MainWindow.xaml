@@ -52,7 +52,7 @@
             <TextBlock><Run Text="Server "/><Run Text="{Binding ServerText, Mode=OneWay}" Foreground="{DynamicResource TextPrimary}"/></TextBlock>
             <TextBlock><Run Text="Account "/><Run Text="{Binding AccountText, Mode=OneWay}" Foreground="{DynamicResource TextPrimary}"/></TextBlock>
             <TextBlock><Run Text="Computer "/><Run Text="{Binding ComputerText, Mode=OneWay}" Foreground="{DynamicResource TextPrimary}"/></TextBlock>
-            <TextBlock><Run Text="Heartbeat "/><Run Text="{Binding HeartbeatText, Mode=OneWay}" Foreground="{DynamicResource TextPrimary}"/></TextBlock>
+            <TextBlock><Run Text="Last heartbeat "/><Run Text="{Binding HeartbeatText, Mode=OneWay}" Foreground="{DynamicResource TextPrimary}"/></TextBlock>
             <TextBlock Text="{Binding VersionText}"/>
           </WrapPanel>
         </Grid>

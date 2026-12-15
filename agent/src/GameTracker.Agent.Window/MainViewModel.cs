@@ -52,7 +52,7 @@ internal sealed class MainViewModel : ObservableObject
     private AgentSnapshot _snapshot;
     private PairingInfo _pairing;
     private IReadOnlyList<GameView>? _shownGames;
-    private AgentSnapshot? _pending;
+    private int _renderQueued;
 
     public MainViewModel(AgentRuntime runtime, AgentFiles files, Dispatcher ui, IViewServices view, IAutostart autostart, TimeProvider? clock = null)
     {
@@ -97,16 +97,18 @@ internal sealed class MainViewModel : ObservableObject
         tick.Start();
     }
 
-    // Upload progress raises a change per chunk, from a worker thread: keep only the newest
-    // and render it once the UI thread is free.
-    private void OnChanged(AgentSnapshot s)
+    // A change is only a SIGNAL. Several threads raise it, each with a snapshot built a moment
+    // before, and they can arrive out of order: rendering the payload let an older "Scanning"
+    // overwrite a newer "Idle" for hours (Architect, AG-3 part 2). The UI thread reads the
+    // service's state when it renders, so the last render is always the newest. Progress
+    // raises a change per chunk: one render is queued at a time.
+    private void OnChanged(AgentSnapshot _)
     {
-        var first = System.Threading.Interlocked.Exchange(ref _pending, s) is null;
-        if (!first) return;
+        if (System.Threading.Interlocked.Exchange(ref _renderQueued, 1) == 1) return;
         _ui.BeginInvoke(() =>
         {
-            var latest = System.Threading.Interlocked.Exchange(ref _pending, null);
-            if (latest is not null) Render(latest, _pairing);
+            System.Threading.Volatile.Write(ref _renderQueued, 0);
+            Render(_runtime.Service.Snapshot(), _pairing);
         });
     }
 

@@ -195,6 +195,30 @@ public class RuntimeTests
     }
 
     [Fact]
+    public async Task A_paired_computer_reads_as_paired_before_the_loop_starts()
+    {
+        // The window builds its view before Start(): reading the LOOP made every paired start
+        // show the pairing form and disable "Back up now" (Architect, AG-3 part 2).
+        using var t = new TempDir();
+        var (rt, _, _) = Runtime(t, Server(() => 0), paired: true);
+        await using var _ = rt;
+        Assert.Equal(new PairingInfo(true, "https://gt.example", "ann", "PC"), rt.Pairing());
+    }
+
+    [Fact]
+    public async Task Nothing_starts_after_dispose()
+    {
+        using var t = new TempDir();
+        var beats = 0;
+        var (rt, _, _) = Runtime(t, Server(() => Interlocked.Increment(ref beats)), paired: true);
+        await rt.DisposeAsync();
+        rt.Start();   // what a PairAsync finishing after Quit does
+        await Task.Delay(150);
+        Assert.Equal(0, Volatile.Read(ref beats));
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => rt.ScanNowAsync());
+    }
+
+    [Fact]
     public async Task Paired_connects_and_try_again_beats_at_once_instead_of_waiting_the_interval()
     {
         using var t = new TempDir();
@@ -343,5 +367,29 @@ public class StatusTextTests
         Assert.Equal("yesterday", StatusText.Ago(now.AddHours(-30), now));
         Assert.Equal("1 game", StatusText.Count(1, "game"));
         Assert.Equal("0 games", StatusText.Count(0, "game"));
+    }
+}
+
+public class StartupCommandTests
+{
+    private const string Exe = @"C:\Program Files\GameTracker Agent\GameTrackerAgent.exe";
+
+    [Theory]
+    [InlineData(null, "\"" + Exe + "\" --minimized")]
+    [InlineData(@"C:\Data\Agent", "\"" + Exe + "\" --minimized --data-dir \"C:\\Data\\Agent\"")]
+    // A trailing backslash before the closing quote would read as an escaped quote.
+    [InlineData(@"C:\Data\Agent\", "\"" + Exe + "\" --minimized --data-dir \"C:\\Data\\Agent\"")]
+    [InlineData(@"D:\", "\"" + Exe + "\" --minimized --data-dir \"D:\\.\"")]
+    public void The_run_key_command_is_quoted_and_never_ends_a_quote_with_a_backslash(string? dataDir, string expected)
+    {
+        Assert.Equal(expected, AgentHost.StartupCommand(Exe, dataDir));
+    }
+
+    [Theory]
+    [InlineData(@"C:\Program Files\dotnet\dotnet.exe")]
+    [InlineData(null)]
+    public void Not_started_as_the_agent_exe_means_no_startup_command(string? process)
+    {
+        Assert.Null(AgentHost.StartupCommand(process, null));
     }
 }

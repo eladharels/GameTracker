@@ -15,19 +15,17 @@ internal sealed class RunKeyAutostart : IAutostart
 {
     private const string Key = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string Name = "GameTracker Agent";
-    private readonly string _command;
+    private readonly string? _command;
 
-    public RunKeyAutostart(string exe, string? dataDir)
-    {
-        // Quoted: the path usually contains spaces, and an unquoted Run entry is the classic
-        // way a planted C:\Program.exe gets started instead.
-        _command = $"\"{exe}\" --minimized" + (dataDir is null ? "" : $" --data-dir \"{dataDir}\"");
-    }
+    /// <param name="command">From <see cref="AgentHost.StartupCommand"/>; null when this
+    /// process could not be started that way, and then the option cannot be turned on.</param>
+    public RunKeyAutostart(string? command) => _command = command;
 
     public bool IsEnabled
     {
         get
         {
+            if (_command is null) return false;
             using var key = Registry.CurrentUser.OpenSubKey(Key);
             return string.Equals(key?.GetValue(Name) as string, _command, StringComparison.OrdinalIgnoreCase);
         }
@@ -35,8 +33,12 @@ internal sealed class RunKeyAutostart : IAutostart
 
     public void Set(bool enabled)
     {
+        if (enabled && _command is null)
+        {
+            throw new System.IO.IOException("Start with Windows needs the agent started as GameTrackerAgent.exe.");
+        }
         using var key = Registry.CurrentUser.CreateSubKey(Key, writable: true);
-        if (enabled) key.SetValue(Name, _command, RegistryValueKind.String);
+        if (enabled) key.SetValue(Name, _command!, RegistryValueKind.String);
         else key.DeleteValue(Name, throwOnMissingValue: false);
     }
 }

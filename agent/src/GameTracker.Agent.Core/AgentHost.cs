@@ -58,6 +58,32 @@ public static class AgentHost
         return new AgentApi(http, ServerAddress.Parse(settings.Server), token);
     }
 
+    /// <summary>
+    /// The command "Start with Windows" stores: the window, in the tray, on this data folder.
+    /// The exe path is quoted (an unquoted path with spaces is how a planted C:\Program.exe
+    /// gets started), and a folder's trailing backslash is dropped, because <c>\"</c> would
+    /// read as an escaped quote and hand the agent a broken path at every sign-in. Null when
+    /// this process is not GameTrackerAgent.exe itself (started through dotnet.exe, say):
+    /// that command would not start the agent.
+    /// </summary>
+    public static string? StartupCommand(string? processPath, string? dataDir)
+    {
+        // Split on both separators: the rule must not depend on the OS it is tested on.
+        if (processPath is null || !string.Equals(processPath[(processPath.LastIndexOfAny(['\\', '/']) + 1)..], "GameTrackerAgent.exe", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+        var command = $"\"{processPath}\" --minimized";
+        if (dataDir is not null)
+        {
+            var dir = dataDir.TrimEnd('\\', '/');
+            // A drive root keeps a path after the colon: "D:" alone means D's CURRENT folder.
+            if (dir.EndsWith(':')) dir += "\\.";
+            command += $" --data-dir \"{dir}\"";
+        }
+        return command;
+    }
+
     public static AgentService Service(AgentFiles files, LudusaviRunner ludusavi, Action<string>? log) =>
         new(files, ludusavi, Registry(), EpicManifests(), log);
 }
