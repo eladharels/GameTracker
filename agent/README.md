@@ -16,7 +16,10 @@ tray icon (`GameTrackerAgent.exe`). Both hosts run the same core; neither has ru
 |---|---|
 | `src/GameTracker.Agent.Core` | Everything that is not a user interface: the server client (`Api/`), pairing, the launcher scanners (`Games/`), Ludusavi (`Ludusavi/`), packing and upload (`Backup/`), the agent's files (`Storage/`), `AgentService` (scan, backup, heartbeat, commands), and `Automation/` (`BackupAutomation`: the scheduled and after-exit passes, the schedule's bookkeeping, process polling and the backoff; it calls the service's one backup loop) |
 | `src/GameTracker.Agent.Cli` | `gt-agent`, a thin host over `AgentService` |
-| `src/GameTracker.Agent.Window` | `GameTrackerAgent.exe`: the WPF window and tray icon, a host over `AgentRuntime` (Windows only; it also BUILDS on Linux) |
+| `src/GameTracker.Agent.Window` | `GameTrackerAgent.exe`: the WPF window and tray icon, a host over `AgentRuntime` (Windows only; it also BUILDS on Linux). Also Windows' uninstaller: `--uninstall [--quiet] [--remove-data]` |
+| `src/GameTracker.Agent.Setup` | AG-6 part 2: `GameTrackerAgentSetup.exe`, the installer (published as `/download/gametracker-agent.exe`). A thin host over `Core/Install` |
+| `src/GameTracker.Agent.Core/Install` | AG-6 part 2: `Installer` (the rules), `IInstallSystem` and `WindowsInstallSystem` (HKCU, the Start Menu, the process table) |
+| `src/GameTracker.Agent.Core/Updates` | AG-6 part 2: `UpdateCheck`, which reads the server's `gametracker-agent.json` and only ever SAYS a newer version exists |
 | `tests/GameTracker.Agent.Tests` | xunit tests. No network, no registry, no Ludusavi |
 | `ludusavi.json` | The ONE Ludusavi pin: version, release zip URL, zip SHA-256 and exe SHA-256, and the manifest pin (commit, URL, SHA-256). Embedded in the agent, and read by CI |
 | `src/GameTracker.Agent.Core/Automation` | AG-6: the backup schedule (`BackupSchedule`), and the after-exit detector with the process lister it reads |
@@ -33,7 +36,7 @@ gt-agent pair --server https://games.example.com --user alice [--name "Gaming PC
 gt-agent add-folder "D:\Games"                       # each sub-folder is a game
 gt-agent add-custom "My Game" "C:\Users\me\Saved Games\My Game"
 gt-agent scan                                        # find games and saves; report them
-gt-agent status                                      # pairing, last scan (and its error), each game
+gt-agent status                                      # pairing, version (and a newer one), last scan, each game
 gt-agent backup "steam:570"                          # one game, by the key `status` shows
 gt-agent restore 42 [--yes]                          # restore backup 42 (asks first unless --yes)
 gt-agent config --schedule 6 --after-exit on         # automatic backups (no options: show them)
@@ -232,6 +235,43 @@ holds; `gt-agent config` with no options only shows them). They are kept in `set
 the text `"on"`/`"off"` is read too); a damaged or unknown value reads as the default, and never
 makes the rest of the file unreadable.
 
+## Installing and updating (AG-6 part 2)
+
+The owner chose an installer and **no auto-update** (agent/PLAN.md, "As built: AG-6 part 2").
+
+- **Install.** Download it from the web app's **Computers** page (or
+  `https://<server>/download/gametracker-agent.exe`) and run it. It installs for the current
+  Windows user without administrator rights, into `%LOCALAPPDATA%\Programs\GameTracker
+  Agent`, with a Start Menu shortcut and an "Installed apps" entry. It is not code-signed, so
+  Windows SmartScreen may stop it: **More info**, then **Run anyway**.
+- **Update.** When the server has a newer version, the window shows "Version X is available"
+  with a **Download** button (it opens your browser), and `gt-agent status` prints the same.
+  Quit the agent (tray icon, **Quit**), run the new installer. The pairing, settings and log
+  are kept: they live in the data folder, which the installer never writes.
+- **Refusals.** The installer refuses an OLDER version than the one installed (exit 10) and
+  refuses to run while the agent runs (exit 11): it asks you to quit it, it never kills it.
+- **Uninstall.** From Windows' "Installed apps", or `GameTrackerAgent.exe --uninstall`. It asks
+  whether to delete the data folder too (default: keep it). `--quiet` asks nothing and keeps
+  the data unless `--remove-data` is given. Backups on the server are never touched.
+- **Exit codes** of `GameTrackerAgentSetup.exe [--quiet]`: 0 installed, 1 failed, 2 usage,
+  3 no payload, 10 a newer version is installed, 11 the agent is running, 12 a damaged
+  payload, 13 cancelled. `--uninstall`: 0, 1, 11, 13 the same.
+- **Version.** `0.2.<agent.yml run number>` (`AgentBuildNumber`; a local build is 0.2.0).
+
+Building it locally (the payload is two self-contained publishes and the pinned
+`ludusavi.exe`, zipped, embedded into the setup):
+
+```bash
+dotnet publish src/GameTracker.Agent.Cli    -c Release -p:AgentPublish=true -p:DebugType=none -o out/payload
+dotnet publish src/GameTracker.Agent.Window -c Release -p:AgentPublish=true -p:DebugType=none -o out/payload
+cp /path/to/pinned/ludusavi.exe out/payload/           # must match ludusavi.json exeSha256
+(cd out/payload && zip -qr ../payload.zip .)
+dotnet publish src/GameTracker.Agent.Setup  -c Release -p:AgentPayload="$PWD/out/payload.zip" -p:DebugType=none -o out/setup
+```
+
+The runtime identifier is set in the projects (under `AgentPublish=true`), never with `-r` on
+the command line: `-r` flows into Core's restore and breaks the locked-mode restore.
+
 ## Building and testing
 
 Install the .NET 10 SDK (LTS, supported to November 2028); `global.json` accepts any 10.0
@@ -261,6 +301,11 @@ third-party binary; `test/runtime.test.js` pins that. The job:
 6. Drives the real `gt-agent` through pairing, a scan, a backup, an unchanged re-backup, a
    changed backup, the folder lock (a `scan` beside a running `run` is refused), a queued
    rescan and a revoked token.
+7. Builds the installer, installs it, self-tests the INSTALLED window, upgrades over it (the
+   data folder survives byte for byte), checks the downgrade and running-agent refusals, and
+   uninstalls it (with and without `--remove-data`).
+8. On a push to main only: uploads the installer, and `publish-agent` (the one self-hosted job)
+   recomputes its hash and publishes it with `gametracker-agent.json`. It never runs the file.
 
 ## The Ludusavi pin
 

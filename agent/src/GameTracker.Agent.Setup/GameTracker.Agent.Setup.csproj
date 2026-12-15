@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The installer (AG-6 part 2, the owner's Option B: an installer, no auto-update, no paid
+       code signing). One self-contained exe, built ONLY in agent.yml on GitHub-hosted Windows:
+       the agent's published folder (window, gt-agent and the pinned ludusavi.exe) is embedded
+       as payload.zip, passed in with -p:AgentPayload=<zip>. Without it the build still
+       succeeds and the exe refuses to run, which is what a developer or the unit tests get.
+       The rules (no downgrade, never under a running agent, the payload checked whole, the
+       data folder never written) live in Core's Install/Installer, tested on Linux. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>GameTrackerAgentSetup</AssemblyName>
+    <RootNamespace>GameTracker.Agent.Setup</RootNamespace>
+    <!-- asInvoker: a per-user install. Without a manifest, Windows' installer detection would
+         ask for an administrator because the name says "Setup". -->
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- One exe that needs no .NET on the PC: self-contained, single file, compressed. Set here,
+         never with -r on the command line: a command-line RID flows into Core's restore and
+         breaks its locked mode. -->
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\GameTracker.Agent.Core\GameTracker.Agent.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(AgentPayload)' != ''">
+    <EmbeddedResource Include="$(AgentPayload)" LogicalName="payload.zip" />
+  </ItemGroup>
+</Project>

@@ -163,6 +163,19 @@ internal static class Cli
                     var me = await api.MeAsync(ct).ConfigureAwait(false);
                     Console.WriteLine($"Account:  {me.Username}");
                 }
+                Console.WriteLine($"Agent:    {GameTracker.Agent.Updates.UpdateCheck.OwnVersion()}");
+                // AG-6 part 2: a newer agent on the server is announced, never fetched.
+                if (settings.Server is { Length: > 0 } server)
+                {
+                    var address = ServerAddress.Parse(server);
+                    var update = await new GameTracker.Agent.Updates.UpdateCheck(http, GameTracker.Agent.Updates.UpdateCheck.OwnVersion())
+                        .CheckIfDueAsync(address, ct, force: true).ConfigureAwait(false);
+                    if (StatusText.UpdateAvailable(update) is { } notice)
+                    {
+                        Console.WriteLine(notice);
+                        Console.WriteLine($"          {GameTracker.Agent.Updates.UpdateCheck.InstallerUri(address, update)}");
+                    }
+                }
                 Console.WriteLine($"Last scan: {state.LastScanAt?.ToLocalTime().ToString("g", CultureInfo.CurrentCulture) ?? "never"}");
                 if (state.LastScanError is not null) Console.WriteLine($"Saves were not checked: {state.LastScanError}");
                 foreach (var p in state.LastScanProblems) Console.WriteLine($"Problem: {p}");

@@ -84,6 +84,17 @@ internal static class SelfTest
             Shot("1-overview-backing-up", connected, paired, MainViewModel.OverviewTab);
             Check(vm.ActivityText == "Backing up Hollow Knight… 62%", "the overview shows the upload's progress");
             Check(vm.TrayStatus == "Connected · Backing up Hollow Knight… 62%", "the tray menu's first line says what is happening");
+            // AG-6 part 2: the update notice, and its button pointing at the server's installer.
+            Check(!vm.HasUpdate, "no update notice while nothing newer is known");
+            Shot("1b-overview-update", connected with { Activity = AgentActivity.Idle }, paired, MainViewModel.OverviewTab,
+                () => vm.ShowUpdate(new Version(9, 9, 9)));
+            Check(window.UpdateBanner.IsVisible && vm.UpdateText.StartsWith("Version 9.9.9 is available", StringComparison.Ordinal),
+                "a newer version is announced");
+            vm.DownloadUpdateCommand.Execute(null);
+            Flush(window);
+            Check(view.Opened?.AbsoluteUri == "https://gametracker.example.com/download/gametracker-agent.exe?v=9.9.9",
+                "the button opens the server's installer in the browser");
+            vm.ShowUpdate(null);
             Shot("2-games", connected with { Activity = AgentActivity.Idle }, paired, MainViewModel.GamesTab,
                 () => vm.SelectedGame = vm.Games.First(g => g.StatusKey == nameof(GameStatus.Failed)));
             Check(window.GamesList.Items.Count == games.Count, "every game is listed");
@@ -285,6 +296,8 @@ internal static class SelfTest
             Theme.ApplyAccent(app, accent);
         }
         public void OpenFolder(string folder) { }   // never opens Explorer on the runner
+        public Uri? Opened { get; private set; }
+        public void OpenUrl(Uri url) => Opened = url;   // never starts a browser on the runner
     }
 
     private sealed class BindingErrorListener : TraceListener

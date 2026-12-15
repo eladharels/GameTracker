@@ -1,5 +1,6 @@
 using GameTracker.Agent.Api;
 using GameTracker.Agent.Storage;
+using GameTracker.Agent.Updates;
 
 namespace GameTracker.Agent;
 
@@ -35,6 +36,35 @@ public sealed class AgentRuntime : IAsyncDisposable
         _http = http;
         Service = service;
         Log = log;
+        UpdateNotice = new UpdateCheck(http, UpdateCheck.OwnVersion());
+    }
+
+    /// <summary>"Is a newer agent on the server?" (AG-6 part 2). Asked at most every few hours.</summary>
+    public UpdateCheck UpdateNotice { get; }
+
+    /// <summary>The newer version the server publishes, or null. Never throws: a notice that
+    /// cannot be checked is simply not shown. Only ever asks the paired server.</summary>
+    public async Task<Version?> CheckForUpdateAsync()
+    {
+        ServerAddress address;
+        try
+        {
+            var server = _files.LoadSettings().Server;
+            if (string.IsNullOrWhiteSpace(server)) return null;
+            address = ServerAddress.Parse(server);
+        }
+        catch (Exception e) when (e is ArgumentException or FormatException or InvalidDataException or IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+        try
+        {
+            return await UpdateNotice.CheckIfDueAsync(address, _closing.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return UpdateNotice.Available;
+        }
     }
 
     public AgentService Service { get; }

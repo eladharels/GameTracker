@@ -68,6 +68,9 @@ internal interface IViewServices
     void ApplyAccent(string accent);
     /// <summary>Shows a folder in Explorer (already checked by AgentSetup.SaveFolderToOpen).</summary>
     void OpenFolder(string folder);
+    /// <summary>Opens the browser at the server's installer page (AG-6 part 2). Never
+    /// downloads or runs anything itself.</summary>
+    void OpenUrl(Uri url);
 }
 
 /// <summary>
@@ -118,6 +121,7 @@ internal sealed class MainViewModel : ObservableObject
         RemoveFolderCommand = new AsyncCommand(_ => RemoveFolder(), _ => SelectedFolder is not null);
         AddCustomCommand = new AsyncCommand(_ => AddCustom(), _ => !string.IsNullOrWhiteSpace(NewCustomName));
         RemoveCustomCommand = new AsyncCommand(_ => RemoveCustom(), _ => SelectedCustom is not null);
+        DownloadUpdateCommand = new AsyncCommand(_ => OpenInstaller(), _ => HasUpdate);
 
         _startWithWindows = SafeAutostart();
         foreach (var a in Accents.All) AccentChoices.Add(new AccentChoice(a.Name, Theme.Brush(a.Base)));
@@ -140,8 +144,64 @@ internal sealed class MainViewModel : ObservableObject
         runtime.PairingChanged += p => _ui.BeginInvoke(() => Render(_snapshot, p));
 
         // "5 min ago" must keep moving while nothing else changes.
-        var tick = new DispatcherTimer(TimeSpan.FromSeconds(30), DispatcherPriority.Background, (_, _) => Render(_snapshot, _pairing), ui);
+        // The update check rides the same tick; UpdateCheck itself asks at most every 6 hours.
+        var tick = new DispatcherTimer(TimeSpan.FromSeconds(30), DispatcherPriority.Background, (_, _) =>
+        {
+            Render(_snapshot, _pairing);
+            _ = CheckForUpdate();
+        }, ui);
         tick.Start();
+        _ = CheckForUpdate();
+    }
+
+    // ------------------------------------------------------------------ update notice (AG-6 part 2)
+
+    private string _updateText = "";
+    private bool _hasUpdate;
+
+    /// <summary>"Version X is available…" (StatusText.UpdateAvailable), or empty.</summary>
+    public string UpdateText { get => _updateText; private set => Set(ref _updateText, value); }
+    public bool HasUpdate { get => _hasUpdate; private set { if (Set(ref _hasUpdate, value)) DownloadUpdateCommand.Refresh(); } }
+    public string UpdateButton { get; } = StatusText.UpdateButton;
+    public AsyncCommand DownloadUpdateCommand { get; }
+
+    private Version? _checked;
+
+    private async Task CheckForUpdate()
+    {
+        var available = await _runtime.CheckForUpdateAsync().ConfigureAwait(true);
+        // Only a CHANGED answer re-renders: the check is throttled, and most ticks repeat it.
+        if (available == _checked) return;
+        _checked = available;
+        ShowUpdate(available);
+    }
+
+    /// <summary>Shows (or hides) the banner. Internal so the self-test can render it.</summary>
+    private Version? _shown;
+
+    internal void ShowUpdate(Version? available)
+    {
+        _shown = available;
+        UpdateText = StatusText.UpdateAvailable(available) ?? "";
+        HasUpdate = available is not null;
+    }
+
+    private Task OpenInstaller()
+    {
+        // The paired server's own installer, through the browser: the owner downloads and runs
+        // it (Option B, no auto-update). The address is rebuilt from settings, never from the
+        // server's JSON, so the file names nowhere else to go.
+        var server = SafeSettings()?.Server;
+        if (string.IsNullOrWhiteSpace(server)) return Task.CompletedTask;
+        try
+        {
+            _view.OpenUrl(Updates.UpdateCheck.InstallerUri(ServerAddress.Parse(server), _shown));
+        }
+        catch (ArgumentException)
+        {
+            // An unreadable address cannot be opened; the pairing form says why.
+        }
+        return Task.CompletedTask;
     }
 
     // A change is only a SIGNAL. Several threads raise it, each with a snapshot built a moment

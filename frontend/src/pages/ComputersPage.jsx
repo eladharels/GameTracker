@@ -13,6 +13,8 @@ import { FaDesktop, FaExclamationCircle, FaCheckCircle, FaSync, FaUnlink, FaHdd 
 import { api, API_BASE } from '../api'
 import { useDialogFocus } from '../useDialogFocus'
 import { ago, commandStateText, commandTitle, errorText, formatBytes, SOURCE_LABEL } from '../agentText'
+import AgentDownloadSection from '../AgentDownloadSection'
+import { isNewerVersion } from '../agentDownload'
 
 const POLL_MS = 15000
 const RECENT_COMMANDS = 5
@@ -39,6 +41,7 @@ export default function ComputersPage() {
   const [focusCard, setFocusCard] = useState(null) // after a cancel: which card takes focus back
   const [unpairTarget, setUnpairTarget] = useState(null)
   const [unpairing, setUnpairing] = useState(false)
+  const [publishedVersion, setPublishedVersion] = useState(null) // the server's agent installer (AG-6 part 2)
   const generation = useRef(0)
 
   // One read of everything the page shows. Generation-counted: a slow answer that lands
@@ -200,6 +203,8 @@ export default function ComputersPage() {
 
       {usage && <StorageMeter usage={usage} />}
 
+      <AgentDownloadSection onVersion={setPublishedVersion} />
+
       {agents.length === 0 ? (
         <div className="computer-card computer-empty">
           <FaDesktop className="computer-empty-icon" aria-hidden="true" />
@@ -224,6 +229,7 @@ export default function ComputersPage() {
               onUnpair={() => setUnpairTarget(agent)}
               onCancel={(c, title) => cancel(agent, c, title)}
               focusRequest={focusCard && focusCard.agentId === agent.id ? focusCard : null}
+              updateAvailable={isNewerVersion(publishedVersion, agent.agentVersion) ? publishedVersion : null}
             />
           ))}
         </ul>
@@ -272,7 +278,7 @@ function StorageMeter({ usage }) {
   )
 }
 
-function ComputerCard({ agent, games, commands, nameOf, pending, onScan, onBackup, onUnpair, onCancel, focusRequest }) {
+function ComputerCard({ agent, games, commands, nameOf, pending, onScan, onBackup, onUnpair, onCancel, focusRequest, updateAvailable }) {
   const requestsHeading = useRef(null)
   const cardHeading = useRef(null)
   useEffect(() => {
@@ -297,6 +303,9 @@ function ComputerCard({ agent, games, commands, nameOf, pending, onScan, onBacku
             </span>
             <span>{seen ? `Last seen ${seen}` : 'Never connected'}</span>
             {agent.agentVersion && <span>Agent {agent.agentVersion}</span>}
+            {updateAvailable && (
+              <span className="computer-pill computer-pill--update">Update available: {updateAvailable}</span>
+            )}
             {agent.ludusaviVersion && <span>Ludusavi {agent.ludusaviVersion}</span>}
           </div>
         </div>

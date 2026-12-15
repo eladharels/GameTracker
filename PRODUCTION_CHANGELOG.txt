@@ -6,6 +6,29 @@ When you apply an entry from STAGING_CHANGELOG.txt to production, add it here
 with the date applied.
 
 ================================================================================
+  2026-12 — AG-6 part 2: the Windows agent installer (Option B, no auto-update)
+================================================================================
+No migration, no API change. The owner chose an installer with NO auto-update and NO signing
+(no key, no paid code signing); R6 in agent/PLAN.md is superseded and the residual risk is
+recorded there (a compromised server could serve a malicious installer).
+
+  NEW HOST DIR  : /home/docker/gametracker/agent-download/ (created by agent.yml's
+                  publish-agent job; Docker creates it empty if the frontend starts first).
+                  Mounted READ-ONLY into the frontend in docker-compose.yaml. If the runner
+                  runs as a non-root user (MOB-38), chown it to that user as in
+                  OPERATOR_RUNBOOK.md.
+  NEW URLS      : /download/gametracker-agent.exe (the installer, a download) and
+                  /download/gametracker-agent.json ({version, sha256}). 404 until the first
+                  agent change is pushed to main.
+  WEB           : Computers page: "Download the Windows agent" and a per-computer
+                  "Update available".
+  AGENT         : 0.2.<run number>. The window and `gt-agent status` say when a newer
+                  version is published; the button opens the browser. The agent never
+                  downloads or runs an installer. Uninstall: Windows' Installed apps.
+  FIRST INSTALL : SmartScreen warns (unsigned): More info -> Run anyway. Quit a running
+                  agent (tray -> Quit) before running a new installer.
+
+================================================================================
   2026-12 — AG-6 part 1: save-backup retention, pinning, per-account quota
 ================================================================================
 Migration 013 (save_quotas, and an index on agent_commands.backup_id). Additive:

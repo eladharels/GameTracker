@@ -7320,3 +7320,17 @@ p.computer-muted { margin: 0; }
   .quota-actions > * { flex: 1 1 100%; }
   .quota-default-btn { margin-right: 0; }
 }
+
+/* Computers -> Download the Windows agent (AG-6 part 2). The card is the storage meter's;
+   the status line, button and note are My Account's Android App styles. */
+.agent-download { gap: 0.8rem; }
+.agent-download-head { display: flex; align-items: flex-start; gap: 0.9rem; }
+.agent-download-icon { font-size: 1.5rem; color: var(--color-fg-muted); margin-top: 0.15rem; flex: none; }
+.agent-download-title { margin: 0; font-size: 1.05rem; color: var(--color-fg); }
+.agent-download-desc { margin: 0.25rem 0 0; color: var(--color-fg-muted); font-size: 0.88rem; line-height: 1.5; }
+.agent-download .mobile-app-note strong { color: var(--color-fg); }
+.computer-pill--update {
+  color: var(--color-accent);
+  border-color: color-mix(in srgb, var(--color-accent) 55%, transparent);
+  background: color-mix(in srgb, var(--color-accent) 10%, transparent);
+}

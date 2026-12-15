@@ -30,6 +30,7 @@
           <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
           </Grid.RowDefinitions>
 
           <Ellipse Width="12" Height="12" Fill="{Binding StatusBrush}" VerticalAlignment="Center" Margin="2,0,14,0"/>
@@ -55,6 +56,16 @@
             <TextBlock><Run Text="Last heartbeat "/><Run Text="{Binding HeartbeatText, Mode=OneWay}" Foreground="{DynamicResource TextPrimary}"/></TextBlock>
             <TextBlock Text="{Binding VersionText}"/>
           </WrapPanel>
+
+          <!-- AG-6 part 2: a newer agent on the server. The button opens the browser; the
+               agent never downloads or runs an installer itself. -->
+          <DockPanel x:Name="UpdateBanner" Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,12,0,0" LastChildFill="True"
+                     Visibility="{Binding HasUpdate, Converter={StaticResource Visible}}">
+            <Button DockPanel.Dock="Right" Content="{Binding UpdateButton}" Command="{Binding DownloadUpdateCommand}"
+                    VerticalAlignment="Center" Margin="16,0,0,0"/>
+            <TextBlock Text="{Binding UpdateText}" TextWrapping="Wrap" VerticalAlignment="Center"
+                       AutomationProperties.LiveSetting="Polite"/>
+          </DockPanel>
         </Grid>
       </Border>
 

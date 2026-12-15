@@ -281,6 +281,44 @@ public static class StatusText
     public static string Latency(TimeSpan? latency) =>
         latency is { } l ? $"{Math.Max(1, (int)Math.Round(l.TotalMilliseconds))} ms" : "–";
 
+    // AG-6 part 2 (Option B): the agent never updates itself. It says a newer version is on
+    // the server and the person downloads and runs the installer, which keeps the pairing.
+    public static string? UpdateAvailable(Version? available) => available is null
+        ? null
+        : $"Version {V(available)} is available — download it from GameTracker and run it. Your pairing and settings are kept.";
+
+    /// <summary>A version as people read it: 0.2.57, never a fourth zero.</summary>
+    public static string V(Version? v) => v is null ? "?" : v.ToString(v.Build < 0 ? 2 : 3);
+
+    public const string UpdateButton = "Download";
+
+    // The installer's and the uninstaller's messages: one place, tested with the rest.
+    public static string InstallConfirm(Version version, Version? installed) => installed is null
+        ? $"Install GameTracker Agent {V(version)} for this Windows user?"
+        : installed == version
+            ? $"GameTracker Agent {V(version)} is already installed. Install it again?"
+            : $"Update GameTracker Agent from {V(installed)} to {V(version)}? Your pairing and settings are kept.";
+
+    public static string InstallResult(Install.InstallResult r)
+    {
+        ArgumentNullException.ThrowIfNull(r);
+        var v = V(r.Version);
+        return r.Outcome switch
+        {
+            Install.InstallOutcome.Installed => $"GameTracker Agent {v} is installed. Find it in the Start menu.",
+            Install.InstallOutcome.Upgraded => $"GameTracker Agent is updated to {v}. Your pairing and settings are kept.",
+            Install.InstallOutcome.Reinstalled => $"GameTracker Agent {v} is installed again.",
+            Install.InstallOutcome.Downgrade => $"A newer GameTracker Agent ({V(r.Previous)}) is already installed. Nothing was changed.",
+            Install.InstallOutcome.AgentRunning => "GameTracker Agent is running. Quit it (right-click the tray icon, then Quit) and run the installer again. Nothing was changed.",
+            _ => "This installer is damaged. Download it again from GameTracker. Nothing was changed.",
+        };
+    }
+
+    public const string UninstallConfirm = "Remove GameTracker Agent from this computer? Your backups stay on the GameTracker server.";
+    public const string UninstallDataQuestion = "Also delete this computer's agent data (its pairing, settings and log)? Choose No to keep it for a later install.";
+    public const string UninstallRunning = "GameTracker Agent is running. Quit it (right-click the tray icon, then Quit) and try again. Nothing was removed.";
+    public const string UninstallDone = "GameTracker Agent is removed.";
+
     public static string Count(int n, string noun) => n == 1 ? $"1 {noun}" : $"{n} {noun}s";
 
     private static string Percent(double p) =>

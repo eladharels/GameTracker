@@ -163,6 +163,7 @@ services:
     volumes:
       # Same mount as production (MOB-40); the smoke test puts a stand-in file here.
       - ${SMOKE_DATA_DIR:-/tmp/gametracker-smoke-data}/apk:/usr/share/nginx/apk:ro
+      - ${SMOKE_DATA_DIR:-/tmp/gametracker-smoke-data}/agent-download:/usr/share/nginx/agent:ro
     security_opt:
       - no-new-privileges:true
     read_only: true
