@@ -80,11 +80,21 @@ public static class StatusText
     {
         ArgumentNullException.ThrowIfNull(a);
         if (a.Kind != ActivityKind.Idle || nextScanAt is not { } next) return Activity(a);
+        return $"Idle · next scan {Until(next, now)}";
+    }
+
+    /// <summary>
+    /// "in a moment", "in 12 min", "in 5 h": the ONE wording of a time still to come, used
+    /// for the next scan and the next scheduled backup alike, so the window never says
+    /// "soon" in one place and "in a moment" in another for the same distance.
+    /// </summary>
+    public static string Until(DateTimeOffset next, DateTimeOffset now)
+    {
         var d = next - now;
-        var when = d < TimeSpan.FromMinutes(1) ? "in a moment"
-            : d < TimeSpan.FromMinutes(90) ? $"in {Math.Max(1, (int)Math.Round(d.TotalMinutes))} min"
-            : $"in {(int)Math.Round(d.TotalHours)} h";
-        return $"Idle · next scan {when}";
+        if (d < TimeSpan.FromMinutes(1)) return "in a moment";
+        if (d < TimeSpan.FromMinutes(90))
+            return $"in {Math.Max(1, (long)Math.Round(d.TotalMinutes, MidpointRounding.AwayFromZero))} min";
+        return $"in {Math.Max(2, (long)Math.Round(d.TotalHours, MidpointRounding.AwayFromZero))} h";
     }
 
     public static BadgeShape Badge(StatusLevel level) => level switch
@@ -203,20 +213,32 @@ public static class StatusText
     // others by WindowXamlTests.
     public const string AutomaticHeading = "Automatic backups";
     public const string ScheduleLabel = "Sc_hedule";
+    public const string ScheduleListName = "Backup schedule";
     public const string ScheduleHelp =
-        "Every game with saves is backed up this often. Unchanged saves are not uploaded again.";
-    public const string AfterExitLabel = "_Back up a game a couple of minutes after it is closed";
+        "While the agent is running, every game with saves is backed up this often. Unchanged saves are not uploaded again.";
+    public const string AfterExitLabel = "_Back up a game after you close it";
     public const string AfterExitHelp =
-        "The agent notices a game is running when a program in its install folder is. Custom games are not watched.";
+        "About two minutes after you close it. A game counts as running while a program from its install folder is open. " +
+        "Custom games are not watched: the agent only knows their save folder.";
 
-    /// <summary>"Next scheduled backup: in 3 h", for the Settings card.</summary>
-    public static string NextScheduled(DateTimeOffset? next, DateTimeOffset now)
+    /// <summary>
+    /// The line under the schedule, for the Settings card. It only promises a time when a
+    /// backup can actually happen then: <paramref name="snapshot"/>'s NextScanAt is set only
+    /// while the run loop is scheduling (the same signal <see cref="Activity(AgentActivity, DateTimeOffset?, DateTimeOffset)"/>
+    /// reads), and a pass only starts while the server answers.
+    /// </summary>
+    public static string NextScheduled(DateTimeOffset? next, AgentSnapshot snapshot, DateTimeOffset now)
     {
+        ArgumentNullException.ThrowIfNull(snapshot);
         if (next is not { } n) return "Scheduled backups are off.";
-        var left = n - now;
-        if (left <= TimeSpan.FromMinutes(1)) return "Next scheduled backup: soon.";
-        if (left < TimeSpan.FromMinutes(90)) return $"Next scheduled backup: in {(int)Math.Round(left.TotalMinutes)} min.";
-        return $"Next scheduled backup: in {(int)Math.Round(left.TotalHours)} h.";
+        return snapshot.Connection switch
+        {
+            ConnectionState.NotPaired => "Scheduled backups start once this computer is paired.",
+            ConnectionState.TokenRevoked => "Scheduled backups stopped: this computer was unpaired on the server.",
+            _ when snapshot.NextScanAt is null => "Scheduled backups run while the agent is running.",
+            ConnectionState.Connected => $"Next scheduled backup: {Until(n, now)}.",
+            _ => "Scheduled backups run while the agent is connected to the server.",
+        };
     }
 
     public static string Status(GameStatus status) => status switch

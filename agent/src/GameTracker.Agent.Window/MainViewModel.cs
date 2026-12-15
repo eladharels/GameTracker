@@ -483,15 +483,19 @@ internal sealed class MainViewModel : ObservableObject
         get => _selectedSchedule;
         set
         {
-            if (value is null || !Set(ref _selectedSchedule, value)) return;
+            if (value is null || Equals(_selectedSchedule, value)) return;
             try
             {
+                // Saved FIRST: the list only moves once the file says so, as AfterExitBackups
+                // does. A failed save snaps the selection back to what is really in effect.
                 AgentSetup.SetSchedule(_files, value.Hours);
+                Set(ref _selectedSchedule, value);
                 SettingsError = null;
             }
             catch (Exception e) when (e is System.IO.IOException or UnauthorizedAccessException or System.IO.InvalidDataException)
             {
                 SettingsError = $"The schedule could not be saved: {e.Message}";
+                Notify(nameof(SelectedSchedule));
             }
             RenderSchedule();
         }
@@ -522,7 +526,8 @@ internal sealed class MainViewModel : ObservableObject
 
     private void RenderSchedule()
     {
-        NextScheduledText = StatusText.NextScheduled(_runtime.Service.NextScheduledBackupAt(_selectedSchedule.Hours), _clock.GetUtcNow());
+        NextScheduledText = StatusText.NextScheduled(
+            _runtime.Service.NextScheduledBackupAt(_selectedSchedule.Hours), _snapshot, _clock.GetUtcNow());
     }
 
     private AgentSettings? SafeSettings()

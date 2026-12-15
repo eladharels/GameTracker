@@ -51,6 +51,18 @@ public static class BackupSchedule
         throw new ArgumentException("A schedule is off, 1, 6, 12 or 24 (hours).");
     }
 
+    /// <summary>on/yes/true or off/no/false, any case; null for anything else.</summary>
+    public static bool? TryParseOnOff(string? text) => text?.Trim().ToLowerInvariant() switch
+    {
+        "on" or "yes" or "true" => true,
+        "off" or "no" or "false" => false,
+        _ => null,
+    };
+
+    /// <summary>What a person types for an on/off setting (the CLI). Throws for anything else.</summary>
+    public static bool ParseOnOff(string text, string option) =>
+        TryParseOnOff(text) ?? throw new ArgumentException($"{option} is on or off.");
+
     /// <summary>
     /// Is a scheduled backup due? Never run: yes (the first one runs after the first scan).
     /// The clock moved FORWARD (a sleep, a correction): one run, never one per missed period.

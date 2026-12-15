@@ -17,7 +17,8 @@ public interface IProcessLister
 }
 
 /// <summary>
-/// The processes of this session, by executable path only. The path comes from
+/// The processes of the CURRENT Windows session (the signed-in user's desktop; another
+/// user's session and the services' session 0 are left out), by executable path only. The path comes from
 /// QueryFullProcessImageNameW on a PROCESS_QUERY_LIMITED_INFORMATION handle: it asks the
 /// kernel for the image name and never reads the process's memory, its modules or its
 /// command line (Process.MainModule does read the target's memory, through its loader
@@ -30,12 +31,15 @@ public sealed class WindowsProcessLister : IProcessLister
 
     public IReadOnlyList<RunningProcess> List()
     {
+        int session;
+        using (var self = Process.GetCurrentProcess()) session = self.SessionId;
         var all = Process.GetProcesses();
         var list = new List<RunningProcess>(all.Length);
         foreach (var p in all)
         {
             try
             {
+                if (p.SessionId != session) continue;
                 list.Add(new RunningProcess(p.Id, ImagePath(p.Id)));
             }
             catch (Exception e) when (e is InvalidOperationException or Win32Exception)

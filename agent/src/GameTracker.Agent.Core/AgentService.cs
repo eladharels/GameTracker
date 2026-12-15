@@ -307,7 +307,7 @@ public sealed class AgentService : IDisposable
     /// <summary>Scans, records the result in state.json, and (when paired) reports it.</summary>
     public async Task<IReadOnlyList<DiscoveredGame>> ScanAsync(AgentApi? api, CancellationToken ct = default)
     {
-        await _work.WaitAsync(ct).ConfigureAwait(false);
+        await EnterWorkAsync(ct).ConfigureAwait(false);
         try
         {
             SetActivity(new AgentActivity(ActivityKind.Scanning, null, null));
@@ -475,7 +475,7 @@ public sealed class AgentService : IDisposable
     /// <summary>Backs up one game (by this agent's key) and uploads it when it changed.</summary>
     public async Task<BackupReport> BackupAsync(AgentApi api, string gameKey, string trigger, CancellationToken ct = default)
     {
-        await _work.WaitAsync(ct).ConfigureAwait(false);
+        await EnterWorkAsync(ct).ConfigureAwait(false);
         try
         {
             return await BackupLockedAsync(api, gameKey, trigger, ct).ConfigureAwait(false);
@@ -488,7 +488,7 @@ public sealed class AgentService : IDisposable
         }
     }
 
-    private async Task<BackupReport> BackupLockedAsync(AgentApi api, string gameKey, string trigger, CancellationToken ct)
+    private async Task<BackupReport> BackupLockedAsync(AgentApi api, string gameKey, string trigger, CancellationToken ct, StoredBackups? stored = null)
     {
         var state = _files.LoadState();
         if (!state.Games.TryGetValue(gameKey, out var game) || game.Name is null)
@@ -532,7 +532,8 @@ public sealed class AgentService : IDisposable
             // Automatic backups (AG-6) ask the same: a scheduled pass must not keep calling a
             // game "unchanged" for months after its only backup was deleted.
             if (zipSha == game.LastUploadedZipSha256
-                && (trigger == SaveTriggers.Manual || await StillStoredAsync(api, gameKey, game, ct).ConfigureAwait(false)))
+                && (trigger == SaveTriggers.Manual
+                    || await (stored is null ? StillStoredAsync(api, gameKey, game, ct) : stored.ContainsAsync(game.LastBackupId, ct)).ConfigureAwait(false)))
             {
                 game.Change = "Same";
                 return Record(state, gameKey, game, new BackupReport(gameKey, BackupOutcome.Unchanged, null), null);
@@ -545,13 +546,13 @@ public sealed class AgentService : IDisposable
                 // sending it again, or the server keeps the same backup twice.
                 if (game.PendingUploadSha256 == packed.Sha256)
                 {
-                    var stored = (await api.ListBackupsAsync(gameKey, ct).ConfigureAwait(false))
+                    var already = (await api.ListBackupsAsync(gameKey, ct).ConfigureAwait(false))
                         .FirstOrDefault(b => b.Sha256 == packed.Sha256 && b.GameKey == gameKey);
-                    if (stored is not null)
+                    if (already is not null)
                     {
-                        Uploaded(game, zipSha, stored);
+                        Uploaded(game, zipSha, already);
                         _log($"{game.Name} was already on the server (the answer to its last upload was lost); nothing was sent again.");
-                        return Record(state, gameKey, game, new BackupReport(gameKey, BackupOutcome.Uploaded, stored), null);
+                        return Record(state, gameKey, game, new BackupReport(gameKey, BackupOutcome.Uploaded, already), null);
                     }
                 }
                 game.PendingUploadSha256 = packed.Sha256;
@@ -638,7 +639,7 @@ public sealed class AgentService : IDisposable
     public async Task<RestoreReport> RestoreAsync(AgentApi api, long backupId, string? gameKey, long? commandId, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(api);
-        await _work.WaitAsync(ct).ConfigureAwait(false);
+        await EnterWorkAsync(ct).ConfigureAwait(false);
         try
         {
             return await RestoreLockedAsync(api, backupId, gameKey, commandId, ct).ConfigureAwait(false);
@@ -1182,7 +1183,10 @@ public sealed class AgentService : IDisposable
         {
             SingleReader = true,
             FullMode = BoundedChannelFullMode.DropWrite,
-        }, _ => _log("Too many requests are waiting; one was dropped (the web app will show it timed out)."));
+        }, Dropped);
+        Interlocked.Exchange(ref _commandsWaiting, 0);
+        // Before the worker exists: its first scan must not make a fresh pairing look upgraded.
+        SeedScheduleOnUpgrade();
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
         Task StartWorker() => Task.Run(() => WorkAsync(api, queue.Reader, stop.Token), CancellationToken.None);
         var worker = StartWorker();
@@ -1204,6 +1208,8 @@ public sealed class AgentService : IDisposable
                     var beat = await HeartbeatAsync(api, stop.Token).ConfigureAwait(false);
                     foreach (var c in beat.Commands)
                     {
+                        // Counted before the write: a dropped item is uncounted in Dropped.
+                        Interlocked.Increment(ref _commandsWaiting);
                         queue.Writer.TryWrite(new WorkItem(c));
                     }
                     if (DateTimeOffset.UtcNow >= nextScan)
@@ -1213,7 +1219,6 @@ public sealed class AgentService : IDisposable
                         queue.Writer.TryWrite(new WorkItem(null));
                         Raise();
                     }
-                    QueueAutomaticWork(queue.Writer);
                 }
                 catch (TokenRejectedException)
                 {
@@ -1225,6 +1230,7 @@ public sealed class AgentService : IDisposable
                     // HeartbeatAsync has already set the connection state the window shows.
                     _log($"Could not reach the server: {ApiException.Sanitize(e.Message)}");
                 }
+                QueueAutomaticWork(queue.Writer, Connection == ConnectionState.Connected);
                 await _wake.WaitAsync(HeartbeatEvery, stop.Token).ConfigureAwait(false);
             }
         }
@@ -1235,6 +1241,10 @@ public sealed class AgentService : IDisposable
         {
             Interlocked.Exchange(ref _nextScanTicks, 0);
             queue.Writer.TryComplete();
+            // What is left in the queue is abandoned with it: nothing is waiting any more.
+            Interlocked.Exchange(ref _commandsWaiting, 0);
+            Volatile.Write(ref _scheduledQueued, 0);
+            Volatile.Write(ref _afterExitQueued, 0);
             await stop.CancelAsync().ConfigureAwait(false);
             try
             {
@@ -1249,13 +1259,44 @@ public sealed class AgentService : IDisposable
 
     // ---------------------------------------------------------------- automatic backups (AG-6)
 
+    // Work waiting for the gate: commands queued for the worker (counted when queued, until
+    // the worker takes them), and host actions (the window, the CLI) blocked in
+    // EnterWorkAsync. An automatic pass gives way to either before each game, so a restore
+    // the web app asked for never waits out a long pass (Architect B1, AG-6 review).
+    private int _commandsWaiting;
+    private int _hostsWaiting;
+    // UTC ticks before which no automatic pass is queued: the server said 429 (Retry-After),
+    // or could not be reached, in the middle of one.
+    private long _automaticNotBeforeTicks;
+
+    /// <summary>How long no automatic pass is queued after one stopped on a server that
+    /// could not be reached, or a 429 without Retry-After.</summary>
+    public static readonly TimeSpan AutomaticBackoff = TimeSpan.FromMinutes(5);
+
+    internal bool ShouldYield => Volatile.Read(ref _commandsWaiting) > 0 || Volatile.Read(ref _hostsWaiting) > 0;
+
+    /// <summary>The gate, for everything but the automatic passes, counted while waiting.</summary>
+    private async Task EnterWorkAsync(CancellationToken ct)
+    {
+        Interlocked.Increment(ref _hostsWaiting);
+        try
+        {
+            await _work.WaitAsync(ct).ConfigureAwait(continueOnCapturedContext: false);
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _hostsWaiting);
+        }
+    }
+
     /// <summary>
-    /// Called by the run loop after each heartbeat: queues the scheduled pass when it is due,
-    /// looks at the running processes (every <see cref="ProcessPollInterval"/>), and queues
-    /// the after-exit pass for games closed long enough ago. Queued, never run here: the
-    /// worker runs them one at a time, behind the web app's commands.
+    /// Called by the run loop on every iteration, whether or not the heartbeat got through:
+    /// looks at the running processes (every <see cref="ProcessPollEvery"/>), so a game closed
+    /// while the server is unreachable is still backed up later; then, while connected,
+    /// queues the scheduled pass when due and the after-exit pass when a game is waiting.
+    /// Queued, never run here: the worker runs them one at a time.
     /// </summary>
-    private void QueueAutomaticWork(ChannelWriter<WorkItem> writer)
+    private void QueueAutomaticWork(ChannelWriter<WorkItem> writer, bool connected)
     {
         AgentSettings settings;
         try
@@ -1268,23 +1309,71 @@ public sealed class AgentService : IDisposable
         }
         var now = Clock.GetUtcNow();
         var view = View();
+        ObserveProcesses(settings, view, now);
+        WriteScheduleReset();
 
-        if (Volatile.Read(ref _scheduledQueued) == 0)
+        if (!connected || now.UtcTicks < Interlocked.Read(ref _automaticNotBeforeTicks)) return;
+
+        if (settings.ScheduleHours is not null && Volatile.Read(ref _scheduledQueued) == 0)
         {
             var decision = BackupSchedule.Evaluate(EffectiveLastScheduled(view), settings.ScheduleHours, now);
             if (decision.ResetLast is { } reset)
             {
-                Interlocked.Exchange(ref _scheduleResetTicks, reset.UtcTicks);
-                _log("The clock went back past the last scheduled backup; the schedule starts again from now.");
+                MarkScheduled(reset, "The clock went back past the last scheduled backup; the schedule starts again from now.");
             }
-            if (decision.Due && Interlocked.CompareExchange(ref _scheduledQueued, 1, 0) == 0
-                && !writer.TryWrite(new WorkItem(null, AutoWork.Scheduled)))
+            // DropWrite: a full queue drops the item in the channel's callback, which clears the flag.
+            if (decision.Due && Interlocked.CompareExchange(ref _scheduledQueued, 1, 0) == 0)
             {
-                Volatile.Write(ref _scheduledQueued, 0);
+                writer.TryWrite(new WorkItem(null, AutoWork.Scheduled));
             }
         }
 
-        if (!settings.AfterExitEnabled || Processes is null)
+        bool any;
+        lock (_afterExitDue) any = _afterExitDue.Count > 0;
+        if (any && settings.AfterExitEnabled && Interlocked.CompareExchange(ref _afterExitQueued, 1, 0) == 0)
+        {
+            writer.TryWrite(new WorkItem(null, AutoWork.AfterExit));
+        }
+    }
+
+    /// <summary>
+    /// An agent updated from a version without schedules must not back up every game the
+    /// moment it starts (AG-6 review): when the state shows an install that ran before (a
+    /// scan, or any backup) but no scheduled pass, the first one is one period from now. A
+    /// fresh pairing has neither, and backs up at the first due time. Run by RunAsync before
+    /// its worker starts, so the first scan cannot be mistaken for an earlier install.
+    /// </summary>
+    private void SeedScheduleOnUpgrade()
+    {
+        StateView view;
+        try
+        {
+            view = View();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            return;
+        }
+        if (view.LastScheduledBackupAt is not null || Interlocked.Read(ref _scheduleResetTicks) != 0) return;
+        if (view.LastScanAt is null && !view.Games.Any(g => g.LastBackupAt is not null)) return;
+        MarkScheduled(Clock.GetUtcNow(), "Scheduled backups start one period from now (this agent was set up before they existed).");
+    }
+
+    /// <summary>When automatic passes may be queued again after a 429 or an unreachable server; null: now.</summary>
+    internal DateTimeOffset? AutomaticNotBefore
+    {
+        get
+        {
+            var t = Interlocked.Read(ref _automaticNotBeforeTicks);
+            return t == 0 ? null : new DateTimeOffset(t, TimeSpan.Zero);
+        }
+    }
+
+    /// <summary>Lists processes while either automatic backup is on: after-exit needs the
+    /// exits, and the scheduled pass needs to know which games are running (it skips them).</summary>
+    private void ObserveProcesses(AgentSettings settings, StateView view, DateTimeOffset now, bool fresh = false)
+    {
+        if (Processes is null || (!settings.AfterExitEnabled && settings.ScheduleHours is null))
         {
             lock (_afterExitDue)
             {
@@ -1293,36 +1382,71 @@ public sealed class AgentService : IDisposable
             }
             return;
         }
-        if (now - _lastProcessPoll >= ProcessPollEvery || now < _lastProcessPoll)
+        if (!fresh && now - _lastProcessPoll < ProcessPollEvery && now >= _lastProcessPoll) return;
+        _lastProcessPoll = now;
+        IReadOnlyList<RunningProcess> running;
+        try
         {
-            _lastProcessPoll = now;
-            IReadOnlyList<RunningProcess>? running = null;
-            try
-            {
-                running = Processes.List();
-            }
-            catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception or UnauthorizedAccessException)
-            {
-                _log($"Could not list running programs: {e.Message}");
-            }
-            if (running is not null)
-            {
-                lock (_afterExitDue)
-                {
-                    foreach (var key in AfterExit.Observe(now, running, view.InstallDirs)) _afterExitDue.Add(key);
-                }
-            }
+            running = Processes.List();
         }
-        bool any;
-        lock (_afterExitDue) any = _afterExitDue.Count > 0;
-        if (any && Interlocked.CompareExchange(ref _afterExitQueued, 1, 0) == 0
-            && !writer.TryWrite(new WorkItem(null, AutoWork.AfterExit)))
+        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception or UnauthorizedAccessException)
         {
-            Volatile.Write(ref _afterExitQueued, 0);
+            _log($"Could not list running programs: {e.Message}");
+            return;
+        }
+        lock (_afterExitDue)
+        {
+            var due = AfterExit.Observe(now, running, view.InstallDirs);
+            if (settings.AfterExitEnabled) _afterExitDue.UnionWith(due);
+            else _afterExitDue.Clear();
         }
     }
 
-    /// <summary>The last scheduled pass, or when the period restarted after the clock went back.</summary>
+    private HashSet<string> RunningGames()
+    {
+        lock (_afterExitDue) return [.. AfterExit.Running];
+    }
+
+    /// <summary>Starts the schedule's period at <paramref name="at"/>: at once in memory, and
+    /// in state.json when the gate is free (otherwise the next pass writes it).</summary>
+    private void MarkScheduled(DateTimeOffset at, string log)
+    {
+        Interlocked.Exchange(ref _scheduleResetTicks, at.UtcTicks);
+        Volatile.Write(ref _resetUnwritten, true);
+        _log(log);
+        WriteScheduleReset();
+    }
+
+    // A period restart (MarkScheduled) not yet in state.json: the gate was busy.
+    private bool _resetUnwritten;
+
+    /// <summary>Writes the period restart to state.json when the gate is free; otherwise the
+    /// loop tries again next heartbeat (and a finished pass writes its own time anyway).</summary>
+    private void WriteScheduleReset()
+    {
+        if (!Volatile.Read(ref _resetUnwritten) || !_work.Wait(0)) return;
+        try
+        {
+            var reset = Interlocked.Read(ref _scheduleResetTicks);
+            if (reset != 0)
+            {
+                var state = _files.LoadState();
+                state.LastScheduledBackupAt = new DateTimeOffset(reset, TimeSpan.Zero);
+                SaveState(state);
+            }
+            Volatile.Write(ref _resetUnwritten, false);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // Kept in memory; tried again next heartbeat.
+        }
+        finally
+        {
+            _work.Release();
+        }
+    }
+
+    /// <summary>The last scheduled pass, or when the period restarted (clock went back, upgrade).</summary>
     private DateTimeOffset? EffectiveLastScheduled(StateView view)
     {
         var reset = Interlocked.Read(ref _scheduleResetTicks);
@@ -1336,28 +1460,47 @@ public sealed class AgentService : IDisposable
     public DateTimeOffset? NextScheduledBackupAt(int? hours) =>
         BackupSchedule.NextDue(EffectiveLastScheduled(View()), hours, Clock.GetUtcNow());
 
-    /// <summary>What an automatic pass did.</summary>
-    internal enum AutoOutcome { Ran, Busy, Off }
+    /// <summary>What an automatic pass did. CutShort: it stopped part way (other work was
+    /// waiting, or the server said 429 or could not be reached) and the rest stays due.</summary>
+    internal enum AutoOutcome { Ran, Busy, Off, CutShort }
 
     /// <summary>
-    /// The scheduled pass: every game with saves, trigger <c>scheduled</c>, unchanged ones
-    /// skipped (while their last backup is still on the server). Never waits for the work
-    /// gate: a backup, scan or restore holding it means "not now", and the run loop asks
-    /// again at the next heartbeat. One game failing is recorded on that game and the rest go on.
+    /// The scheduled pass: every game with saves that is not running now, trigger
+    /// <c>scheduled</c>. Unchanged saves are skipped while their last backup is in the
+    /// server's list, fetched ONCE per pass (the per-owner transfer budget is shared with
+    /// downloads and deletes). Never waits for the gate: a backup, scan or restore holding it
+    /// means "not now". The pass is recorded only when it went through to the end.
     /// </summary>
     internal async Task<AutoOutcome> RunScheduledBackupsAsync(AgentApi api, CancellationToken ct)
     {
-        if (_files.LoadSettings().ScheduleHours is null) return AutoOutcome.Off;
+        var settings = _files.LoadSettings();
+        if (settings.ScheduleHours is null) return AutoOutcome.Off;
         if (!await _work.WaitAsync(0, ct).ConfigureAwait(false)) return AutoOutcome.Busy;
         try
         {
-            var keys = WithSaves(_files.LoadState(), null);
-            var (uploaded, unchanged, failed) = await BackupEachAsync(api, keys, SaveTriggers.Scheduled, ct).ConfigureAwait(false);
+            // Looked at now, not at the last poll: the scan just before may have found the
+            // install folder that tells which games are running.
+            ObserveProcesses(settings, View(), Clock.GetUtcNow(), fresh: true);
+            var running = RunningGames();
+            var all = WithSaves(_files.LoadState(), null);
+            var keys = all.Where(k => !running.Contains(k)).ToList();
+            var pass = await BackupGamesAsync(api, keys, SaveTriggers.Scheduled, automatic: true, ct).ConfigureAwait(false);
+            if (pass.Stopped is not null)
+            {
+                _log($"The scheduled backup stopped after {pass.Results.Count} of {keys.Count} games: {pass.Stopped}. It will go on later.");
+                return AutoOutcome.CutShort;
+            }
             var state = _files.LoadState();
             state.LastScheduledBackupAt = Clock.GetUtcNow();
             Interlocked.Exchange(ref _scheduleResetTicks, 0);
+            Volatile.Write(ref _resetUnwritten, false);
             SaveState(state);
-            _log($"Scheduled backup: {uploaded} uploaded, {unchanged} unchanged" + (failed > 0 ? $", {failed} failed." : "."));
+            var uploaded = pass.Results.Count(r => r.Report?.Outcome == BackupOutcome.Uploaded);
+            var failed = pass.Results.Count(r => r.Error is not null);
+            var skipped = all.Count - keys.Count;
+            _log($"Scheduled backup: {uploaded} uploaded, {pass.Results.Count - uploaded - failed} unchanged"
+                 + (failed > 0 ? $", {failed} failed" : "")
+                 + (skipped > 0 ? $", {skipped} skipped while running (backed up when closed)" : "") + ".");
             return AutoOutcome.Ran;
         }
         finally
@@ -1369,7 +1512,7 @@ public sealed class AgentService : IDisposable
     }
 
     /// <summary>The after-exit pass: the games closed at least the detector's delay ago,
-    /// trigger <c>after_exit</c>. Busy keeps them due for the next heartbeat.</summary>
+    /// trigger <c>after_exit</c>. Busy, or cut short, keeps the rest due.</summary>
     internal async Task<AutoOutcome> RunAfterExitBackupsAsync(AgentApi api, CancellationToken ct)
     {
         if (!_files.LoadSettings().AfterExitEnabled)
@@ -1386,11 +1529,17 @@ public sealed class AgentService : IDisposable
                 due = [.. _afterExitDue];
                 _afterExitDue.Clear();
             }
+            // Started again since: its next exit is the one that counts.
+            due.ExceptWith(RunningGames());
             var state = _files.LoadState();
             var keys = WithSaves(state, due);
             foreach (var key in keys) _log($"{state.Games[key].Name} was closed; backing up its saves.");
-            await BackupEachAsync(api, keys, SaveTriggers.AfterExit, ct).ConfigureAwait(false);
-            return AutoOutcome.Ran;
+            var pass = await BackupGamesAsync(api, keys, SaveTriggers.AfterExit, automatic: true, ct).ConfigureAwait(false);
+            if (pass.Stopped is null) return AutoOutcome.Ran;
+            var done = pass.Results.Select(r => r.Key).Where(k => k != pass.Unfinished).ToHashSet(StringComparer.Ordinal);
+            lock (_afterExitDue) _afterExitDue.UnionWith(keys.Where(k => !done.Contains(k)));
+            _log($"The after-exit backup stopped: {pass.Stopped}. It will go on later.");
+            return AutoOutcome.CutShort;
         }
         finally
         {
@@ -1414,29 +1563,73 @@ public sealed class AgentService : IDisposable
             .Select(kv => kv.Key)
             .ToList();
 
-    /// <summary>Backs each game up under the gate the caller holds. A revoked token or a
-    /// cancel stops the pass; anything else is recorded on that game (BackupLockedAsync
-    /// does) and the next game goes on.</summary>
-    private async Task<(int Uploaded, int Unchanged, int Failed)> BackupEachAsync(
-        AgentApi api, IReadOnlyList<string> keys, string trigger, CancellationToken ct)
+    /// <summary>
+    /// Backs several games up, one after another: the ONE loop behind the window's "Back up
+    /// selected" and both automatic passes (Architect N5). A manual run takes the gate per game,
+    /// so a command can run between two of its games; an automatic pass holds the gate its
+    /// caller took and gives way before each game when other work waits. One game failing is
+    /// recorded on it and the next goes on, except that an automatic pass stops on a 429 or an
+    /// unreachable server (and asks no more until Retry-After). A revoked token or a cancel
+    /// stops either.
+    /// </summary>
+    public async Task<IReadOnlyList<(string Key, BackupReport? Report, string? Error)>> BackupManyAsync(
+        AgentApi api, IReadOnlyList<string> gameKeys, CancellationToken ct = default)
     {
-        int uploaded = 0, unchanged = 0, failed = 0;
+        ArgumentNullException.ThrowIfNull(gameKeys);
+        var pass = await BackupGamesAsync(api, gameKeys.Distinct(StringComparer.Ordinal).ToList(), SaveTriggers.Manual, automatic: false, ct)
+            .ConfigureAwait(false);
+        return pass.Results;
+    }
+
+    /// <summary>Stopped: why the pass ended early, or null. Unfinished: the game it stopped ON
+    /// (a 429 or an unreachable server), which is still due, unlike one that failed for itself.</summary>
+    private sealed record PassResult(List<(string Key, BackupReport? Report, string? Error)> Results, string? Stopped, string? Unfinished = null);
+
+    private async Task<PassResult> BackupGamesAsync(AgentApi api, IReadOnlyList<string> keys, string trigger, bool automatic, CancellationToken ct)
+    {
+        var results = new List<(string Key, BackupReport? Report, string? Error)>();
+        var stored = automatic ? new StoredBackups(api) : null;
         foreach (var key in keys)
         {
             ct.ThrowIfCancellationRequested();
+            if (automatic && ShouldYield) return new PassResult(results, "other work is waiting");
             try
             {
-                var report = await BackupLockedAsync(api, key, trigger, ct).ConfigureAwait(false);
-                if (report.Outcome == BackupOutcome.Uploaded) uploaded++;
-                else unchanged++;
+                var report = automatic
+                    ? await BackupLockedAsync(api, key, trigger, ct, stored).ConfigureAwait(false)
+                    : await BackupAsync(api, key, trigger, ct).ConfigureAwait(false);
+                results.Add((key, report, null));
             }
             catch (Exception e) when (e is not TokenRejectedException and not OutOfMemoryException
                                            && !(e is OperationCanceledException && ct.IsCancellationRequested))
             {
-                failed++;
+                results.Add((key, null, ApiException.Sanitize(e.Message)));
+                if (automatic && Uploader.IsTransient(e))
+                {
+                    var wait = (e as ApiException)?.RetryAfter ?? AutomaticBackoff;
+                    if (wait > TimeSpan.FromHours(1)) wait = TimeSpan.FromHours(1);
+                    Interlocked.Exchange(ref _automaticNotBeforeTicks, (Clock.GetUtcNow() + wait).UtcTicks);
+                    return new PassResult(results, e is ApiException { Status: System.Net.HttpStatusCode.TooManyRequests }
+                        ? "the server asked the agent to slow down" : "the server could not be reached", key);
+                }
             }
         }
-        return (uploaded, unchanged, failed);
+        return new PassResult(results, null);
+    }
+
+    /// <summary>The server's list of this owner's backups, fetched once per pass, on first
+    /// need. Capped at 500 by the server: a backup missing from it is uploaded again, and the
+    /// server answers that with the backup it already has.</summary>
+    private sealed class StoredBackups(AgentApi api)
+    {
+        private HashSet<long>? _ids;
+
+        public async Task<bool> ContainsAsync(long? id, CancellationToken ct)
+        {
+            if (id is not { } wanted) return false;
+            _ids ??= (await api.ListBackupsAsync(null, ct).ConfigureAwait(false)).Select(b => b.Id).ToHashSet();
+            return _ids.Contains(wanted);
+        }
     }
 
     /// <summary>One unit of queued work: a command from the web app, or (Command null) the
@@ -1446,10 +1639,37 @@ public sealed class AgentService : IDisposable
 
     private enum AutoWork { Scan, Scheduled, AfterExit }
 
+    /// <summary>The queue was full (DropWrite): undo the bookkeeping for that item, so its
+    /// flag is not left set for ever, and say which one it was.</summary>
+    private void Dropped(WorkItem item)
+    {
+        if (item.Command is not null)
+        {
+            Interlocked.Decrement(ref _commandsWaiting);
+            _log("Too many requests are waiting; one from the web app was dropped (it will show as timed out).");
+            return;
+        }
+        switch (item.Auto)
+        {
+            case AutoWork.Scheduled:
+                Volatile.Write(ref _scheduledQueued, 0);
+                _log("The agent is busy; the scheduled backup will be tried at a later heartbeat.");
+                break;
+            case AutoWork.AfterExit:
+                Volatile.Write(ref _afterExitQueued, 0);
+                _log("The agent is busy; the after-exit backup will be tried at a later heartbeat.");
+                break;
+            default:
+                _log("The agent is busy; the scheduled scan was skipped this time.");
+                break;
+        }
+    }
+
     private async Task WorkAsync(AgentApi api, ChannelReader<WorkItem> reader, CancellationToken ct)
     {
         await foreach (var item in reader.ReadAllAsync(ct).ConfigureAwait(false))
         {
+            if (item.Command is not null) Interlocked.Decrement(ref _commandsWaiting);
             try
             {
                 if (item.Command is null && item.Auto == AutoWork.Scheduled)

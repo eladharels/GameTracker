@@ -376,40 +376,75 @@ Every phase: CISO and Architect review; UI/UX for the web app and the agent wind
 - **Scope.** The agent half of phase 6: scheduled and after-exit backups. Retention, the
   adjustable quota and pinning are the server's half (same phase); the installer and signed
   auto-update (R6) are part 2.
-- **Scheduled backups**: `settings.json` `backupSchedule`, one of off/1/6/12/24 hours, daily by
-  default. The run loop checks after every heartbeat (`BackupSchedule.Evaluate`); a due pass is
-  QUEUED on the same worker as the web app's commands, behind them. A pass is every game with
-  saves, trigger `scheduled`. `state.json` `lastScheduledBackupAt` is written when a pass ends,
-  so a restart is not a new run. A clock moved forward gives one pass, never one per missed
-  period; a clock moved back past the last run restarts the period from now (in memory; the
-  next pass writes it).
-- **"Unchanged" now asks the server for every automatic backup**, as it did for the safety
-  backup: equal to the last upload AND that upload still listed. A manual backup keeps the old
-  rule (the owner asked for that one and sees its answer).
-- **After-exit backups**: `afterExitBackups`, on by default. The loop lists processes at most
-  every 30 s (`IProcessLister`; on Windows `QueryFullProcessImageNameW` on a
-  `PROCESS_QUERY_LIMITED_INFORMATION` handle). Plan said `Process.MainModule`; not used,
-  because it reads the target's memory (its loader data), and the requirement was never to.
-  `AfterExitDetector` (pure, clock passed in) marks a game running while any process's
-  executable is inside its install folder (whole segments, case-insensitive, deepest folder
-  wins); the game is due two minutes after its last process ends; a relaunch inside that
-  cancels it. Watched: games with an install folder (not custom games) and with saves; a folder
-  that is a drive or one level under it is never watched.
-- **Never during other work**: both passes take the work gate with a zero timeout. A backup,
-  scan or restore holding it (from the window, the CLI or a command) means "not now": the
-  scheduled pass stays due, the closed games stay due, and the loop asks again next heartbeat.
+- **Defaults.** Scheduled backups DAILY; after-exit backups ON, which means the agent lists the
+  running programs' paths while it runs (below). Both are owner decisions recorded here because
+  an upgrade turns them on without the owner touching anything.
+- **Scheduled backups**: `settings.json` `backupSchedule`, one of off/1/6/12/24 hours. The run
+  loop checks after every heartbeat (`BackupSchedule.Evaluate`); a due pass is QUEUED on the
+  same worker as the web app's commands, never run on the loop. A pass is every game with saves
+  that is not running, trigger `scheduled`. `state.json` `lastScheduledBackupAt` is written when
+  a pass ENDS, and only a pass that went through to the end is recorded, so a restart is not a
+  new run and a pass cut short stays due. A clock moved forward gives one pass, never one per
+  missed period; a clock moved back past the last run restarts the period from now, written to
+  `state.json` at once (when the gate is free; otherwise by the next pass).
+- **Upgrade seeding.** An agent whose state shows an earlier install (a scan, or any backup)
+  but no `lastScheduledBackupAt` writes "now" there when its run loop starts, before its worker
+  exists: updating from a version without schedules must not back up every game at once. A
+  fresh pairing has neither and backs up at the first due time (after its first scan).
+- **"Unchanged" asks the server for every automatic backup**, as it did for the safety backup:
+  equal to the last upload AND that upload still listed. The list is fetched ONCE per pass
+  (`GET /api/v2/agent/backups` with no game, capped at 500 by the server), not once per game:
+  the per-owner budget is shared with downloads and deletes. A backup missing from the capped
+  list is simply uploaded again; the server answers a completion equal to this computer's
+  newest backup of the game with that backup, so nothing is stored twice. A manual backup keeps
+  the old rule (the owner asked for that one and sees its answer).
+- **The server pushing back.** A 429 or an unreachable server (`Uploader.IsTransient`) in an
+  automatic pass stops it at once: nothing more is sent, the pass is not recorded, the games
+  not done stay due, and no automatic pass is queued until the 429's `Retry-After` (else 5
+  minutes; at most an hour). A game failing for itself (Ludusavi, a 4xx) is recorded on the
+  game and the pass goes on.
+- **After-exit backups**: `afterExitBackups`. The loop lists processes at most once per
+  heartbeat (every 30 s), on EVERY iteration, also when the heartbeat failed, so a game closed
+  while the server is unreachable is still backed up once it answers. `IProcessLister`; on
+  Windows `QueryFullProcessImageNameW` on a `PROCESS_QUERY_LIMITED_INFORMATION` handle, for the
+  processes of the agent's own Windows session only (other users' sessions and session 0 are
+  never looked at). Plan said `Process.MainModule`; not used, because it reads the target's
+  memory (its loader data), and the requirement was never to. `AfterExitDetector` (pure, clock
+  passed in) marks a game running while any process's executable is inside its install folder
+  (whole segments, case-insensitive, deepest folder wins); the game is due two minutes after
+  its last process ends; a relaunch inside that cancels it. Watched: games with an install
+  folder (not custom games) and with saves; a folder that is a drive or one level under it is
+  never watched. Processes are listed while EITHER setting is on, because the scheduled pass
+  skips running games (a save being written is not a backup) and looks at the processes afresh
+  when it starts; with both off nothing is listed.
+- **The work gate and who can hold it.** One gate (`_work`) for scans, backups and restores,
+  held by the window's and CLI's actions, by commands from the web app, and by the automatic
+  passes. Both passes take it with a zero timeout: anything holding it means "not now", and the
+  loop asks again next heartbeat. Once running, a pass GIVES WAY between two games when a
+  command is queued for the worker or a host action is waiting for the gate (both counted), so
+  neither a restore from the web nor a click in the window waits out a long pass. The window's
+  "Back up selected" and both passes are one loop (`BackupGamesAsync`); the manual one takes the
+  gate per game.
 - **Settings are lenient**: both fields read through converters that turn a damaged value into
   null (the default), so a hand-edited `"backupSchedule": {}` does not make `settings.json`
   unreadable (which, by design, stops the agent from saving anything else to it).
-- **The window**: an *Automatic backups* card in Settings: the five choices as the same pill
-  list the accent uses (a WPF ComboBox would need a full template to follow the dark theme),
-  the next due time, and the after-exit check box. Words in `StatusText`.
+  `afterExitBackups` also reads the text `"on"`/`"off"` (and true/false, yes/no).
+- **The window**: an *Automatic backups* card in Settings, above Appearance: the five choices as
+  the same pill list the accent uses (a WPF ComboBox would need a full template to follow the
+  dark theme), a line on when the next pass is due, and the after-exit check box. That line
+  promises a time only while one can be kept: not paired, the loop not running, or the server
+  unreachable each say so instead. A schedule that fails to save snaps back. Words in
+  `StatusText`, one wording for every "in N min/h".
 - **CLI**: `gt-agent config [--schedule off|1|6|12|24] [--after-exit on|off]`. With no option it
-  only reads, and runs beside the window.
+  only reads, and runs beside the window; with options it needs the lock, so while the window
+  runs, its Settings are the place.
 - **Tests**: the schedule math (choices, damaged values, forward and backward clock jumps), the
   detector (delay, relaunch, two processes, whole-segment matching, broad folders), the passes
-  on a real `AgentService` (unchanged versus deleted, one failure, off, Busy during a restore
-  and during a backup), and the loop end to end (one pass, no re-run after a restart, the
-  clock-back restart, a game closed). `agent.yml` turns them off for the existing steps, then
-  runs a real scheduled pass and a restart that must not repeat it.
+  on a real `AgentService` (unchanged versus deleted, one list request per pass, a 429 part way,
+  an unreachable server, giving way to the window and to a command, one failure, off, Busy
+  during a restore and during a backup), and the loop end to end (one pass, no re-run after a
+  restart, the clock-back restart persisted, the upgrade seed versus a fresh pairing, a running
+  game skipped with after-exit off, a game closed, one closed while offline). `agent.yml` turns
+  them off for the existing steps, then runs a real scheduled pass (backdating the upgrade
+  seed) and a restart that must not repeat it.
 

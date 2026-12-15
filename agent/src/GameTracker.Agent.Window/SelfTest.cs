@@ -123,7 +123,12 @@ internal static class SelfTest
             vm.AfterExitBackups = true;
             Check(files.LoadSettings() is { ScheduleHours: 24, AfterExitEnabled: true } && vm.NextScheduledText.StartsWith("Next scheduled backup", StringComparison.Ordinal),
                 "the automatic-backup settings are kept");
-            Shot("4c-settings-automatic", connected with { Activity = AgentActivity.Idle }, paired, MainViewModel.SettingsTab);
+            // The card sits below the fold: scroll it into view, or the shot shows the pairing card again.
+            Shot("4c-settings-automatic", connected with { Activity = AgentActivity.Idle }, paired, MainViewModel.SettingsTab,
+                () => { Flush(window); window.AutomaticCard.BringIntoView(); });
+            vm.Render(connected with { Connection = ConnectionState.CannotReachServer, Activity = AgentActivity.Idle }, paired);
+            Check(vm.NextScheduledText == "Scheduled backups run while the agent is connected to the server.",
+                "no backup time is promised while the server cannot be reached");
             Shot("5-overview-unreachable", connected with
             {
                 Connection = ConnectionState.CannotReachServer,

@@ -92,10 +92,57 @@ public class BackupScheduleTests
     {
         Assert.Equal(["Off", "Every hour", "Every 6 hours", "Every 12 hours", "Once a day"],
             BackupSchedule.Choices.Select(Presentation.StatusText.Schedule));
-        Assert.Equal("Scheduled backups are off.", Presentation.StatusText.NextScheduled(null, Now));
-        Assert.Equal("Next scheduled backup: soon.", Presentation.StatusText.NextScheduled(Now, Now));
-        Assert.Equal("Next scheduled backup: in 45 min.", Presentation.StatusText.NextScheduled(Now.AddMinutes(45), Now));
-        Assert.Equal("Next scheduled backup: in 5 h.", Presentation.StatusText.NextScheduled(Now.AddHours(5), Now));
+        var running = Snap(ConnectionState.Connected, Now);
+        Assert.Equal("Scheduled backups are off.", Presentation.StatusText.NextScheduled(null, running, Now));
+        Assert.Equal("Next scheduled backup: in a moment.", Presentation.StatusText.NextScheduled(Now, running, Now));
+        Assert.Equal("Next scheduled backup: in 1 min.", Presentation.StatusText.NextScheduled(Now.AddSeconds(61), running, Now));
+        Assert.Equal("Next scheduled backup: in 45 min.", Presentation.StatusText.NextScheduled(Now.AddMinutes(45), running, Now));
+        Assert.Equal("Next scheduled backup: in 5 h.", Presentation.StatusText.NextScheduled(Now.AddHours(5), running, Now));
+    }
+
+    private static AgentSnapshot Snap(ConnectionState c, DateTimeOffset? nextScanAt) =>
+        new(c, null, null, null, new HeartbeatSummary(0, 0, 0, 0, 0, new Dictionary<string, int>()), [], null, [], AgentActivity.Idle, null, nextScanAt);
+
+    [Theory]
+    [InlineData(ConnectionState.NotPaired, true, "Scheduled backups start once this computer is paired.")]
+    [InlineData(ConnectionState.TokenRevoked, true, "Scheduled backups stopped: this computer was unpaired on the server.")]
+    [InlineData(ConnectionState.Connected, false, "Scheduled backups run while the agent is running.")]
+    [InlineData(ConnectionState.Connecting, false, "Scheduled backups run while the agent is running.")]
+    [InlineData(ConnectionState.CannotReachServer, true, "Scheduled backups run while the agent is connected to the server.")]
+    [InlineData(ConnectionState.Connecting, true, "Scheduled backups run while the agent is connected to the server.")]
+    public void No_time_is_promised_when_no_backup_can_run_then(ConnectionState c, bool loopRunning, string expected) =>
+        Assert.Equal(expected, Presentation.StatusText.NextScheduled(Now, Snap(c, loopRunning ? Now : null), Now));
+
+    [Fact]
+    public void The_scan_and_the_schedule_word_the_same_distance_the_same_way()
+    {
+        foreach (var d in new[] { TimeSpan.Zero, TimeSpan.FromSeconds(59), TimeSpan.FromSeconds(61), TimeSpan.FromMinutes(12.5),
+                     TimeSpan.FromMinutes(89), TimeSpan.FromMinutes(90), TimeSpan.FromHours(5.5) })
+        {
+            var until = Presentation.StatusText.Until(Now + d, Now);
+            Assert.Equal($"Idle · next scan {until}", Presentation.StatusText.Activity(AgentActivity.Idle, Now + d, Now));
+            Assert.Equal($"Next scheduled backup: {until}.", Presentation.StatusText.NextScheduled(Now + d, Snap(ConnectionState.Connected, Now), Now));
+        }
+        Assert.Equal("in 13 min", Presentation.StatusText.Until(Now.AddMinutes(12.5), Now));   // half away from zero
+        Assert.Equal("in 2 h", Presentation.StatusText.Until(Now.AddMinutes(90), Now));
+        Assert.Equal("in 6 h", Presentation.StatusText.Until(Now.AddHours(5.5), Now));
+    }
+
+    [Theory]
+    [InlineData("on", true)]
+    [InlineData(" YES ", true)]
+    [InlineData("True", true)]
+    [InlineData("off", false)]
+    [InlineData("no", false)]
+    [InlineData("FALSE", false)]
+    [InlineData("maybe", null)]
+    [InlineData("", null)]
+    [InlineData(null, null)]
+    public void On_and_off_as_a_person_types_them(string? text, bool? expected)
+    {
+        Assert.Equal(expected, BackupSchedule.TryParseOnOff(text));
+        if (expected is { } e) Assert.Equal(e, BackupSchedule.ParseOnOff(text!, "--after-exit"));
+        else if (text is not null) Assert.Throws<ArgumentException>(() => BackupSchedule.ParseOnOff(text, "--after-exit"));
     }
 }
 
@@ -122,7 +169,10 @@ public class AutomationSettingsTests
     }
 
     [Theory]
-    [InlineData("""{"server":"https://gt.example","backupSchedule":{"every":6},"afterExitBackups":"yes"}""", 24, true)]
+    [InlineData("""{"server":"https://gt.example","backupSchedule":{"every":6},"afterExitBackups":"maybe"}""", 24, true)]
+    [InlineData("""{"server":"https://gt.example","afterExitBackups":"false"}""", 24, false)]
+    [InlineData("""{"server":"https://gt.example","afterExitBackups":"off"}""", 24, false)]
+    [InlineData("""{"server":"https://gt.example","afterExitBackups":"on"}""", 24, true)]
     [InlineData("""{"server":"https://gt.example","backupSchedule":[1,2],"afterExitBackups":0}""", 24, true)]
     [InlineData("""{"server":"https://gt.example","backupSchedule":12,"afterExitBackups":false}""", 12, false)]
     [InlineData("""{"server":"https://gt.example","backupSchedule":"fortnightly","afterExitBackups":null}""", 24, true)]
@@ -143,6 +193,16 @@ public class AutomationSettingsTests
 
 public class AfterExitDetectorTests
 {
+    [WindowsFact]
+    public void The_windows_lister_finds_this_very_process_by_its_path()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var self = Environment.ProcessPath!;
+        var listed = new WindowsProcessLister().List();
+        Assert.Contains(listed, p => p.Id == Environment.ProcessId
+                                     && string.Equals(p.ExePath, self, StringComparison.OrdinalIgnoreCase));
+    }
+
     private static readonly DateTimeOffset T0 = new(2026, 12, 15, 20, 0, 0, TimeSpan.Zero);
     private const string Doom = @"D:\Games\Doom";
     private static readonly Dictionary<string, string> Dirs = new(StringComparer.Ordinal)
@@ -468,5 +528,246 @@ public class AutomaticBackupServiceTests
         rig.Processes.Set();   // closed
         await rig.RunUntil(() => rig.Uploads("after_exit") == 1);
         Assert.Contains(rig.Log, l => l == "Elden Ring was closed; backing up its saves.");
+    }
+
+
+    // ------------------------------------------------------------ AG-6 review fixes
+
+    /// <summary>Three games with saves: "Aaa", "Bbb" and the seeded ELDEN RING, in that order.</summary>
+    private static void ThreeGames(Rig rig)
+    {
+        var state = rig.Files.LoadState();
+        state.Games["steam:2"] = new GameState { Name = "Aaa", Source = "steam", HasSaves = true, LudusaviTitle = "Aaa" };
+        state.Games["steam:3"] = new GameState { Name = "Bbb", Source = "steam", HasSaves = true, LudusaviTitle = "Bbb" };
+        rig.Files.SaveState(state);
+    }
+
+    private static int Lists(Rig rig) =>
+        rig.Server.Handler.Requests.Count(r => r.Method == HttpMethod.Get && r.Path.StartsWith("/api/v2/agent/backups", StringComparison.Ordinal)
+                                               && !r.Path.EndsWith("/content", StringComparison.Ordinal));
+
+    [Fact]
+    public async Task A_pass_asks_for_the_backup_list_once_not_once_per_game()
+    {
+        using var rig = new Rig();
+        ThreeGames(rig);
+        Assert.Equal(AgentService.AutoOutcome.Ran, await rig.Service.RunScheduledBackupsAsync(rig.Api, default));
+        Assert.Equal(3, rig.Uploads("scheduled"));
+        var before = Lists(rig);
+        rig.Clock.Now = rig.Clock.Now.AddDays(1);
+        Assert.Equal(AgentService.AutoOutcome.Ran, await rig.Service.RunScheduledBackupsAsync(rig.Api, default));
+        Assert.Equal(3, rig.Uploads("scheduled"));   // all three unchanged...
+        Assert.Equal(1, Lists(rig) - before);       // ...on ONE list request
+    }
+
+    [Fact]
+    public async Task A_429_stops_the_pass_honours_retry_after_and_keeps_it_due()
+    {
+        using var rig = new Rig();
+        ThreeGames(rig);
+        var outer = rig.Server.Extra!;
+        var uploads = 0;
+        rig.Server.Extra = r =>
+        {
+            if (r.Path == "/api/v2/agent/uploads" && Interlocked.Increment(ref uploads) > 1)
+            {
+                var res = FakeHandler.Json(HttpStatusCode.TooManyRequests, """{"title":"x","status":429,"code":"rate_limited"}""");
+                res.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromMinutes(10));
+                return res;
+            }
+            return outer(r);
+        };
+
+        Assert.Equal(AgentService.AutoOutcome.CutShort, await rig.Service.RunScheduledBackupsAsync(rig.Api, default));
+
+        Assert.Equal(1, rig.Uploads("scheduled"));                       // Aaa went up; Bbb hit the 429...
+        Assert.Null(rig.Files.LoadState().Games["steam:3"].LastBackupId);
+        Assert.Null(rig.Files.LoadState().Games[RestoreFixture.Key].LastBackupId);   // ...and ELDEN RING was never tried
+        Assert.Null(rig.Files.LoadState().LastScheduledBackupAt);        // still due
+        Assert.Equal(rig.Clock.Now.AddMinutes(10), rig.Service.AutomaticNotBefore);
+        Assert.Contains(rig.Log, l => l == "The scheduled backup stopped after 2 of 3 games: the server asked the agent to slow down. It will go on later.");
+    }
+
+    [Fact]
+    public async Task An_unreachable_server_mid_pass_backs_off_and_a_closed_game_stays_due()
+    {
+        using var rig = new Rig();
+        var outer = rig.Server.Extra!;
+        rig.Server.Extra = r => r.Path == "/api/v2/agent/uploads" ? throw new HttpRequestException("down") : outer(r);
+        rig.Service.MarkClosed(RestoreFixture.Key);
+
+        Assert.Equal(AgentService.AutoOutcome.CutShort, await rig.Service.RunAfterExitBackupsAsync(rig.Api, default));
+        Assert.Equal(rig.Clock.Now + AgentService.AutomaticBackoff, rig.Service.AutomaticNotBefore);
+
+        rig.Server.Extra = outer;   // back
+        Assert.Equal(AgentService.AutoOutcome.Ran, await rig.Service.RunAfterExitBackupsAsync(rig.Api, default));
+        Assert.Equal(1, rig.Uploads("after_exit"));   // the game it stopped on was still due
+    }
+
+    [Fact]
+    public async Task A_pass_gives_way_to_a_backup_the_window_asked_for()
+    {
+        using var rig = new Rig();
+        ThreeGames(rig);
+        var outer = rig.Server.Extra!;
+        Task? manual = null;
+        rig.Server.Extra = r =>
+        {
+            if (r.Path == "/api/v2/agent/uploads" && manual is null)
+            {
+                // The window's "Back up" while the pass uploads its first game.
+                manual = Task.Run(() => rig.Service.BackupAsync(rig.Api, RestoreFixture.Key, SaveTriggers.Manual));
+                SpinWait.SpinUntil(() => rig.Service.ShouldYield, TimeSpan.FromSeconds(10));
+            }
+            return outer(r);
+        };
+
+        Assert.Equal(AgentService.AutoOutcome.CutShort, await rig.Service.RunScheduledBackupsAsync(rig.Api, default));
+        await manual!.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(1, rig.Uploads("scheduled"));   // one game, then it gave way
+        Assert.Equal(1, rig.Uploads("manual"));
+        Assert.Null(rig.Files.LoadState().LastScheduledBackupAt);
+        Assert.Contains(rig.Log, l => l.StartsWith("The scheduled backup stopped after 1 of 3 games: other work is waiting.", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_command_that_arrives_mid_pass_runs_before_the_rest_of_it()
+    {
+        using var rig = new Rig();
+        AgentSetup.AddCustomGame(rig.Files, RestoreFixture.Title, Directory.CreateDirectory(rig.Dir.Combine("saves")).FullName);
+        foreach (var t in new[] { "Aaa", "Bbb" })
+        {
+            AgentSetup.AddCustomGame(rig.Files, t, Directory.CreateDirectory(rig.Dir.Combine("saves-" + t)).FullName);
+        }
+        rig.Ludusavi.Preview = StubLudusavi.Result(
+            new LudusaviGame(RestoreFixture.Title, "Processed", "New", 10, 1, false),
+            new LudusaviGame("Aaa", "Processed", "New", 10, 1, false),
+            new LudusaviGame("Bbb", "Processed", "New", 10, 1, false));
+        var outer = rig.Server.Extra!;
+        var order = new List<string>();
+        var sendCommand = 0;
+        rig.Server.Extra = r =>
+        {
+            if (r.Path == "/api/v2/agent/heartbeat" && Interlocked.CompareExchange(ref sendCommand, 2, 1) == 1)
+            {
+                Interlocked.Increment(ref rig.Beats);
+                return FakeHandler.Json(HttpStatusCode.OK,
+                    """{"serverTime":"2026-12-15T12:00:00Z","commands":[{"id":7,"kind":"rescan","backupId":null,"gameKey":null}]}""");
+            }
+            if (r.Path == "/api/v2/agent/uploads")
+            {
+                lock (order) order.Add("upload");
+                if (Interlocked.CompareExchange(ref sendCommand, 1, 0) == 0)
+                {
+                    // Hold the first upload until the loop has queued the command behind it.
+                    SpinWait.SpinUntil(() => rig.Service.ShouldYield, TimeSpan.FromSeconds(10));
+                }
+            }
+            if (r.Path == "/api/v2/agent/commands/7/result") lock (order) order.Add("command");
+            return outer(r);
+        };
+
+        await rig.RunUntil(() => rig.Uploads("scheduled") == 3);
+
+        lock (order) Assert.Equal(["upload", "command", "upload", "upload"], order);
+        Assert.Contains(rig.Log, l => l.StartsWith("The scheduled backup stopped after 1 of 3 games: other work is waiting.", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task The_scheduled_pass_skips_a_running_game_even_with_after_exit_off()
+    {
+        using var rig = new Rig();
+        AgentSetup.SetAfterExit(rig.Files, false);
+        var games = rig.Dir.Combine("games");
+        Directory.CreateDirectory(Path.Combine(games, RestoreFixture.Title));
+        AgentSetup.AddGameFolder(rig.Files, games);
+        rig.Ludusavi.Preview = StubLudusavi.Result(new LudusaviGame(RestoreFixture.Title, "Processed", "New", 10, 1, false));
+        rig.Processes.Set(new RunningProcess(42, Path.Combine(games, RestoreFixture.Title, "bin", "eldenring.exe")));
+
+        await rig.RunUntil(() => rig.Log.Any(l => l.StartsWith("Scheduled backup:", StringComparison.Ordinal)));
+
+        Assert.Equal(0, rig.Uploads("scheduled"));
+        Assert.Contains(rig.Log, l => l == "Scheduled backup: 0 uploaded, 0 unchanged, 1 skipped while running (backed up when closed).");
+        Assert.True(rig.Processes.Listed > 0);
+        Assert.Equal(0, rig.Uploads("after_exit"));   // and nothing after it, since that is off
+    }
+
+    [Fact]
+    public async Task An_upgraded_agent_starts_its_schedule_one_period_on_not_at_once()
+    {
+        using var rig = new Rig();
+        AgentSetup.AddCustomGame(rig.Files, RestoreFixture.Title, Directory.CreateDirectory(rig.Dir.Combine("saves")).FullName);
+        rig.Ludusavi.Preview = StubLudusavi.Result(new LudusaviGame(RestoreFixture.Title, "Processed", "New", 10, 1, false));
+        var state = rig.Files.LoadState();
+        state.LastScanAt = rig.Clock.Now.AddDays(-40);   // an agent from before schedules existed
+        rig.Files.SaveState(state);
+
+        await rig.RunUntil(() => rig.Beats >= 5);
+
+        Assert.Equal(0, rig.Uploads("scheduled"));
+        Assert.Equal(rig.Clock.Now, rig.Files.LoadState().LastScheduledBackupAt);   // persisted: a restart does not flood either
+        Assert.Contains(rig.Log, l => l.StartsWith("Scheduled backups start one period from now", StringComparison.Ordinal));
+
+        rig.Clock.Now = rig.Clock.Now.AddHours(24);
+        await rig.RunUntil(() => rig.Uploads("scheduled") >= 1);
+    }
+
+    [Fact]
+    public async Task A_fresh_pairing_backs_up_at_the_first_due_time()
+    {
+        using var rig = new Rig();
+        AgentSetup.AddCustomGame(rig.Files, RestoreFixture.Title, Directory.CreateDirectory(rig.Dir.Combine("saves")).FullName);
+        rig.Ludusavi.Preview = StubLudusavi.Result(new LudusaviGame(RestoreFixture.Title, "Processed", "New", 10, 1, false));
+        Assert.Null(rig.Files.LoadState().LastScanAt);
+
+        await rig.RunUntil(() => rig.Uploads("scheduled") == 1);   // the first scan does not count as an old install
+        Assert.DoesNotContain(rig.Log, l => l.StartsWith("Scheduled backups start one period from now", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task The_clock_back_reset_is_written_so_a_restart_keeps_it()
+    {
+        using var rig = new Rig();
+        var state = rig.Files.LoadState();
+        state.LastScheduledBackupAt = rig.Clock.Now.AddDays(3);
+        rig.Files.SaveState(state);
+
+        // Written even when the first scan held the gate at that moment: a heartbeat later.
+        await rig.RunUntil(() => rig.Log.Any(l => l.StartsWith("The clock went back", StringComparison.Ordinal))
+                                 && rig.Files.LoadState().LastScheduledBackupAt == rig.Clock.Now);
+        using var restarted = new AgentService(rig.Files, rig.Ludusavi, null, null) { Clock = rig.Clock };
+        Assert.Equal(rig.Clock.Now.AddHours(24), restarted.NextScheduledBackupAt(24));
+    }
+
+    [Fact]
+    public async Task A_game_closed_while_the_server_is_unreachable_is_backed_up_once_it_answers()
+    {
+        using var rig = new Rig();
+        AgentSetup.SetSchedule(rig.Files, null);
+        var games = rig.Dir.Combine("games");
+        Directory.CreateDirectory(Path.Combine(games, RestoreFixture.Title));
+        AgentSetup.AddGameFolder(rig.Files, games);
+        rig.Ludusavi.Preview = StubLudusavi.Result(new LudusaviGame(RestoreFixture.Title, "Processed", "New", 10, 1, false));
+        rig.Processes.Set(new RunningProcess(42, Path.Combine(games, RestoreFixture.Title, "eldenring.exe")));
+        var key = $"folder:{RestoreFixture.Title}";
+        await rig.RunUntil(() => rig.Files.LoadState().Games.ContainsKey(key) && rig.Processes.Listed >= 3);
+
+        // The server goes away; the game is closed meanwhile.
+        var outer = rig.Server.Extra!;
+        var down = 1;
+        rig.Server.Extra = r => Volatile.Read(ref down) == 1 && r.Path == "/api/v2/agent/heartbeat" ? throw new HttpRequestException("down") : outer(r);
+        rig.Processes.Set();
+        var listed = rig.Processes.Listed;
+        var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var run = rig.Service.RunAsync(rig.Api, cts.Token);
+        SpinWait.SpinUntil(() => rig.Processes.Listed >= listed + 3, TimeSpan.FromSeconds(10));
+        Assert.True(rig.Processes.Listed >= listed + 3, "processes are looked at while the heartbeat fails");
+        Assert.Equal(0, rig.Uploads("after_exit"));
+        Volatile.Write(ref down, 0);
+        SpinWait.SpinUntil(() => rig.Uploads("after_exit") == 1, TimeSpan.FromSeconds(10));
+        await cts.CancelAsync();
+        await run;
+        Assert.Equal(1, rig.Uploads("after_exit"));
     }
 }

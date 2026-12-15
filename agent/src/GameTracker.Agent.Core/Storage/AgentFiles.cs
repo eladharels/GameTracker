@@ -66,7 +66,8 @@ internal sealed class LenientStringConverter : JsonConverter<string?>
     }
 }
 
-/// <summary>Reads true or false, and anything else as null.</summary>
+/// <summary>Reads true or false (also as the text "true"/"on"/"yes" and "false"/"off"/"no",
+/// as a person editing the file might write them), and anything else as null.</summary>
 internal sealed class LenientBoolConverter : JsonConverter<bool?>
 {
     public override bool HandleNull => true;
@@ -77,6 +78,7 @@ internal sealed class LenientBoolConverter : JsonConverter<bool?>
         {
             case JsonTokenType.True: return true;
             case JsonTokenType.False: return false;
+            case JsonTokenType.String: return Automation.BackupSchedule.TryParseOnOff(reader.GetString());
             default:
                 reader.Skip();
                 return null;

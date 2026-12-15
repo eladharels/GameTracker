@@ -270,7 +270,7 @@ jobs:
           # Automatic backups (AG-6) off for the runs below, so they upload only what each
           # step asks for; the scheduled pass is checked on its own at the end.
           OUT="$("${A[@]}" config --schedule off --after-exit off)"
-          case "${OUT}" in *"Scheduled backups: Off"*"closed: off"*) ;; *) echo "config did not apply: ${OUT}"; exit 1 ;; esac
+          case "${OUT}" in *"Scheduled backups: Off"*"closed: Off"*) ;; *) echo "config did not apply: ${OUT}"; exit 1 ;; esac
 
           # One agent per folder: while `run` holds it, any other command is refused, by
           # name. The lock is taken before the first heartbeat, so a heartbeat proves it.
@@ -353,9 +353,16 @@ jobs:
 
           # A scheduled backup (AG-6): turned on, the running agent backs the changed save up
           # on its own after its first scan, trigger 'scheduled'. A restart does not run it
-          # again: the last run is kept in state.json.
+          # again: the last run is kept in state.json. This agent has scanned before, so its
+          # earlier runs started the schedule one period on (the upgrade seed, AG-6 review):
+          # put that start two days back, as if a day had passed, so the pass is due now.
           printf 'level 11\n' > "${GAME}/slot1/save.dat"
           "${A[@]}" config --schedule 24 > /dev/null
+          STATE="${W}/agent/state.json" node -e '
+            const fs = require("fs"); const p = process.env.STATE;
+            const s = JSON.parse(fs.readFileSync(p, "utf8"));
+            s.lastScheduledBackupAt = new Date(Date.now() - 2 * 86400e3).toISOString();
+            fs.writeFileSync(p, JSON.stringify(s));'
           "${A[@]}" run > "${W}/run-scheduled.log" 2>&1 &
           RUN_PID=$!
           for i in $(seq 1 120); do

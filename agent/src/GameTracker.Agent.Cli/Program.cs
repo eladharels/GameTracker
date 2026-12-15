@@ -129,16 +129,11 @@ internal static class Cli
                 if (o.Get("schedule") is { } schedule) AgentSetup.SetSchedule(files, GameTracker.Agent.Automation.BackupSchedule.Parse(schedule));
                 if (o.Get("after-exit") is { } afterExit)
                 {
-                    AgentSetup.SetAfterExit(files, afterExit.Trim().ToLowerInvariant() switch
-                    {
-                        "on" or "yes" or "true" => true,
-                        "off" or "no" or "false" => false,
-                        _ => throw new ArgumentException("--after-exit is on or off."),
-                    });
+                    AgentSetup.SetAfterExit(files, GameTracker.Agent.Automation.BackupSchedule.ParseOnOff(afterExit, "--after-exit"));
                 }
                 var now = files.LoadSettings();
                 Console.WriteLine($"Scheduled backups: {StatusText.Schedule(now.ScheduleHours)}");
-                Console.WriteLine($"Back up after a game is closed: {(now.AfterExitEnabled ? "on" : "off")}");
+                Console.WriteLine($"Back up after a game is closed: {(now.AfterExitEnabled ? "On" : "Off")}");
                 return 0;
             }
             case "forget":
