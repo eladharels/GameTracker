@@ -17,6 +17,7 @@ const db = require('../db');
 const { serviceError, CODES } = require('./errors');
 const { sanitizeText } = require('../user-rules');
 const authService = require('./auth');
+const library = require('./library');
 
 // Seen within this long counts as online. The agent beats every 30 s, so 90 s tolerates
 // two lost beats. The web app greys out restore past it, and the server re-checks it
@@ -207,6 +208,36 @@ async function listForOwner(userId) {
   return rows.map((row) => ownerView(row, now));
 }
 
+// What is installed on the owner's computers, each game linked to the library game it is
+// (ROADMAP AG-4; the rule is library.linkInstalled). Feeds the Computers page and the
+// library's "installed" badges. Owner-scoped by agent_games.user_id; every value the
+// agent reported was validated and bounded when it arrived (R8), and the web app renders
+// it as text only.
+async function installedForOwner(userId) {
+  const [games, rows] = await Promise.all([
+    db.promises.all(
+      `SELECT agent_id, game_key, name, source, steam_app_id, has_saves, save_bytes
+         FROM agent_games
+        WHERE user_id = ?
+        ORDER BY agent_id ASC, lower(name) ASC, game_key ASC`,
+      [userId]),
+    library.listLinkRows(userId),
+  ]);
+  return games.map((g) => {
+    const link = library.linkInstalled(rows, { steamAppId: g.steam_app_id, name: g.name });
+    return {
+      agentId: g.agent_id,
+      gameKey: g.game_key,
+      name: g.name,
+      source: g.source,
+      hasSaves: !!g.has_saves,
+      saveBytes: g.save_bytes == null ? null : Number(g.save_bytes),
+      libraryGameId: link ? link.gameId : null,
+      match: link ? link.match : null,
+    };
+  });
+}
+
 // Unpair: delete the TOKEN, owner-scoped in the same statement. The agents row and its
 // installed-games list go with it through ON DELETE CASCADE, and the computer's next
 // request is a 401.
@@ -324,6 +355,7 @@ async function reportGames(tokenId, body) {
 }
 
 module.exports = {
+  installedForOwner,
   ONLINE_WINDOW_MS, MAX_AGENTS_PER_USER, MAX_GAMES, MAX_GAME_KEY, MAX_GAME_NAME, MAX_OS_VERSION,
   SOURCES, SUMMARY_COUNTS,
   normaliseSummary, normaliseGame, ownerView,

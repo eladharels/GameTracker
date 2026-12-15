@@ -31,6 +31,7 @@ const crypto = require('crypto');
 const db = require('../db');
 const { serviceError, CODES } = require('./errors');
 const { sanitizeText } = require('../user-rules');
+const library = require('./library');
 
 const CHUNK_SIZE = 8 * 1024 * 1024;           // R7: ~8 MB; nginx allows 9 MB on the chunk route
 const MAX_BACKUP_BYTES = 1024 * 1024 * 1024;  // 1 GiB per backup: 128 chunks
@@ -381,6 +382,29 @@ async function listForOwner(userId, { gameKey } = {}) {
   return rows.map(backupView);
 }
 
+// The backups of ONE library game (ROADMAP AG-4), for the game's detail dialog. A backup
+// names the agent's key and the name it had then, never a library id, so it is linked
+// by library.linkInstalled -- the same rule as the installed badges, so the dialog and
+// the card cannot disagree. Its Steam app id comes from what the computer reported, or,
+// for a game no longer installed anywhere, from a 'steam:<id>' key. A game that is not in
+// the caller's library is NOT_FOUND, like any other id that is not theirs.
+async function listForLibraryGame(userId, gameId) {
+  if (typeof gameId !== 'string' || !gameId || gameId.length > library.MAX_GAME_ID) throw serviceError(CODES.NOT_FOUND, 'Game not found');
+  const rows = await library.listLinkRows(userId);
+  if (!rows.some((r) => String(r.game_id) === gameId)) throw serviceError(CODES.NOT_FOUND, 'Game not found');
+  const [backups, reported] = await Promise.all([
+    listForOwner(userId),
+    db.promises.all(
+      'SELECT DISTINCT game_key, steam_app_id FROM agent_games WHERE user_id = ? AND steam_app_id IS NOT NULL', [userId]),
+  ]);
+  const steamByKey = new Map(reported.map((r) => [r.game_key, r.steam_app_id]));
+  return backups.filter((b) => {
+    const steamAppId = steamByKey.get(b.gameKey) ?? library.steamAppIdFromKey(b.gameKey);
+    const link = library.linkInstalled(rows, { steamAppId, name: b.gameName });
+    return link !== null && link.gameId === gameId;
+  });
+}
+
 async function listForAgent(tokenId, opts) {
   const agent = await agentFor(viaPool, tokenId);
   return listForOwner(agent.user_id, opts);
@@ -494,6 +518,7 @@ async function sweep() {
 }
 
 module.exports = {
+  listForLibraryGame,
   CHUNK_SIZE, MAX_BACKUP_BYTES, DEFAULT_QUOTA_BYTES, FREE_DISK_FLOOR_BYTES, UPLOAD_IDLE_MS,
   MAX_UPLOADS_PER_AGENT, TRIGGERS, MAX_GAME_KEY, MAX_GAME_NAME, MAX_SOURCE_ROOT,
   normaliseUpload, chunkCountFor, chunkLength, blobPath, stagingPath,

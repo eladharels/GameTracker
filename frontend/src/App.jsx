@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, lazy, Suspense } from 'react'
 import { Routes, Route, Link, useLocation, Navigate, useNavigate } from 'react-router-dom'
 import './App.css'
-import { FaSearch, FaBook, FaUsers, FaSignOutAlt, FaCog, FaRegCalendarAlt, FaShareAlt, FaExpand, FaCompress, FaUser, FaServer, FaCode, FaChartBar, FaExclamationCircle } from 'react-icons/fa'
+import { FaSearch, FaBook, FaUsers, FaSignOutAlt, FaCog, FaRegCalendarAlt, FaShareAlt, FaExpand, FaCompress, FaUser, FaServer, FaCode, FaChartBar, FaExclamationCircle, FaDesktop } from 'react-icons/fa'
 import { useToast } from './contexts/ToastContext'
 import SharedLibrary from './SharedLibrary'
 import StatsPage from './StatsPage'
@@ -12,6 +12,7 @@ import SearchPage from './pages/SearchPage'
 import LibraryPage from './pages/LibraryPage'
 import CalendarPage from './pages/CalendarPage'
 import AccountPage from './pages/AccountPage'
+import ComputersPage from './pages/ComputersPage'
 import {
   msUntilExpiry, endSession, sessionFromView, setSession, writeHint, readHint, dropLegacyToken,
   markSignInUpdated, clearSignInUpdated, onSessionAnnounced,
@@ -195,6 +196,7 @@ function App() {
   else if (location.pathname.startsWith('/stats')) pageTitle = 'Statistics'
   else if (location.pathname.startsWith('/users')) pageTitle = 'User Management'
   else if (location.pathname.startsWith('/account')) pageTitle = 'My Account'
+  else if (location.pathname.startsWith('/computers')) pageTitle = 'Computers'
   else if (location.pathname.startsWith('/settings')) pageTitle = 'Settings'
   else if (location.pathname.startsWith('/system-status')) pageTitle = 'System Status'
   else if (location.pathname.startsWith('/api-docs')) pageTitle = 'API Reference'
@@ -288,6 +290,10 @@ function App() {
               <span className="nav-label">User Management</span>
             </Link>
           )}
+          <Link to="/computers" className={location.pathname === '/computers' ? 'active' : ''}>
+            <FaDesktop className="nav-icon" />
+            <span className="nav-label">Computers</span>
+          </Link>
           <Link to="/account" className={location.pathname === '/account' ? 'active' : ''}>
             <FaUser className="nav-icon" />
             <span className="nav-label">My Account</span>
@@ -347,6 +353,7 @@ function App() {
           <Route path="/calendar" element={<CalendarPage user={user} />} />
           <Route path="/stats" element={<StatsPage user={user} />} />
           <Route path="/account" element={<AccountPage user={user} />} />
+          <Route path="/computers" element={<ComputersPage />} />
           {/* Admin-only pages are gated here too, not only in the sidebar: typing the URL
               used to open them, and the first 403 then logged the user out (P0-6). The
               server still decides; this only keeps a non-admin off a page of errors. */}

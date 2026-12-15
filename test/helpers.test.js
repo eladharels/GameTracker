@@ -3952,6 +3952,84 @@ checkAsync('agents: the heartbeat refuses a malformed body before touching the d
   assert.strictEqual(touched, 0);
 });
 
+// --- AG-4: linking a computer's games and backups to the library ------------------
+const libraryForLinks = require('../services/library');
+const savesForLinks = require('../services/saves');
+const LINK_ROWS = [
+  { game_id: 'igdb_1', game_name: 'Hollow Knight', steam_app_id: '367520' },
+  { game_id: 'igdb_2', game_name: 'Hades', steam_app_id: null },
+  { game_id: 'igdb_3', game_name: 'Resident Evil 4', steam_app_id: null },
+  { game_id: 'rawg_4', game_name: 'Resident  Evil 4', steam_app_id: null },  // the remake, same name
+];
+
+check('AG-4 link: a Steam app id beats a name, a unique name links, an ambiguous one links nothing', () => {
+  const link = libraryForLinks.linkInstalled;
+  assert.deepStrictEqual(link(LINK_ROWS, { steamAppId: '367520', name: 'Something Else' }), { gameId: 'igdb_1', match: 'steam' });
+  assert.deepStrictEqual(link(LINK_ROWS, { steamAppId: null, name: '  hades ' }), { gameId: 'igdb_2', match: 'name' });
+  // An unknown Steam id still falls back to the name.
+  assert.deepStrictEqual(link(LINK_ROWS, { steamAppId: '999', name: 'Hades' }), { gameId: 'igdb_2', match: 'name' });
+  // An original and its remake share a name: a badge on the wrong one is worse than none.
+  assert.strictEqual(link(LINK_ROWS, { name: 'Resident Evil 4' }), null);
+  assert.strictEqual(link(LINK_ROWS, { name: 'Celeste' }), null);
+  assert.strictEqual(link(LINK_ROWS, { name: '' }), null);
+  assert.strictEqual(libraryForLinks.steamAppIdFromKey('steam:367520'), '367520');
+  assert.strictEqual(libraryForLinks.steamAppIdFromKey('epic:abc'), null);
+  assert.strictEqual(libraryForLinks.steamAppIdFromKey('steam:12;drop'), null);
+});
+
+checkAsync('AG-4 installed: owner-scoped in the statement, each game linked by the one rule', async () => {
+  const realAll = dbModule.promises.all;
+  const issued = [];
+  dbModule.promises.all = async (sql, params) => {
+    issued.push([sql, params]);
+    if (/FROM agent_games/.test(sql)) {
+      return [
+        { agent_id: 3, game_key: 'steam:367520', name: 'Hollow Knight', source: 'steam', steam_app_id: '367520', has_saves: true, save_bytes: '1800000' },
+        { agent_id: 3, game_key: 'folder:Celeste', name: 'Celeste', source: 'folder', steam_app_id: null, has_saves: false, save_bytes: null },
+      ];
+    }
+    return LINK_ROWS;
+  };
+  let games;
+  try { games = await agentsService.installedForOwner(7); } finally { dbModule.promises.all = realAll; }
+  const agentSql = issued.find(([s]) => /FROM agent_games/.test(s));
+  assert.match(agentSql[0], /WHERE user_id = \?/);
+  assert.deepStrictEqual(agentSql[1], [7]);
+  const librarySql = issued.find(([s]) => /FROM user_games/.test(s));
+  assert.match(librarySql[0], /WHERE user_id = \?/);
+  assert.deepStrictEqual(librarySql[1], [7]);
+  assert.deepStrictEqual(games, [
+    { agentId: 3, gameKey: 'steam:367520', name: 'Hollow Knight', source: 'steam', hasSaves: true, saveBytes: 1800000, libraryGameId: 'igdb_1', match: 'steam' },
+    { agentId: 3, gameKey: 'folder:Celeste', name: 'Celeste', source: 'folder', hasSaves: false, saveBytes: null, libraryGameId: null, match: null },
+  ]);
+});
+
+checkAsync('AG-4 a game\'s backups: only that game\'s, by the same rule; not in the library is not_found', async () => {
+  const realAll = dbModule.promises.all;
+  const backup = (id, key, name) => ({ id, game_key: key, game_name: name, size_bytes: '10', sha256: 'a'.repeat(64),
+    agent_name: 'PC', source_root: null, trigger: 'manual', pinned: false, created_at: '2026-12-14T00:00:00Z' });
+  dbModule.promises.all = async (sql) => {
+    if (/FROM user_games/.test(sql)) return LINK_ROWS;
+    if (/FROM save_backups/.test(sql)) {
+      return [
+        backup(1, 'steam:367520', 'HK'),           // linked by the Steam id in its key
+        backup(2, 'gog:hk', 'Hollow Knight (GOG)'), // linked by what the computer reported
+        backup(3, 'folder:Hades', 'Hades'),        // another game
+        backup(4, 'folder:HK', 'Hollow Knight'),   // linked by name
+      ];
+    }
+    if (/FROM agent_games/.test(sql)) return [{ game_key: 'gog:hk', steam_app_id: '367520' }];
+    throw new Error('unexpected SQL ' + sql);
+  };
+  try {
+    const found = await savesForLinks.listForLibraryGame(7, 'igdb_1');
+    assert.deepStrictEqual(found.map((b) => b.id), [1, 2, 4]);
+    await assert.rejects(savesForLinks.listForLibraryGame(7, 'igdb_404'), (err) => err.code === 'not_found');
+    await assert.rejects(savesForLinks.listForLibraryGame(7, ''), (err) => err.code === 'not_found');
+  } finally { dbModule.promises.all = realAll; }
+});
+
+
 check('scopeForJob: a job needs the scope that started it, and an unknown one needs admin', () => {
   assert.strictEqual(authService.scopeForJob({ scope: 'self' }), 'library');
   assert.strictEqual(authService.scopeForJob({ scope: 'instance' }), 'admin');

@@ -2897,6 +2897,25 @@ app.delete('/api/user/me/backups/:backupId', authRequired, cookieSessionOnly, (r
     }));
 });
 
+// The library side of the agent (ROADMAP AG-4): what is installed on the owner's
+// computers, and one library game's backups, each linked to the library by the ONE rule in
+// services/library.js#linkInstalled. Narrow-door v1 routes: the client is the browser, the
+// routes are new, and the services hold the rule. browser-session like the rest of the
+// computers routes: a library PAT has no business enumerating a person's PCs.
+app.get('/api/user/me/installed', authRequired, cookieSessionOnly, (req, res) => {
+  agentsService.installedForOwner(req.user.id)
+    .then((games) => res.json({ games }))
+    .catch((err) => problem.send(res, err, { log: '[Agents] Installed list failed:' }));
+});
+
+app.get('/api/user/me/games/:gameId/backups', authRequired, cookieSessionOnly, (req, res) => {
+  savesService.listForLibraryGame(req.user.id, req.params.gameId)
+    .then((backups) => res.json({ backups }))
+    .catch((err) => problem.send(res, err, {
+      log: '[Saves] Game backups failed:', messages: { [SVC.NOT_FOUND]: 'Game not found' },
+    }));
+});
+
 // --- Get current user's profile/settings ---
 // ASYNC with db.promises (ROADMAP CC-13): a throw here reaches Express 5's error handler
 // as a 500, instead of vanishing inside the callback shim with the request left open.

@@ -2281,6 +2281,47 @@ checkAsync('PUT /api/v2/agent/games over HTTP: >1 MB is 413, malformed JSON is 4
   }
 });
 
+// AG-4: the library's side of the agent. New browser routes; their shapes are pinned here
+// from the first release, like any other v1 route.
+console.log('GET /api/user/me/installed and GET /api/user/me/games/:gameId/backups (AG-4):');
+checkAsync('installed and a game\'s backups: exact keys, the {error} envelope on a game not in the library', async () => {
+  const dbMod = require('../db');
+  const realAll = dbMod.promises.all;
+  dbMod.promises.all = async (sql) => {
+    if (/FROM agent_games/.test(sql) && /has_saves/.test(sql)) {
+      return [{ agent_id: 3, game_key: 'steam:367520', name: 'Hollow Knight', source: 'steam', steam_app_id: '367520', has_saves: true, save_bytes: 5 }];
+    }
+    if (/FROM agent_games/.test(sql)) return [];
+    if (/FROM user_games/.test(sql)) return [{ game_id: 'igdb_1', game_name: 'Hollow Knight', steam_app_id: '367520' }];
+    if (/FROM save_backups/.test(sql)) {
+      return [{ id: 9, game_key: 'steam:367520', game_name: 'Hollow Knight', size_bytes: '5', sha256: 'b'.repeat(64),
+        agent_name: 'PC', source_root: null, trigger: 'manual', pinned: false, created_at: '2026-12-14T00:00:00Z' }];
+    }
+    throw new Error('unexpected SQL ' + sql);
+  };
+  const sent = async (res) => { for (let i = 0; i < 50 && !res.headersSent; i++) await new Promise((r) => setImmediate(r)); return res; };
+  const errors = console.error; console.error = () => {};
+  try {
+    const installed = recordingRes();
+    handlerFor('get', '/api/user/me/installed')({ user: { id: 7 } }, installed);
+    await sent(installed);
+    assertKeys(installed.body, ['games'], 'GET /api/user/me/installed');
+    assertKeys(installed.body.games[0], ['agentId', 'gameKey', 'name', 'source', 'hasSaves', 'saveBytes', 'libraryGameId', 'match'], 'installed game');
+
+    const backups = recordingRes();
+    handlerFor('get', '/api/user/me/games/:gameId/backups')({ user: { id: 7 }, params: { gameId: 'igdb_1' } }, backups);
+    await sent(backups);
+    assertKeys(backups.body, ['backups'], 'GET /api/user/me/games/:gameId/backups');
+    assertKeys(backups.body.backups[0], ['id', 'gameKey', 'gameName', 'sizeBytes', 'sha256', 'agentName', 'sourceRoot', 'trigger', 'pinned', 'createdAt'], 'game backup');
+
+    const missing = recordingRes();
+    handlerFor('get', '/api/user/me/games/:gameId/backups')({ user: { id: 7 }, params: { gameId: 'igdb_404' } }, missing);
+    await sent(missing);
+    assert.strictEqual(missing.statusCode, 404);
+    assert.deepStrictEqual(missing.body, { error: 'Game not found' });
+  } finally { dbMod.promises.all = realAll; console.error = errors; }
+});
+
 console.log('POST /api/user/me/agents (pairing — sudo mode, shared with token minting):');
 let nextPairUid = 5000;
 async function callPair(body, { verify } = {}) {

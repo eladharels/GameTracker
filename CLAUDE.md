@@ -167,7 +167,9 @@ GameTracker/
 │   │                               #   report, unpair (deletes the TOKEN; the rest cascades).
 │   │                               #   Agent-side calls take req.auth.tokenId, never an id from
 │   │                               #   the request. Everything the agent sends is validated in
-│   │                               #   shape and bounded (R8)
+│   │                               #   shape and bounded (R8). installedForOwner() is the
+│   │                               #   Computers page's list, each game linked to the library
+│   │                               #   through library.linkInstalled (AG-4)
 │   ├── saves.js                    # Save backups (AG-2b part 2, R3/R7): chunked upload (8 MiB
 │   │                               #   chunks, 1 GiB max, 3 in flight per computer), the SERVER's
 │   │                               #   hash decides, one blob per owner+content under SAVES_DIR,
@@ -222,7 +224,10 @@ GameTracker/
 │   │                               #   libraryMatch.js is a second copy held EQUAL by the shared
 │   │                               #   vectors in test/library-match-vectors.js, and the Android
 │   │                               #   app's LibraryMatch.kt a third (its JSON copy of the vectors
-│   │                               #   is pinned equal by runtime.test.js, MOB-10)
+│   │                               #   is pinned equal by runtime.test.js, MOB-10).
+│   │                               #   linkInstalled(): the ONE rule linking an installed game
+│   │                               #   to a library row (Steam id, else a UNIQUE normalised
+│   │                               #   name; ambiguous links nothing, AG-4)
 │   ├── catalog.js                  # IGDB/RAWG/TheGamesDB search, normalise, merge.
 │                                   #   Degrades: a provider that is down contributes
 │                                   #   zero results, never an error — but reports its
@@ -514,7 +519,9 @@ GameTracker/
 │   │   │   ├── SearchPage.jsx          #   catalog search; SearchPage.test.jsx pins FE-2
 │   │   │   ├── LibraryPage.jsx         #   the library; LibraryPage.test.jsx pins FE-1/5/6/23/24
 │   │   │   ├── CalendarPage.jsx        #   release calendar
-│   │   │   └── AccountPage.jsx         #   My Account: channels, reminders, API tokens
+│   │   │   ├── AccountPage.jsx         #   My Account: channels, reminders, API tokens
+│   │   │   └── ComputersPage.jsx       #   paired computers, their games, requests (AG-4)
+│   │   ├── agentText.js            # The Computers page's words: sizes, "ago", request states
 │   │   ├── *.test.jsx              # COMPONENT tests: Vitest + jsdom + Testing Library
 │   │   │                           #   (`cd frontend && npm test`, run by frontend-quality).
 │   │   │                           #   They replace test/runtime.test.js's source-text shape
@@ -694,7 +701,7 @@ GameTracker/
 > it would silently demote a game already in the library on every re-add.
 
 > **Every new route must be added to `test/api-surface.test.js`.** It walks the live Express
-> router and asserts the authorization tier of all 104 routes — public / auth / browser-session /
+> router and asserts the authorization tier of all 106 routes — public / auth / browser-session /
 > owner-or-admin / admin / self-only / pat / pat-library / pat-agent / pat-admin — derived from the middleware chain, not from the path. CI
 > fails on a route that is not in the inventory, on a tier that changed, and on any
 > unauthenticated route outside the two-item allowlist (`GET /api/health`,
@@ -1132,7 +1139,10 @@ The `resolveApiKey(envName)` helper checks `settings.json → apikeys` first, th
   pairing mints a non-expiring token, so a library PAT reaching v1 (the Android app's, the
   MCP's) must not get one. Pairing re-checks the password through the same
   `withPasswordConfirmed` as token minting (one implementation of sudo mode). The design and
-  its review requirements R1-R9 are in `agent/PLAN.md`
+  its review requirements R1-R9 are in `agent/PLAN.md`.
+  AG-4 adds two more at the same tier: `GET /api/user/me/installed` (every computer's games,
+  linked to the library) and `GET /api/user/me/games/:gameId/backups` (one library game's
+  backups; 404 for a game not in the caller's library)
 - **Remote commands (AG-2b part 3)**: the browser queues `restore` / `backup` / `rescan` through
   `POST /api/user/me/agents/:agentId/commands` (browser-session, `agentCommandLimit` 30 per
   5 min), reads `GET /api/user/me/commands` and, before a restore,

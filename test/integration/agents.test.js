@@ -9,6 +9,7 @@ const assert = require('assert');
 const db = require('../../db');
 const authService = require('../../services/auth');
 const agents = require('../../services/agents');
+const saves = require('../../services/saves');
 
 let n = 0, failed = 0;
 const ok = (label) => { n++; console.log('  ok  ' + label); };
@@ -87,6 +88,34 @@ async function check(label, fn) { try { await fn(); ok(label); } catch (e) { fai
       assert.deepStrictEqual(rows.map((r) => [r.game_key, r.user_id, Number(r.save_bytes), r.has_saves]),
         [['steam:620', owner, 999, true]]);
       assert.strictEqual((await agents.listForOwner(owner))[0].installedGames, 1);
+    });
+
+    console.log('\nlinking to the library (AG-4):');
+    await check('installed games and a game\'s backups link to the library by Steam id, owner-scoped', async () => {
+      // The library: Portal 2 by its Steam id under ANOTHER name, Indie by name only.
+      await db.promises.run(
+        `INSERT INTO user_games (user_id, game_id, game_name, status, steam_app_id)
+         VALUES (?, 'igdb_72', 'Portal 2 (2011)', 'done', '620'), (?, 'igdb_99', 'Indie', 'backlog', NULL)`, [owner, owner]);
+      await agents.reportGames(tokenId, { games: [
+        { key: 'steam:620', name: 'Portal 2', source: 'steam', steamAppId: '620', hasSaves: true, saveBytes: 999 },
+        { key: 'folder:Indie', name: 'Indie', source: 'folder' },
+      ] });
+      const installed = await agents.installedForOwner(owner);
+      assert.deepStrictEqual(installed.map((g) => [g.gameKey, g.libraryGameId, g.match]),
+        [['folder:Indie', 'igdb_99', 'name'], ['steam:620', 'igdb_72', 'steam']]);
+      assert.deepStrictEqual(await agents.installedForOwner(other), [], "another account saw this owner's computer");
+
+      const [pc] = await agents.listForOwner(owner);
+      const sha = 'c'.repeat(64);
+      await db.promises.run(
+        `INSERT INTO save_backups (user_id, agent_id, agent_name, game_key, game_name, size_bytes, sha256, trigger)
+         VALUES (?, ?, 'Gaming PC', 'steam:620', 'Portal 2', 10, ?, 'manual'),
+                (?, ?, 'Gaming PC', 'folder:Indie', 'Indie', 10, ?, 'manual')`,
+        [owner, pc.id, sha, owner, pc.id, sha]);
+      const forPortal = await saves.listForLibraryGame(owner, 'igdb_72');
+      assert.deepStrictEqual(forPortal.map((b) => b.gameKey), ['steam:620']);
+      await assert.rejects(saves.listForLibraryGame(other, 'igdb_72'), (err) => err.code === 'not_found');
+      await db.promises.run('DELETE FROM save_backups WHERE user_id = ?', [owner]);
     });
 
     console.log('\nunpairing:');

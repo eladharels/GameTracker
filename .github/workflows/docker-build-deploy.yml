@@ -1383,6 +1383,16 @@ jobs:
           echo "[smoke] restore: no password -> $NOPW, result -> $RES, retry -> $AGAIN, other outcome -> $OTHER, state -> $STATE"
           [ "$RES" -eq 200 ] && [ "$AGAIN" -eq 200 ] && [ "$OTHER" -eq 404 ] && [ "$STATE" = succeeded ] || { echo "[smoke] ERROR: command result round-trip"; exit 1; }
 
+          # AG-4: the Computers page's installed list and a game's backups, browser-only.
+          INST=$(curl -s "${S[@]}" "$BASE/api/user/me/installed")
+          echo "$INST" | python3 -c 'import json,sys;d=json.load(sys.stdin);assert list(d)==["games"] and isinstance(d["games"],list), d' \
+            || { echo "[smoke] ERROR: the installed list is wrong: $(echo "$INST" | head -c 300)"; exit 1; }
+          INST_AG=$(code "${A[@]}" "$BASE/api/user/me/installed")
+          GB_NONE=$(code "${S[@]}" "$BASE/api/user/me/games/igdb_smoke_not_in_library/backups")
+          GB_AG=$(code "${A[@]}" "$BASE/api/user/me/games/igdb_smoke_not_in_library/backups")
+          echo "[smoke] installed with the agent token -> $INST_AG; a game not in the library -> $GB_NONE, with the agent token -> $GB_AG"
+          [ "$INST_AG" -eq 403 ] && [ "$GB_NONE" -eq 404 ] && [ "$GB_AG" -eq 403 ] || { echo "[smoke] ERROR: AG-4 route boundary"; exit 1; }
+
           LIB=$(code "-H" "Authorization: Bearer $AGENT_TOKEN" "$BASE/api/user/me/backups")
           LIST=$(curl -s "${S[@]}" "$BASE/api/user/me/backups")
           echo "$LIST" | python3 -c 'import json,sys;d=json.load(sys.stdin);assert [b["id"] for b in d["backups"]]==['"$BACKUP"'] and d["usage"]["storedBytes"]=='"$SIZE"', d' \

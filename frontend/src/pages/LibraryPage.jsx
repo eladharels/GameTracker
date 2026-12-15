@@ -1,7 +1,7 @@
 // Extracted from App.jsx unchanged in behaviour (ROADMAP FE-10: one page per change).
 
 import { useState, useEffect, useRef, useCallback } from 'react'
-import { FaArrowUp, FaCheck, FaExclamationCircle, FaGamepad, FaGripVertical, FaHeart, FaHourglassHalf, FaList, FaLock, FaPlay, FaSearch, FaSync, FaTh, FaTrash } from 'react-icons/fa'
+import { FaArrowUp, FaCheck, FaDesktop, FaExclamationCircle, FaGamepad, FaGripVertical, FaHeart, FaHourglassHalf, FaList, FaLock, FaPlay, FaSearch, FaSync, FaTh, FaTrash } from 'react-icons/fa'
 import { api, API_BASE } from '../api'
 import { useToast } from '../contexts/ToastContext'
 import GameDetailModal from '../GameDetailModal'
@@ -159,6 +159,33 @@ export default function LibraryPage({ user }) {
       .catch(() => { if (!cancelled) setTimingsLoaded(true) })
     return () => { cancelled = true }
   }, [user, timingsVersion])
+
+  // Which paired computers each library game is installed on (ROADMAP AG-4), linked by the
+  // server (services/library.js#linkInstalled). Like the timings: a decoration, so it is
+  // not awaited with the library and a failure shows nothing. The badge sits OVER the
+  // cover, so its arriving late moves nothing on the card.
+  const [installedOn, setInstalledOn] = useState({})
+  useEffect(() => {
+    if (!user) { setInstalledOn({}); return }
+    let cancelled = false
+    Promise.all([api.get(`${API_BASE}/user/me/agents`), api.get(`${API_BASE}/user/me/installed`)])
+      .then(([agents, installed]) => {
+        if (cancelled) return
+        const list = agents.data?.agents
+        const games = installed.data?.games
+        if (!Array.isArray(list) || !Array.isArray(games)) return
+        const names = new Map(list.map((a) => [a.id, a.name]))
+        const map = {}
+        for (const g of games) {
+          if (!g.libraryGameId || !names.has(g.agentId)) continue
+          const on = (map[g.libraryGameId] ||= [])
+          if (!on.includes(names.get(g.agentId))) on.push(names.get(g.agentId))
+        }
+        setInstalledOn(map)
+      })
+      .catch(() => {})
+    return () => { cancelled = true }
+  }, [user])
 
   // Retry needs to be VISIBLE. Measured without the floor: on a fast failure the
   // skeleton showed for a single ~16ms frame, so the button appeared to do nothing —
@@ -805,6 +832,13 @@ export default function LibraryPage({ user }) {
                     />
                   )}
                   <div className="game-cover-container">
+                    {installedOn[game.game_id] && (
+                      <span className="installed-badge" title={`Installed on ${installedOn[game.game_id].join(', ')}`}>
+                        <FaDesktop aria-hidden="true" />
+                        <span className="installed-badge-text" aria-hidden="true">Installed</span>
+                        <span className="visually-hidden">Installed on {installedOn[game.game_id].join(', ')}</span>
+                      </span>
+                    )}
                     {game.cover_url ? (
                       <img src={game.cover_url} alt={game.game_name} className="game-cover" loading="lazy" decoding="async" onLoad={(e) => e.currentTarget.classList.add('cover-loaded')} />
                     ) : (
@@ -981,6 +1015,8 @@ export default function LibraryPage({ user }) {
         onSetStatus={setGameStatus}
         onRemove={(g) => removeGame(g.game_id)}
         username={user?.username}
+        installedOn={modalGame ? installedOn[modalGame.game_id] : undefined}
+        showBackups
         fallbackFocusRef={gamesListRef}
         historyVersion={timingsVersion}
       />
