@@ -1719,9 +1719,10 @@ paths:
       description: |
         Asked right before a restore replaces any file. Granted once, to the computer that
         claimed the command, while it is open: from then on the owner can no longer cancel
-        it. A command the owner cancelled, one past its 30 minutes and another computer's
-        are all `404`, and the computer then stops without changing anything. A retry of a
-        start that was already granted gets the same answer.
+        it. A command the owner cancelled, one claimed more than 20 minutes ago (so a granted
+        start always has time to report before the claim's 30 minutes run out) and another
+        computer's are all `404`, and the computer then stops without changing anything. A
+        retry of a start that was already granted gets the same answer, even past 20 minutes.
       responses:
         '200':
           description: Granted; `startedAt` is set.

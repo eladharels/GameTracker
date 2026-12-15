@@ -2522,6 +2522,30 @@ checkAsync('POST /api/user/me/commands/:id/cancel: the SESSION\'s user, the comm
   assert.deepStrictEqual(seen, [[31, 5], [31, 6]]);
 });
 
+checkAsync('DELETE /api/user/me/backups/:id: 204, and a backup whose restore is running is a 409 {error} (AG-5)', async () => {
+  const savesService = require('../services/saves');
+  const real = savesService.deleteForOwner;
+  savesService.deleteForOwner = async (userId, id) => {
+    if (id === 6) { const e = new Error('A restore of this backup is running on a computer; it can be deleted once that finishes.'); e.code = 'conflict'; throw e; }
+    return { deleted: true };
+  };
+  const call = async (backupId) => {
+    const res = recordingRes();
+    handlerFor('delete', '/api/user/me/backups/:backupId')(
+      { params: { backupId }, user: { id: 31, username: 'someone', can_manage_users: false } }, res);
+    for (let i = 0; i < 20 && !res.headersSent; i++) await new Promise((r) => setImmediate(r));
+    return res;
+  };
+  const errors = console.error; console.error = () => {};
+  try {
+    assert.strictEqual((await call('5')).statusCode, 204);
+    const running = await call('6');
+    assert.strictEqual(running.statusCode, 409);
+    assertKeys(running.body, ['error'], 'delete conflict');
+    assert.match(running.body.error, /restore of this backup is running/);
+  } finally { savesService.deleteForOwner = real; console.error = errors; }
+});
+
 // The async cases run last. A rejection here must fail the process — an async
 // assertion that only prints would be a test that always passes.
 (async () => {

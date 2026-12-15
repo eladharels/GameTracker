@@ -7,6 +7,9 @@
 // migration 010's CHECKs refuse a restore without a backup, and that deleting a backup
 // cancels the restore that named it.
 const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const db = require('../../db');
 const authService = require('../../services/auth');
 const agents = require('../../services/agents');
@@ -258,6 +261,10 @@ async function check(label, fn) { try { await fn(); ok(label); } catch (e) { fai
 
     await check('a backup whose restore has STARTED cannot be deleted; one deleted first cannot be started', async () => {
       const saves = require('../../services/saves');
+      // deleteForOwner needs a storage folder; the suite must not depend on one being set.
+      const previousDir = process.env.SAVES_DIR;
+      process.env.SAVES_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-cmd-saves-'));
+      try {
       // claim, start, delete: the delete is refused and the restore stays open.
       const b1 = await backupOf(owner, 'steam:405');
       const c1 = await restore(owner, pc.id, b1);
@@ -278,6 +285,10 @@ async function check(label, fn) { try { await fn(); ok(label); } catch (e) { fai
       await assert.rejects(commands.start(pc.tokenId, c2.id), (e) => e.code === 'not_found');
       const failedRow = await db.promises.get('SELECT state, error_code FROM agent_commands WHERE id = ?', [c2.id]);
       assert.deepStrictEqual([failedRow.state, failedRow.error_code], ['failed', 'backup_deleted']);
+      } finally {
+        await finishAll(pc.id);   // one failure here must not leave the computer busy for the next check
+        if (previousDir === undefined) delete process.env.SAVES_DIR; else process.env.SAVES_DIR = previousDir;
+      }
     });
 
     await check('start is refused late in the claim, so a granted start can always report in time', async () => {

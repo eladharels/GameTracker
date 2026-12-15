@@ -627,7 +627,9 @@ async function notifyReleaseReminder(username, game, days) {
 // was stored by the server or validated on the way in; it names no path. NEVER REJECTS.
 // sanitizeText collapses control characters; a notice also must not carry bidi or zero-width
 // FORMAT characters, which can make "ANN-DESKTOP" read as another name in a mail client.
-const noFormat = (v, max) => sanitizeText(String(v ?? '').replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, ''), max);
+// Every Unicode FORMAT character (\p{Cf}: bidi marks and overrides, zero-width ones, the
+// soft hyphen, the Arabic letter mark...) plus the combining grapheme joiner, which is Mn.
+const noFormat = (v, max) => sanitizeText(String(v ?? '').replace(/[\p{Cf}\u034f]/gu, ''), max);
 
 function remoteRestoreMessage({ gameName, computerName, backupCreatedAt, madeOn }) {
   const game = noFormat(gameName, 120) || 'a game';

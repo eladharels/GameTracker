@@ -32,6 +32,7 @@ const db = require('../db');
 const { serviceError, CODES } = require('./errors');
 const { sanitizeText } = require('../user-rules');
 const library = require('./library');
+const commands = require('./commands');
 
 const CHUNK_SIZE = 8 * 1024 * 1024;           // R7: ~8 MB; nginx allows 9 MB on the chunk route
 const MAX_BACKUP_BYTES = 1024 * 1024 * 1024;  // 1 GiB per backup: 128 chunks
@@ -452,8 +453,8 @@ async function deleteForOwner(userId, backupId) {
   const dir = requireStorage();
   if (!Number.isInteger(backupId) || backupId <= 0) throw notFound('Backup');
   const sha = await db.withTransaction(async (tx) => {
-    // Lazy: commands.js is the owner of that rule, and requiring it at load time is not needed.
-    await require('./commands').refuseDeletingRunningRestore(tx, userId, backupId);
+    // commands.js owns that rule (a restore the computer has started).
+    await commands.refuseDeletingRunningRestore(tx, userId, backupId);
     const gone = await tx.query('DELETE FROM save_backups WHERE id = ? AND user_id = ? RETURNING sha256', [backupId, userId]);
     if (!gone.rows.length) throw notFound('Backup');
     return gone.rows[0].sha256;

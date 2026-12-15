@@ -60,6 +60,10 @@ check('the remote-restore notice names game, computer and backup, and carries no
   assert.match(m.subject, /^Save restore requested: Hollow Knight on ANN-DESKTOP/);
   const bare = remoteRestoreMessage({});
   assert.match(bare.text, /"a game"/);
+  // Every invisible format mark, not only the bidi overrides (CISO N7).
+  const hidden = remoteRestoreMessage({ gameName: 'Ho\u061Cl\u180Elo\u034Fw\u00AD K\u2066n\u200Bight', computerName: 'P\uFEFFC' });
+  for (const s of [hidden.subject, hidden.text]) assert.ok(!/[\p{Cf}\u034f]/u.test(s), `format character in ${JSON.stringify(s)}`);
+  assert.match(hidden.subject, /Hollow Knight on PC/);
 });
 
 check('backslash first — no double escaping', () => {
