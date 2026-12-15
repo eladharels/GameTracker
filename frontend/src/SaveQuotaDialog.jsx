@@ -118,7 +118,8 @@ export default function SaveQuotaDialog({ target, onClose, onSaved }) {
             <div className="quota-actions">
               {quota.custom && (
                 <button type="button" className="icon-btn enhanced-icon-btn quota-default-btn" aria-disabled={saving || undefined}
-                        onClick={() => save(null)}>Use the default ({formatBytes(quota.defaultQuotaBytes)})</button>
+                        title={`Use the default, ${formatBytes(quota.defaultQuotaBytes)}`}
+                        onClick={() => save(null)}>Use default</button>
               )}
               <button type="button" className="icon-btn enhanced-icon-btn quota-btn" aria-disabled={saving || undefined}
                       onClick={() => { if (!saving) onClose() }}>Cancel</button>

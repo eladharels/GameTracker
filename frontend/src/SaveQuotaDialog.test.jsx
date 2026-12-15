@@ -68,7 +68,7 @@ describe('SaveQuotaDialog (AG-6)', () => {
     render(<Harness />)
     await openDialog()
     expect((await screen.findByLabelText('Quota in GB')).value).toBe('0.5')
-    fireEvent.click(screen.getByRole('button', { name: /Use the default/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Use default/ }))
     await waitFor(() => expect(put).toHaveBeenCalledWith(expect.any(String), { quotaBytes: null }))
   })
 
