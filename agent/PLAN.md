@@ -385,14 +385,16 @@ Every phase: CISO and Architect review; UI/UX for the web app and the agent wind
   that is not running, trigger `scheduled`. `state.json` `lastScheduledBackupAt` is written when
   a pass ENDS, and only a pass that went through to the end is recorded, so a restart is not a
   new run and a pass cut short stays due. A cut-short pass goes on, at its next attempt, from
-  the game it stopped on (the games done in that period are remembered in memory, keyed by the
-  period's start and the schedule, so a new period or schedule starts over; a restart forgets
-  them). Built after the CISO's AG-6 re-review: from the first game every time, an account with
+  the game it stopped on (the games done are remembered in memory with WHEN each was done, and
+  count as done only for one schedule period from then and never from a time later than the
+  clock; they are also keyed by the period's start and the schedule, so a new period or
+  schedule starts over, and turning the schedule off forgets them; a restart forgets them). Built after the CISO's AG-6 re-review: from the first game every time, an account with
   more than 500 backups and many old games spent its transfer budget on per-game list checks
   of the same games and never reached the rest. The automation lives in
   `Automation/BackupAutomation.cs`, over a narrow `IAutomationHost` the service implements
   explicitly (Architect N6); the service keeps the gate, the loop, the commands and the ONE
-  backup loop. A clock moved forward gives one pass, never one per
+  backup loop, which reports on its result whether the server pushed back (and its
+  Retry-After); the backoff is decided only in BackupAutomation. A clock moved forward gives one pass, never one per
   missed period; a clock moved back past the last run restarts the period from now, written to
   `state.json` at once (when the gate is free; otherwise by the next pass).
 - **Upgrade seeding.** An agent whose state shows an earlier install (a scan, or any backup)

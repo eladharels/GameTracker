@@ -218,7 +218,10 @@ While the agent runs (the window, or `gt-agent run`), it backs up on its own:
   in this period (uploaded, unchanged, or failed for themselves) are not tried again by the next
   attempt; the game it stopped on is. So an account whose checks keep hitting the server's
   budget still reaches every game, a part at a time, instead of starting from the first game on
-  every attempt. A new period, a new schedule, or turning the schedule off starts from the
+  every attempt. A game counts as done for ONE schedule period from when it was handled, never
+  longer (passes cut short again and again record no period, so a game handled seven hours
+  into a 6-hour schedule is due again), and never when that time is later than the clock (a
+  clock put back). A new period, a new schedule, or turning the schedule off starts from the
   first game again. This is kept in memory only, like the backoff: a restart starts the
   period's pass over.
 

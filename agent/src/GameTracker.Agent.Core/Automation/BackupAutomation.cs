@@ -12,8 +12,10 @@ internal enum AutoOutcome { Ran, Busy, Off, CutShort }
 
 /// <summary>One run of the ONE backup loop (<c>AgentService.BackupGamesAsync</c>). Stopped: why
 /// it ended early, or null. Unfinished: the game it stopped ON (a 429 or an unreachable
-/// server), which is still due, unlike one that failed for itself.</summary>
-internal sealed record PassResult(List<(string Key, BackupReport? Report, string? Error)> Results, string? Stopped, string? Unfinished = null);
+/// server), which is still due, unlike one that failed for itself.
+/// PushedBack: it stopped because of the server (429 or unreachable), with its Retry-After.</summary>
+internal sealed record PassResult(List<(string Key, BackupReport? Report, string? Error)> Results, string? Stopped, string? Unfinished = null,
+    bool PushedBack = false, TimeSpan? RetryAfter = null);
 
 /// <summary>What the automation reads of state.json, from the service's cached view.</summary>
 internal sealed record AutomationView(DateTimeOffset? LastScheduledBackupAt, DateTimeOffset? LastScanAt, bool AnyBackup,
@@ -39,10 +41,12 @@ internal interface IAutomationHost
     bool TryEnterWork();
     /// <summary>Releases the gate taken by <see cref="TryEnterWork"/> (no change raised).</summary>
     void ExitWork();
-    /// <summary>Ends a pass: the activity back to idle, the gate released, the change raised.</summary>
-    void EndPass();
+    /// <summary>Releases the gate at the end of a pass: the activity back to idle, the gate
+    /// released, the change raised.</summary>
+    void ExitWorkEndingPass();
     /// <summary>The ONE backup loop, automatic: holds the caller's gate, gives way to waiting
-    /// work, stops on a 429 or an unreachable server.</summary>
+    /// work, stops on a 429 or an unreachable server (and says so: the backoff is decided
+    /// here, from the result).</summary>
     Task<PassResult> BackupAutomaticAsync(AgentApi api, IReadOnlyList<string> keys, string trigger, CancellationToken ct);
 }
 
@@ -79,10 +83,12 @@ internal sealed class BackupAutomation(IAutomationHost host)
     private long _automaticNotBeforeTicks;
     // Automatic passes stopped by a 429 or an unreachable server in a row, since one completed.
     private int _automaticFailures;
-    // The games a cut-short scheduled pass already went through in this period, and which
-    // period (its start and the schedule) that was. In memory only: a restart starts the
-    // period's pass from the first game again.
-    private readonly HashSet<string> _periodDone = new(StringComparer.Ordinal);
+    // The games a cut-short scheduled pass already went through, WHEN, and which period (its
+    // start and the schedule) that was. A game counts as done for one schedule period from
+    // then, never longer: passes cut short again and again do not record a period, so the key
+    // alone would keep a game "done" for days (CISO/Architect review). In memory only: a
+    // restart starts the period's pass from the first game again.
+    private readonly Dictionary<string, DateTimeOffset> _periodDone = new(StringComparer.Ordinal);
     private (DateTimeOffset? Start, int? Hours) _periodOf;
 
     // ------------------------------------------------------------------- queuing
@@ -119,6 +125,8 @@ internal sealed class BackupAutomation(IAutomationHost host)
             notBefore = (now + AutomaticBackoffMax).UtcTicks;
             Interlocked.Exchange(ref _automaticNotBeforeTicks, notBefore);
         }
+        // Turned off: a cut-short pass is forgotten (the worker's Off branch is never queued).
+        if (settings.ScheduleHours is null) lock (_periodDone) _periodDone.Clear();
         if (!connected || now.UtcTicks < notBefore) return;
 
         if (settings.ScheduleHours is not null && Volatile.Read(ref _scheduledQueued) == 0)
@@ -334,6 +342,8 @@ internal sealed class BackupAutomation(IAutomationHost host)
             var all = WithSaves(host.LoadState(), null);
             List<string> keys;
             int earlier;
+            var now = host.Clock.GetUtcNow();
+            var periodLength = TimeSpan.FromHours(settings.ScheduleHours.Value);
             lock (_periodDone)
             {
                 // A new period, or a new schedule, is a new pass from the first game.
@@ -343,15 +353,21 @@ internal sealed class BackupAutomation(IAutomationHost host)
                     _periodDone.Clear();
                     _periodOf = period;
                 }
-                keys = all.Where(k => !running.Contains(k) && !_periodDone.Contains(k)).ToList();
-                earlier = all.Count(k => !running.Contains(k) && _periodDone.Contains(k));
+                // Done only within one period of being handled, and never "later" than now (a
+                // clock put back).
+                bool Done(string k) => _periodDone.TryGetValue(k, out var at) && at > now - periodLength && at <= now;
+                keys = all.Where(k => !running.Contains(k) && !Done(k)).ToList();
+                earlier = all.Count(k => !running.Contains(k) && Done(k));
             }
-            var pass = await host.BackupAutomaticAsync(api, keys, SaveTriggers.Scheduled, ct).ConfigureAwait(false);
+            var pass = Settle(await host.BackupAutomaticAsync(api, keys, SaveTriggers.Scheduled, ct).ConfigureAwait(false));
             if (pass.Stopped is not null)
             {
                 // Uploaded, unchanged, or failed for itself: done for this period. The game it
                 // stopped ON (the server's 429, or no server) is not.
-                lock (_periodDone) _periodDone.UnionWith(pass.Results.Select(r => r.Key).Where(k => k != pass.Unfinished));
+                lock (_periodDone)
+                {
+                    foreach (var k in pass.Results.Select(r => r.Key).Where(k => k != pass.Unfinished)) _periodDone[k] = now;
+                }
                 host.Log($"The scheduled backup stopped after {pass.Results.Count} of {keys.Count} games: {pass.Stopped}. It will go on later.");
                 return AutoOutcome.CutShort;
             }
@@ -374,7 +390,7 @@ internal sealed class BackupAutomation(IAutomationHost host)
         }
         finally
         {
-            host.EndPass();
+            host.ExitWorkEndingPass();
         }
     }
 
@@ -402,7 +418,7 @@ internal sealed class BackupAutomation(IAutomationHost host)
             var state = host.LoadState();
             var keys = WithSaves(state, due);
             foreach (var key in keys) host.Log($"{state.Games[key].Name} was closed; backing up its saves.");
-            var pass = await host.BackupAutomaticAsync(api, keys, SaveTriggers.AfterExit, ct).ConfigureAwait(false);
+            var pass = Settle(await host.BackupAutomaticAsync(api, keys, SaveTriggers.AfterExit, ct).ConfigureAwait(false));
             if (pass.Stopped is null) return AutoOutcome.Ran;
             var done = pass.Results.Select(r => r.Key).Where(k => k != pass.Unfinished).ToHashSet(StringComparer.Ordinal);
             lock (_afterExitDue) _afterExitDue.UnionWith(keys.Where(k => !done.Contains(k)));
@@ -411,7 +427,7 @@ internal sealed class BackupAutomation(IAutomationHost host)
         }
         finally
         {
-            host.EndPass();
+            host.ExitWorkEndingPass();
         }
     }
 
@@ -435,16 +451,22 @@ internal sealed class BackupAutomation(IAutomationHost host)
         }
     }
 
-    /// <summary>The backup loop's report that an automatic pass stopped on the server: no
-    /// automatic pass is queued until the wait is over.</summary>
-    public void ServerPushedBack(TimeSpan? retryAfter)
+    /// <summary>The backoff, from what a pass did: stopped by the server, no automatic pass is
+    /// queued until the wait is over; went through, the doubling starts over; gave way to
+    /// other work, neither.</summary>
+    private PassResult Settle(PassResult pass)
     {
-        var wait = NextAutomaticWait(retryAfter);
-        Interlocked.Exchange(ref _automaticNotBeforeTicks, (host.Clock.GetUtcNow() + wait).UtcTicks);
+        if (pass.PushedBack)
+        {
+            var wait = NextAutomaticWait(pass.RetryAfter);
+            Interlocked.Exchange(ref _automaticNotBeforeTicks, (host.Clock.GetUtcNow() + wait).UtcTicks);
+        }
+        else if (pass.Stopped is null)
+        {
+            Interlocked.Exchange(ref _automaticFailures, 0);
+        }
+        return pass;
     }
-
-    /// <summary>An automatic pass went through: the backoff starts over.</summary>
-    public void PassCompleted() => Interlocked.Exchange(ref _automaticFailures, 0);
 
     /// <summary>
     /// How long no automatic pass is queued after one stopped on the server: 5 min, doubling

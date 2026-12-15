@@ -1324,13 +1324,12 @@ public sealed class AgentService : IDisposable, IAutomationHost
                 results.Add((key, null, ApiException.Sanitize(e.Message)));
                 if (automatic && Uploader.IsTransient(e))
                 {
-                    Automation.ServerPushedBack((e as ApiException)?.RetryAfter);
                     return new PassResult(results, e is ApiException { Status: System.Net.HttpStatusCode.TooManyRequests }
-                        ? "the server asked the agent to slow down" : "the server could not be reached", key);
+                        ? "the server asked the agent to slow down" : "the server could not be reached", key,
+                        PushedBack: true, RetryAfter: (e as ApiException)?.RetryAfter);
                 }
             }
         }
-        if (automatic) Automation.PassCompleted();   // went through: the backoff starts over
         return new PassResult(results, null);
     }
 
@@ -1350,7 +1349,7 @@ public sealed class AgentService : IDisposable, IAutomationHost
     }
     bool IAutomationHost.TryEnterWork() => _work.Wait(0);
     void IAutomationHost.ExitWork() => _work.Release();
-    void IAutomationHost.EndPass()
+    void IAutomationHost.ExitWorkEndingPass()
     {
         _activity = AgentActivity.Idle;
         _work.Release();

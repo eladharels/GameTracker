@@ -955,10 +955,56 @@ public class AutomaticBackupServiceTests
         throttle = false;
         rig.Ludusavi.ZipBytes = RestoreFixture.InnerZip("changed");
 
+        // Off, as the window saves it: only the run loop sees it (the worker's Off branch is
+        // never queued then), and on again with the SAME schedule before any pass runs.
         AgentSetup.SetSchedule(rig.Files, null);
-        Assert.Equal(AutoOutcome.Off, await rig.Service.Automation.RunScheduledBackupsAsync(rig.Api, default));
+        rig.Service.Automation.QueueDue(connected: true, _ => { });
         AgentSetup.SetSchedule(rig.Files, 24);
+
         Assert.Equal(AutoOutcome.Ran, await rig.Service.Automation.RunScheduledBackupsAsync(rig.Api, default));
+        Assert.Equal(4, rig.Uploads("scheduled"));                     // Aaa again: from the first game
+        Assert.Contains(rig.Log, l => l == "Scheduled backup: 3 uploaded, 0 unchanged.");
+    }
+
+    [Fact]
+    public async Task A_game_is_done_for_one_period_only_even_while_every_pass_is_cut_short()
+    {
+        using var rig = new Rig();
+        AgentSetup.SetSchedule(rig.Files, 6);
+        var throttle = true;
+        ThrottleSecondUpload(rig, () => throttle);
+        Assert.Equal(AutoOutcome.CutShort, await rig.Service.Automation.RunScheduledBackupsAsync(rig.Api, default));
+        var aaa = rig.Files.LoadState().Games["steam:2"].LastBackupId;
+
+        // Seven hours of passes cut short record no period, so the period's key has not moved;
+        // Aaa's saves are due again all the same.
+        rig.Clock.Now = rig.Clock.Now.AddHours(7);
+        throttle = false;
+        rig.Ludusavi.ZipBytes = RestoreFixture.InnerZip("changed");
+        Assert.Equal(AutoOutcome.Ran, await rig.Service.Automation.RunScheduledBackupsAsync(rig.Api, default));
+
         Assert.Equal(4, rig.Uploads("scheduled"));
+        Assert.NotEqual(aaa, rig.Files.LoadState().Games["steam:2"].LastBackupId);
+    }
+
+    [Fact]
+    public async Task A_clock_put_back_during_a_cut_short_pass_starts_it_from_the_first_game()
+    {
+        using var rig = new Rig();
+        var state = rig.Files.LoadState();
+        state.LastScheduledBackupAt = rig.Clock.Now.AddHours(-25);   // due
+        rig.Files.SaveState(state);
+        var throttle = true;
+        ThrottleSecondUpload(rig, () => throttle);
+        Assert.Equal(AutoOutcome.CutShort, await rig.Service.Automation.RunScheduledBackupsAsync(rig.Api, default));
+
+        // Put back: Aaa's "done" is now in the future, and so no longer counts. (The loop's
+        // period restart cannot run first here: the 429's backoff holds it.)
+        rig.Clock.Now = rig.Clock.Now.AddDays(-3);
+        throttle = false;
+        rig.Ludusavi.ZipBytes = RestoreFixture.InnerZip("changed");
+        Assert.Equal(AutoOutcome.Ran, await rig.Service.Automation.RunScheduledBackupsAsync(rig.Api, default));
+
+        Assert.Equal(4, rig.Uploads("scheduled"));                     // Aaa again
     }
 }
