@@ -293,6 +293,11 @@ dotnet test                      # restore, build, unit tests
 
 Restores are locked to `packages.lock.json` when `CI=true`. After changing a package
 reference, run `dotnet restore --force-evaluate` and commit the lock files.
+On a Linux distribution's own .NET SDK (e.g. Ubuntu's `/usr/lib/dotnet`), add
+`-p:_WorkloadLibraryPacksFolder=<an empty folder>`: that SDK also restores from its bundled
+`library-packs`, whose source-built packages have different content hashes from nuget.org's,
+and a lock file written from them fails CI with NU1403 (it happened to
+`Microsoft.NET.ILLink.Tasks`, pinned in the Setup project's csproj for the same reason).
 
 CI is `.github/workflows/agent.yml`, on GitHub-hosted `windows-latest` only. It must never run
 on the self-hosted runner, which is the production host, because it downloads and runs a

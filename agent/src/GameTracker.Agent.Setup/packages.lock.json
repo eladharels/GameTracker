@@ -6,7 +6,7 @@
         "type": "Direct",
         "requested": "[10.0.16, )",
         "resolved": "10.0.16",
-        "contentHash": "a/UPROPeepgi+c+CnbVEpFbUuX3/XNHHKFKOLt+OKe6C8nSuG96irFxi0ZozXYuV9U7Gx7a0Tr0AdOrKKxh7BQ=="
+        "contentHash": "Q9Ipt6b/cL2Kf6bxu432xjUUccvzBcsUq/4Ki8a+ZcDvs2Vz4U4jmVzt/iOKfFooEXmiLS4NQPgp/GmOny8y/Q=="
       },
       "System.Security.Cryptography.ProtectedData": {
         "type": "Transitive",
