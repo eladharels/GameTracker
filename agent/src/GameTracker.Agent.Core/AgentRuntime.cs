@@ -179,6 +179,21 @@ public sealed class AgentRuntime : IAsyncDisposable
         }, ct);
     }
 
+    /// <summary>One game's backups on the server, newest first (the window's restore list).</summary>
+    public Task<IReadOnlyList<SaveBackup>> ListBackupsAsync(string gameKey, CancellationToken ct = default)
+    {
+        var api = CurrentApi() ?? throw new TokenRejectedException("This computer is not paired.");
+        return Track(c => api.ListBackupsAsync(gameKey, c), ct);
+    }
+
+    /// <summary>Restores a backup here, started on this computer (no web request to start).
+    /// The same checks and safety backup as a restore the web app asks for (AG-5).</summary>
+    public Task<RestoreReport> RestoreNowAsync(long backupId, string gameKey, CancellationToken ct = default)
+    {
+        var api = CurrentApi() ?? throw new TokenRejectedException("This computer is not paired.");
+        return Track(c => Service.RestoreAsync(api, backupId, gameKey, null, c), ct);
+    }
+
     private async Task Track(Func<CancellationToken, Task> action, CancellationToken ct) =>
         await Track(async c => { await action(c).ConfigureAwait(false); return true; }, ct).ConfigureAwait(false);
 

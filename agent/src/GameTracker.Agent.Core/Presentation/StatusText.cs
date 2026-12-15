@@ -70,6 +70,7 @@ public static class StatusText
             ActivityKind.Scanning => "Scanning for games and saves…",
             ActivityKind.BackingUp when a.Progress is { } p => $"Backing up {a.GameName}… {Percent(p)}",
             ActivityKind.BackingUp => $"Backing up {a.GameName}…",
+            ActivityKind.Restoring => $"Restoring {a.GameName}…",
             _ => "Idle",
         };
     }
@@ -107,9 +108,55 @@ public static class StatusText
     public static string? QuitWarning(AgentActivity a)
     {
         ArgumentNullException.ThrowIfNull(a);
-        return a.Kind == ActivityKind.BackingUp
-            ? $"{a.GameName} is being backed up right now. Quitting stops it, and the backup starts over the next time.\n\nQuit anyway?"
-            : null;
+        return a.Kind switch
+        {
+            ActivityKind.BackingUp =>
+                $"{a.GameName} is being backed up right now. Quitting stops it, and the backup starts over the next time.\n\nQuit anyway?",
+            ActivityKind.Restoring =>
+                $"{a.GameName} is being restored right now. Quitting may leave its saves half replaced; the saves from before the restore are on the server.\n\nQuit anyway?",
+            _ => null,
+        };
+    }
+
+    /// <summary>One backup in the window's restore list: when, how big, from which
+    /// computer, and why it was made.</summary>
+    public static string BackupChoice(Api.SaveBackup b, DateTimeOffset now)
+    {
+        ArgumentNullException.ThrowIfNull(b);
+        var why = b.Trigger switch
+        {
+            Api.SaveTriggers.BeforeRestore => " · saved before a restore",
+            Api.SaveTriggers.Scheduled => " · scheduled",
+            Api.SaveTriggers.AfterExit => " · after playing",
+            _ => "",
+        };
+        return $"{b.CreatedAt.ToLocalTime():g} ({Ago(b.CreatedAt, now)}) · {AgentService.FormatBytes(b.SizeBytes)}"
+            + (b.AgentName is null ? "" : $" · from {b.AgentName}") + why;
+    }
+
+    /// <summary>The "are you sure?" of a restore started here: the same effects the web
+    /// app's dialog states (services/commands.js restoreSummary), for this computer.</summary>
+    public static string RestoreConfirmation(string gameName, Api.SaveBackup b)
+    {
+        ArgumentNullException.ThrowIfNull(b);
+        return $"Restore {gameName} from the backup of {b.CreatedAt.ToLocalTime():g}"
+            + (b.AgentName is null ? "" : $", made on {b.AgentName}") + $" ({AgentService.FormatBytes(b.SizeBytes)})?\n\n"
+            + "• The game's current saves on this computer are backed up first.\n"
+            + "• Then they are replaced by this backup.\n"
+            + "• Close the game before restoring.";
+    }
+
+    /// <summary>How a restore started here ended.</summary>
+    public static string RestoreDone(RestoreReport r)
+    {
+        ArgumentNullException.ThrowIfNull(r);
+        var before = r.SafetyBackup switch
+        {
+            BackupOutcome.Uploaded => "Its saves from before the restore were backed up first.",
+            BackupOutcome.Unchanged => "Its saves from before the restore were already on the server.",
+            _ => "It had no saves before the restore.",
+        };
+        return $"{r.GameName} was restored ({Count(r.Files, "file")}). {before}";
     }
 
     public const string TrayHintTitle = "GameTracker Agent is still running";

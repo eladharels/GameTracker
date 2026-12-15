@@ -1,0 +1,109 @@
+{
+  "_comment": [
+    "Which save locations of the pinned Ludusavi manifest a RESTORE may write to (ROADMAP AG-5, PLAN R5).",
+    "ONE copy of the rule: the agent embeds this file and drops every manifest entry a rule matches",
+    "before it builds a game's allow-list (Restore/ManifestRules.cs), and agent/ci/audit-manifest.js",
+    "reports, on every run of agent.yml, which entries of the pinned manifest these rules drop.",
+    "Every regex is matched case-insensitively and must mean the same in .NET and JavaScript.",
+    "entryRules apply to a manifest path as written (forward slashes, <placeholders>).",
+    "segmentRules apply to manifest paths AND to every restore target (as C:/... with forward slashes).",
+    "The examples are checked by both implementations' tests."
+  ],
+  "entryRules": [
+    {
+      "id": "not-rooted-in-a-known-folder",
+      "why": "Drive-absolute (C:/...), UNC, POSIX, ~ and relative paths, <winDir> and every other leading placeholder: only the user's own folders and the game's install folder may be written.",
+      "regex": "^(?!<(home|winAppData|winLocalAppData|winDocuments|winPublic|winProgramData|base|root)>(/|$))"
+    },
+    {
+      "id": "unknown-placeholder",
+      "why": "A placeholder the agent does not resolve (<winDir>, <xdgData>, <regHkcu>, ...): never guessed at.",
+      "regex": "<(?!(home|winAppData|winLocalAppData|winDocuments|winPublic|winProgramData|base|root|game|storeUserId|osUserName)>)[^<>]*>"
+    },
+    {
+      "id": "root-placeholder-not-first",
+      "why": "A folder placeholder anywhere but the start would join two absolute paths.",
+      "regex": ".<(home|winAppData|winLocalAppData|winDocuments|winPublic|winProgramData|base|root)>"
+    },
+    {
+      "id": "game-not-after-root",
+      "why": "<game> means only <root>/<game>.",
+      "regex": "^(?!<root>/<game>(/|$)).*<game>"
+    },
+    {
+      "id": "dot-segment",
+      "why": "A . or .. segment can climb out of the folder it names.",
+      "regex": "(^|/)\\.\\.?(/|$)"
+    },
+    {
+      "id": "backslash-or-colon",
+      "why": "The manifest writes forward slashes; a backslash or a colon (a drive, an alternate data stream) is not a save location.",
+      "regex": "[\\\\:]"
+    },
+    {
+      "id": "whole-known-folder",
+      "why": "No literal folder after the user's folder (<home>, <home>/*, <winAppData>/<storeUserId>): that is the whole profile, not one game's saves.",
+      "regex": "^<(home|winAppData|winLocalAppData|winDocuments|winPublic|winProgramData)>(/?$|/([*?]+|<storeUserId>|<osUserName>)(/|$))"
+    },
+    {
+      "id": "whole-root",
+      "why": "No literal folder after a library root: every game installed there.",
+      "regex": "^<root>(/?$|/([*?]+|<storeUserId>|<osUserName>)(/|$))"
+    }
+  ],
+  "segmentRules": [
+    {
+      "id": "ssh-or-gnupg",
+      "why": "Key material.",
+      "regex": "(^|/)\\.(ssh|gnupg)(/|$)"
+    },
+    {
+      "id": "start-menu",
+      "why": "The Start Menu holds the Startup folder: a file there runs at sign-in.",
+      "regex": "(^|/)Start Menu(/|$)"
+    },
+    {
+      "id": "windows-profile-internals",
+      "why": "Windows' own per-user data: Startup, Recent, SendTo, DPAPI keys, credentials, certificates.",
+      "regex": "(^|/)Microsoft/(Windows|Protect|Credentials|Crypto|SystemCertificates|Vault)(/|$)"
+    }
+  ],
+  "examples": {
+    "drop": [
+      "C:/ALIENS.CFG",
+      "C:/Users/<osUserName>/Documents/My Games/X",
+      "//server/share/save.dat",
+      "/usr/share/games/sauerbraten",
+      "~Library/Application Support/X",
+      "<winDir>/hegames.ini",
+      "<xdgConfig>/unity3d/X",
+      "<winDocuments>/../batclient",
+      "<base>/../outside",
+      "<home>",
+      "<home>/*",
+      "<winAppData>/<storeUserId>",
+      "<winAppData>/Foo/<winDocuments>/x",
+      "<winDocuments>/<game>/x",
+      "<root>/*",
+      "<home>/.ssh/authorized_keys",
+      "<winAppData>/Microsoft/Windows/Start Menu/Programs/Startup",
+      "<winAppData>/Microsoft/Protect",
+      "<home>/AppData/Roaming/Microsoft/Windows/Start Menu/x",
+      "<winAppData>/Game/x:stream"
+    ],
+    "keep": [
+      "<winAppData>/EldenRing/<storeUserId>",
+      "<winAppData>/EldenRing/GraphicsConfig.xml",
+      "<base>/*.sav",
+      "<base>/Startup/Persistent.cfg",
+      "<root>/<game>/Saves",
+      "<home>/ACH_*.DAT",
+      "<winDocuments>/My Games/X",
+      "<winLocalAppData>/Microsoft Games/Hearts",
+      "<winLocalAppData>/Microsoft/Halo 2/Saved Games",
+      "<winAppData>/[ New Reality Games ] - [ Data Hacker ]/Saves",
+      "<winPublic>/Documents/X",
+      "<winProgramData>/X/Saves"
+    ]
+  }
+}

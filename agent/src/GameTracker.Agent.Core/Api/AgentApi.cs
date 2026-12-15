@@ -66,6 +66,51 @@ public sealed class AgentApi
         SendAsync<JsonElement>(HttpMethod.Post, $"api/v2/agent/commands/{commandId}/result",
             JsonContent.Create(result, options: Wire.Options), HttpStatusCode.OK, ct);
 
+    /// <summary>Tells the server a restore is about to replace files (AG-5). From then on the
+    /// owner can no longer cancel it on the web. A <c>not_found</c> answer means the request
+    /// was cancelled, timed out or is not this computer's: nothing may be replaced.</summary>
+    public Task<AgentCommandStatus> StartCommandAsync(long commandId, CancellationToken ct = default) =>
+        SendAsync<AgentCommandStatus>(HttpMethod.Post, $"api/v2/agent/commands/{commandId}/start", null, HttpStatusCode.OK, ct);
+
+    /// <summary>
+    /// Streams a stored backup into <paramref name="destination"/>: at most
+    /// <paramref name="expectedBytes"/> bytes (the size the server recorded; a longer or
+    /// shorter body is refused), hashed on the way. Returns the SHA-256 of what arrived and
+    /// the server's own header for it. The caller compares both with the recorded hash.
+    /// </summary>
+    public async Task<(string Sha256, string? HeaderSha256)> DownloadBackupAsync(long backupId, long expectedBytes, Stream destination, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(destination);
+        using var request = new HttpRequestMessage(HttpMethod.Get, _server.Resolve($"api/v2/agent/backups/{backupId}/content"));
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _token);
+        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/octet-stream"));
+        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/problem+json"));
+        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        if (response.StatusCode != HttpStatusCode.OK)
+        {
+            throw await ApiException.FromResponseAsync(response, ct).ConfigureAwait(false);
+        }
+        if (response.Content.Headers.ContentLength is { } declared && declared != expectedBytes)
+        {
+            throw new ApiException(HttpStatusCode.BadGateway, null, "The backup the server sent is not the size it recorded.");
+        }
+        var header = response.Headers.TryGetValues("X-Content-SHA256", out var values) ? values.FirstOrDefault() : null;
+        await using var body = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        using var hash = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
+        var buffer = new byte[81920];
+        long total = 0;
+        int read;
+        while ((read = await body.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+        {
+            total += read;
+            if (total > expectedBytes) throw new ApiException(HttpStatusCode.BadGateway, null, "The backup the server sent is larger than it recorded.");
+            hash.AppendData(buffer, 0, read);
+            await destination.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+        }
+        if (total != expectedBytes) throw new ApiException(HttpStatusCode.BadGateway, null, "The backup download ended early.");
+        return (Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant(), header);
+    }
+
     private sealed record BackupPage(IReadOnlyList<SaveBackup> Data);
 
     /// <summary>An upload id is server-made 32-hex; anything else never reaches a URL.</summary>

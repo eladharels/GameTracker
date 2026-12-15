@@ -9,6 +9,10 @@ public sealed record LudusaviRoot(string Path, string Store);
 /// <summary>A game Ludusavi does not know: the user pointed at its save folder.</summary>
 public sealed record LudusaviCustomGame(string Name, string SaveFolder);
 
+/// <summary>A restore redirect (SPIKE finding 6): files backed up under
+/// <paramref name="Source"/> are restored under <paramref name="Target"/> instead.</summary>
+public sealed record LudusaviRedirect(string Source, string Target);
+
 /// <summary>
 /// Writes Ludusavi's config.yaml. The agent owns this file (SPIKE finding 2) and rewrites it
 /// before each run, so nothing a user edits there by hand changes what the agent does.
@@ -20,7 +24,8 @@ public static class LudusaviConfig
     /// <summary>Ludusavi's store names for a root (its `Store` enum, lowercase).</summary>
     public static readonly IReadOnlyList<string> Stores = ["steam", "epic", "gog", "gogGalaxy", "uplay", "origin", "ea", "other"];
 
-    public static string Render(string backupPath, IEnumerable<LudusaviRoot> roots, IEnumerable<LudusaviCustomGame> customGames)
+    public static string Render(string backupPath, IEnumerable<LudusaviRoot> roots, IEnumerable<LudusaviCustomGame> customGames,
+        IEnumerable<LudusaviRedirect>? redirects = null, string? restorePath = null)
     {
         var sb = new StringBuilder();
         sb.Append("---\n");
@@ -33,10 +38,22 @@ public static class LudusaviConfig
         foreach (var root in rootList)
         {
             if (!Stores.Contains(root.Store)) throw new ArgumentException($"Unknown Ludusavi store '{root.Store}'.");
-            sb.Append("  - path: ").Append(Quote(root.Path)).Append('\n');
+            // Ludusavi expands a root as a GLOB (Root::glob), like a custom game's path, so a
+            // library folder named "Games [old]" is escaped the same way (CISO, AG-5).
+            sb.Append("  - path: ").Append(Quote(FolderGlob(root.Path))).Append('\n');
             sb.Append("    store: ").Append(root.Store).Append('\n');
         }
-        sb.Append("redirects: []\n");
+        var redirectList = (redirects ?? []).ToList();
+        sb.Append("redirects:");
+        if (redirectList.Count == 0) sb.Append(" []");
+        sb.Append('\n');
+        foreach (var r in redirectList)
+        {
+            // Restore only: a backup never writes anywhere but where the saves are.
+            sb.Append("  - kind: restore\n");
+            sb.Append("    source: ").Append(Quote(r.Source.Replace('\\', '/'))).Append('\n');
+            sb.Append("    target: ").Append(Quote(r.Target.Replace('\\', '/'))).Append('\n');
+        }
         sb.Append("backup:\n");
         sb.Append("  path: ").Append(Quote(backupPath)).Append('\n');
         // Versions are kept on the SERVER; locally only the latest (SPIKE finding 2).
@@ -46,7 +63,7 @@ public static class LudusaviConfig
         // AG-5's restore refuses any backup that carries a registry.yaml all the same.
         sb.Append("  filter:\n    ignoredRegistry:\n      - \"HKEY_CURRENT_USER\"\n      - \"HKEY_LOCAL_MACHINE\"\n");
         sb.Append("restore:\n");
-        sb.Append("  path: ").Append(Quote(backupPath)).Append('\n');
+        sb.Append("  path: ").Append(Quote(restorePath ?? backupPath)).Append('\n');
         sb.Append("customGames:");
         var games = customGames.ToList();
         if (games.Count == 0) sb.Append(" []");
@@ -60,7 +77,8 @@ public static class LudusaviConfig
         return sb.ToString();
     }
 
-    public static void Write(string configDir, string backupPath, IEnumerable<LudusaviRoot> roots, IEnumerable<LudusaviCustomGame> customGames)
+    public static void Write(string configDir, string backupPath, IEnumerable<LudusaviRoot> roots, IEnumerable<LudusaviCustomGame> customGames,
+        IEnumerable<LudusaviRedirect>? redirects = null, string? restorePath = null)
     {
         Directory.CreateDirectory(configDir);
         var target = Path.Combine(configDir, "config.yaml");
@@ -69,18 +87,20 @@ public static class LudusaviConfig
         // directory; no part of it comes from the server or a scanned game. The file name is
         // a constant. (Semgrep reads a nosemgrep only on the line directly above.)
         // nosemgrep: csharp.lang.security.filesystem.unsafe-path-combine.unsafe-path-combine
-        File.WriteAllText(temp, Render(backupPath, roots, customGames), new UTF8Encoding(false));
+        File.WriteAllText(temp, Render(backupPath, roots, customGames, redirects, restorePath), new UTF8Encoding(false));
         File.Move(temp, target, overwrite: true);
     }
 
     /// <summary>A save folder as Ludusavi expects it: forward slashes, no trailing slash, and
     /// the glob characters escaped as one-character classes. Ludusavi reads custom paths as
     /// GLOBS, so "Game [GOTY]" would otherwise match "Game G" and not itself. It backs up a
-    /// folder recursively.</summary>
+    /// folder recursively. A drive's root keeps its slash: "D:" alone is D's CURRENT folder.</summary>
     internal static string FolderGlob(string folder)
     {
         var sb = new StringBuilder();
-        foreach (var c in folder.Replace('\\', '/').TrimEnd('/'))
+        var plain = folder.Replace('\\', '/').TrimEnd('/');
+        if (plain.EndsWith(':')) plain += "/";
+        foreach (var c in plain)
         {
             sb.Append(c switch
             {

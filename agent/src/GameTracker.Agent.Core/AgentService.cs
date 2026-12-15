@@ -5,6 +5,7 @@ using GameTracker.Agent.Api;
 using GameTracker.Agent.Backup;
 using GameTracker.Agent.Games;
 using GameTracker.Agent.Ludusavi;
+using GameTracker.Agent.Restore;
 using GameTracker.Agent.Storage;
 
 namespace GameTracker.Agent;
@@ -29,6 +30,20 @@ public enum BackupOutcome
 
 public sealed record BackupReport(string GameKey, BackupOutcome Outcome, SaveBackup? Backup);
 
+/// <summary>How a restore ended when it did not fail.</summary>
+public enum RestoreOutcome
+{
+    /// <summary>The backup's files were written.</summary>
+    Restored,
+    /// <summary>The web app no longer had the request open (cancelled, timed out) when the
+    /// restore asked to start: nothing was replaced. The safety backup was still made.</summary>
+    NoLongerOpen,
+}
+
+/// <param name="SafetyBackup">What the before-restore backup did: uploaded, unchanged since
+/// the last upload (that backup is on the server), or no saves to keep.</param>
+public sealed record RestoreReport(string GameKey, string GameName, RestoreOutcome Outcome, BackupOutcome SafetyBackup, int Files);
+
 /// <summary>A game the last scan found, as reported to the server.</summary>
 public sealed record DiscoveredGame(InstalledGame Game, string? LudusaviTitle, bool HasSaves, long SaveBytes, string? Change, string? SaveFolder = null);
 
@@ -38,6 +53,7 @@ public enum ActivityKind
     Idle,
     Scanning,
     BackingUp,
+    Restoring,
 }
 
 /// <summary>The current activity. <see cref="Progress"/> is 0..1 while an upload is under
@@ -129,6 +145,19 @@ public sealed class AgentService : IDisposable
             return t == 0 ? null : new DateTimeOffset(t, TimeSpan.Zero);
         }
     }
+
+    /// <summary>This user's folders, for a restore's allow-list (tests use their own).</summary>
+    public KnownFolders? Folders { get; init; }
+
+    /// <summary>Follows junctions and links on a restore target (tests stand in for it).</summary>
+    public IPathResolver PathResolver { get; init; } = new FileSystemPathResolver();
+
+    /// <summary>The restore rules (agent/manifest-rules.json).</summary>
+    public ManifestRules Rules { get; init; } = ManifestRules.Embedded;
+
+    /// <summary>Raised for what the user should see outside the window too (the tray's
+    /// balloon): a restore the web app asked for, done or failed. Title, then text.</summary>
+    public event Action<string, string>? Notice;
 
     /// <summary>How often <see cref="RunAsync"/> sends a heartbeat (tests shorten it).</summary>
     public TimeSpan HeartbeatEvery { get; init; } = HeartbeatInterval;
@@ -546,6 +575,242 @@ public sealed class AgentService : IDisposable
         _ => string.Create(CultureInfo.InvariantCulture, $"{bytes / 1024.0 / 1024 / 1024:0.##} GB"),
     };
 
+
+    // ---------------------------------------------------------------- restoring
+
+    /// <summary>
+    /// Restores one stored backup on this computer (ROADMAP AG-5). ONE implementation for a
+    /// request from the web app (<paramref name="commandId"/> set) and a restore started here
+    /// (null; the window and `gt-agent restore`). In order, and nothing is replaced until the
+    /// last two steps:
+    /// <list type="number">
+    /// <item>the backup is downloaded into a folder only this user can open, no larger than
+    /// the server recorded, and its SHA-256 checked;</item>
+    /// <item>the archive is unpacked with its own checks (<see cref="RestoreArchive"/>), and
+    /// its mapping.yaml must name the game this backup's key is on this computer;</item>
+    /// <item>Ludusavi previews the restore, with a redirect from the profile the backup was
+    /// made in to this one, and EVERY target is checked (<see cref="RestoreGuard"/>);</item>
+    /// <item>the game's current saves are backed up and STORED on the server first
+    /// (trigger before_restore);</item>
+    /// <item>for a web request, the server is told it starts (a cancelled request stops here);</item>
+    /// <item>Ludusavi restores, with the same config and the same staging folder as the
+    /// preview that was checked.</item>
+    /// </list>
+    /// Throws <see cref="RestoreFailedException"/> with the closed error code.
+    /// </summary>
+    public async Task<RestoreReport> RestoreAsync(AgentApi api, long backupId, string? gameKey, long? commandId, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(api);
+        await _work.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            return await RestoreLockedAsync(api, backupId, gameKey, commandId, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _activity = AgentActivity.Idle;
+            _work.Release();
+            Raise();
+        }
+    }
+
+    private async Task<RestoreReport> RestoreLockedAsync(AgentApi api, long backupId, string? gameKey, long? commandId, CancellationToken ct)
+    {
+        var backup = (await api.ListBackupsAsync(gameKey, ct).ConfigureAwait(false)).FirstOrDefault(b => b.Id == backupId)
+            ?? throw new RestoreFailedException(CommandErrors.DownloadFailed, "That backup is no longer on the server.");
+        if (gameKey is not null && backup.GameKey != gameKey)
+        {
+            throw new RestoreFailedException(CommandErrors.UnknownGame, "The backup is not of the game the request named.");
+        }
+        var state = _files.LoadState();
+        if (!state.Games.TryGetValue(backup.GameKey, out var game) || game.Name is null || game.LudusaviTitle is null)
+        {
+            throw new RestoreFailedException(CommandErrors.UnknownGame,
+                $"{backup.GameName} was not found with saves by the last scan on this computer, so it cannot be restored here. Scan, then try again.");
+        }
+        var title = game.LudusaviTitle;
+        SetActivity(new AgentActivity(ActivityKind.Restoring, game.Name, null));
+        _log($"Restoring {game.Name} from the backup of {backup.CreatedAt.ToLocalTime():g}{(backup.AgentName is null ? "" : " made on " + backup.AgentName)}.");
+
+        var work = UserOnlyDirectory.Create(_files.RestoreWorkDir);
+        try
+        {
+            // 1. Download, bounded and hashed.
+            var download = Path.Combine(work, "backup.bin");
+            try
+            {
+                await using var file = new FileStream(download, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                var (sha, header) = await api.DownloadBackupAsync(backup.Id, backup.SizeBytes, file, ct).ConfigureAwait(false);
+                if (!string.Equals(sha, backup.Sha256, StringComparison.Ordinal) || (header is not null && !string.Equals(header, backup.Sha256, StringComparison.Ordinal)))
+                {
+                    throw new RestoreFailedException(CommandErrors.HashMismatch, "The downloaded backup is not the one the server recorded (its SHA-256 differs).");
+                }
+            }
+            catch (Exception e) when (e is not TokenRejectedException && !ct.IsCancellationRequested
+                                      && e is ApiException or HttpRequestException or IOException or OperationCanceledException)
+            {
+                throw new RestoreFailedException(CommandErrors.DownloadFailed, $"The backup could not be downloaded: {ApiException.Sanitize(e.Message)}", e);
+            }
+
+            // 2. Unpack, and the game must be this one.
+            var staging = Path.Combine(work, "staging");
+            var staged = RestoreArchive.Unpack(download, Path.Combine(staging, "game"), backup.SizeBytes);
+            File.Delete(download);
+            if (!string.Equals(staged.GameName, title, StringComparison.Ordinal))
+            {
+                throw new RestoreFailedException(CommandErrors.UnknownGame,
+                    $"The backup holds saves of \"{ApiException.Sanitize(staged.GameName)}\", not of {game.Name} as this computer knows it.");
+            }
+
+            // 3. Preview with the redirect, then check every target.
+            var settings = _files.LoadSettings();
+            var guard = await BuildGuardAsync(settings, title, ct).ConfigureAwait(false);
+            var configDir = Path.Combine(work, "ludusavi");
+            var redirects = Redirect(backup.SourceRoot);
+            LudusaviConfig.Write(configDir, staging, [], [], redirects, staging);
+            var preview = await _ludusavi.PreviewRestoreAsync(configDir, staging, title, ct).ConfigureAwait(false);
+            var targets = guard.Check(preview, title);
+            if (targets.Count == 0)
+            {
+                throw new RestoreFailedException(CommandErrors.RestoreFailed, "Ludusavi found nothing to restore in this backup.");
+            }
+
+            // 4. The current saves, stored on the server before anything is replaced.
+            BackupOutcome safety;
+            try
+            {
+                safety = (await BackupLockedAsync(api, backup.GameKey, SaveTriggers.BeforeRestore, ct).ConfigureAwait(false)).Outcome;
+            }
+            catch (Exception e) when (e is not TokenRejectedException and not OutOfMemoryException
+                                           && !(e is OperationCanceledException && ct.IsCancellationRequested))
+            {
+                throw new RestoreFailedException(CommandErrors.BackupFailed,
+                    $"Nothing was restored: the current saves could not be backed up first ({ApiException.Sanitize(e.Message)}).", e);
+            }
+            SetActivity(new AgentActivity(ActivityKind.Restoring, game.Name, null));
+            _log(safety switch
+            {
+                BackupOutcome.Uploaded => $"The current saves of {game.Name} were backed up first.",
+                BackupOutcome.Unchanged => $"The current saves of {game.Name} are the same as its last backup on the server; that backup is kept.",
+                _ => $"{game.Name} has no current saves to back up first.",
+            });
+
+            // 5. A web request: past this point it can no longer be cancelled.
+            if (commandId is { } id)
+            {
+                try
+                {
+                    await api.StartCommandAsync(id, ct).ConfigureAwait(false);
+                }
+                catch (ApiException e) when (IsNoLongerOpen(e))
+                {
+                    _log(NotStartedOnTheWeb);
+                    return new RestoreReport(backup.GameKey, game.Name, RestoreOutcome.NoLongerOpen, safety, 0);
+                }
+            }
+
+            // 6. The restore: the same config and staging folder the checked preview used.
+            var result = await _ludusavi.RestoreAsync(configDir, staging, title, ct).ConfigureAwait(false);
+            if (!result.Games.TryGetValue(title, out var restored))
+            {
+                throw new RestoreFailedException(CommandErrors.RestoreFailed, "Ludusavi did not restore this game.");
+            }
+            var unexpected = (restored.Paths ?? []).Where(p => !WinPath.TryNormalise(p, out var n, out _) || !targets.Contains(n)).ToList();
+            if (unexpected.Count > 0)
+            {
+                // Cannot happen with the same config and folder; said loudly if it ever does.
+                throw new RestoreFailedException(CommandErrors.RestoreFailed,
+                    $"Ludusavi restored {unexpected.Count} file(s) its preview did not list, e.g. {ApiException.Sanitize(unexpected[0])}.");
+            }
+            if (restored.Failed || result.SomeGamesFailed)
+            {
+                throw new RestoreFailedException(CommandErrors.RestoreFailed,
+                    $"Some of {game.Name}'s save files could not be written. Is the game running? The saves from before the restore are on the server.");
+            }
+            // state.json is left as it is: the next scan says how the restored saves compare.
+            _log($"Restored {game.Name} ({restored.Files} file(s)).");
+            return new RestoreReport(backup.GameKey, game.Name, RestoreOutcome.Restored, safety, restored.Files);
+        }
+        catch (LudusaviException e) when (e.Reason != LudusaviFailure.Missing)
+        {
+            throw new RestoreFailedException(CommandErrors.RestoreFailed, $"Ludusavi failed: {ApiException.Sanitize(e.Message)}", e);
+        }
+        finally
+        {
+            TryDeleteFolder(work);
+        }
+    }
+
+    /// <summary>What the Activity log says when a restore was made unnecessary on the web.</summary>
+    public const string NotStartedOnTheWeb =
+        "The restore was not started: the request is no longer open on the web (cancelled or timed out). The current saves were backed up first and nothing was replaced.";
+
+    /// <summary>SPIKE finding 6: a backup holds absolute paths, so a backup made in another
+    /// profile (another PC, another user) is restored into this one. The source is the
+    /// server's copy of what the agent recorded; anything but a plain profile path refuses.</summary>
+    private List<LudusaviRedirect> Redirect(string? sourceRoot)
+    {
+        var here = (Folders ?? KnownFolders.Current()).Home;
+        if (string.IsNullOrEmpty(sourceRoot)) return [];
+        if (!WinPath.TryNormalise(sourceRoot, out var from, out var why) || WinPath.Segments(from).Count < 2)
+        {
+            throw new RestoreFailedException(CommandErrors.UnsafeArchive, $"This backup was refused: the profile it was made in is {why ?? "a drive"}.");
+        }
+        if (!WinPath.TryNormalise(here, out var to, out _) || string.Equals(from, to, StringComparison.OrdinalIgnoreCase)) return [];
+        return [new LudusaviRedirect(from, to)];
+    }
+
+    /// <summary>The allow-list for one game, read from the PINNED manifest while the lease
+    /// keeps it from changing, and the guard that applies it.</summary>
+    private async Task<RestoreGuard> BuildGuardAsync(AgentSettings settings, string title, CancellationToken ct)
+    {
+        ManifestGame? entry;
+        using (await _ludusavi.PrepareAsync(ct).ConfigureAwait(false))
+        {
+            var manifest = Path.Combine(_files.LudusaviConfigDir, "manifest.yaml");
+            try
+            {
+                using var reader = new StreamReader(new FileStream(manifest, FileMode.Open, FileAccess.Read, FileShare.Read));
+                entry = ManifestReader.Read(reader, title);
+            }
+            catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException)
+            {
+                throw new RestoreFailedException(CommandErrors.Other, $"The game list could not be read: {e.Message}", e);
+            }
+        }
+        var folders = Folders ?? KnownFolders.Current();
+        var roots = RestoreRoots(settings);
+        var custom = settings.CustomGames.Where(c => c.Name == title).Select(c => c.SaveFolder).ToList();
+        var allowed = AllowList.Build(Rules, entry, folders, roots, custom);
+        var resolved = AllowList.Build(Rules, entry, folders, roots, custom, PathResolver.Resolve);
+        foreach (var (path, rule) in allowed.Dropped)
+        {
+            _log($"A save location of {title} in the game list is not used for restores ({rule}): {ApiException.Sanitize(path)}");
+        }
+        return new RestoreGuard(Rules, allowed, resolved, PathResolver, folders.WindowsDir);
+    }
+
+    private List<RestoreRoot> RestoreRoots(AgentSettings settings)
+    {
+        var roots = new List<RestoreRoot>();
+        var steam = _registry is null ? null : Launchers.SteamRoot(_registry);
+        if (steam is not null) roots.AddRange(Launchers.SteamLibraries(steam).Select(l => new RestoreRoot(l, true)));
+        roots.AddRange(settings.GameFolders.Select(f => new RestoreRoot(f, false)));
+        return roots;
+    }
+
+    private static void TryDeleteFolder(string path)
+    {
+        try
+        {
+            Directory.Delete(path, recursive: true);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // Left for the next restore's sweep of the folder: nothing in it is a credential.
+        }
+    }
+
     // ---------------------------------------------------------------- heartbeat and commands
 
     /// <summary>The counts the heartbeat carries: ONE source for the numbers the window and
@@ -703,12 +968,31 @@ public sealed class AgentService : IDisposable
                         ? new CommandResult("failed", CommandErrors.BackupFailed)
                         : new CommandResult("succeeded", null);
                     break;
+                case "restore" when command.BackupId is not null:
+                {
+                    var restored = await RestoreAsync(api, command.BackupId.Value, command.GameKey, command.Id, ct).ConfigureAwait(false);
+                    if (restored.Outcome == RestoreOutcome.NoLongerOpen)
+                    {
+                        // The server closed the request before anything was replaced: there is
+                        // nothing left to answer.
+                        Notice?.Invoke(RestoreNoticeTitle, $"The restore of {restored.GameName} was cancelled on the web before it started.");
+                        return new CommandResult("failed", CommandErrors.Other);
+                    }
+                    Notice?.Invoke(RestoreNoticeTitle, $"{restored.GameName} was restored from a backup, as asked on the web.");
+                    result = new CommandResult("succeeded", null);
+                    break;
+                }
                 default:
-                    // `restore` arrives in AG-5, with its own checks (PLAN R5).
                     _log($"The web app asked for '{ApiException.Sanitize(command.Kind)}', which this agent version does not do.");
                     result = new CommandResult("failed", CommandErrors.Other);
                     break;
             }
+        }
+        catch (RestoreFailedException e)
+        {
+            _log($"The restore failed: {ApiException.Sanitize(e.Message)}");
+            Notice?.Invoke(RestoreNoticeTitle, ApiException.Sanitize(e.Message) ?? "The restore failed.");
+            result = new CommandResult("failed", CommandErrors.All.Contains(e.ErrorCode) ? e.ErrorCode : CommandErrors.Other);
         }
         catch (UnknownGameException)
         {
@@ -742,11 +1026,19 @@ public sealed class AgentService : IDisposable
             // EVERY other failure is reported, a cancellation we did not ask for included (an
             // HttpClient timeout on a slow upload): a claimed command must never go unanswered.
             _log($"{ApiException.Sanitize(command.Kind)} failed: {ApiException.Sanitize(e.Message)}");
-            result = new CommandResult("failed", command.Kind == "backup" ? CommandErrors.BackupFailed : CommandErrors.Other);
+            result = new CommandResult("failed", command.Kind switch
+            {
+                "backup" => CommandErrors.BackupFailed,
+                "restore" => CommandErrors.RestoreFailed,
+                _ => CommandErrors.Other,
+            });
         }
         await ReportAsync(api, command.Id, result, ct).ConfigureAwait(false);
         return result;
     }
+
+    /// <summary>The tray balloon's title for a restore the web app asked for.</summary>
+    public const string RestoreNoticeTitle = "GameTracker restore";
 
     /// <summary>What the Activity log says when the web app no longer has the request.</summary>
     public const string CancelledOnTheWeb =

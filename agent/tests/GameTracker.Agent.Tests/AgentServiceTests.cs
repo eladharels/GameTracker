@@ -43,8 +43,8 @@ public class AgentServiceTests
     }
 
     [Theory]
-    [InlineData("restore")]          // AG-5
     [InlineData("format_disk")]      // a kind this version has never heard of
+    [InlineData("Restore")]          // kinds are exact: not a restore
     public async Task A_command_this_agent_cannot_do_is_reported_failed_other(string kind)
     {
         using var t = new TempDir();

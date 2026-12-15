@@ -6,7 +6,11 @@ namespace GameTracker.Agent.Ludusavi;
 /// <summary>One game in a Ludusavi `--api` answer.</summary>
 /// <param name="SaveFolder">The deepest folder holding every one of the game's save files, or
 /// null when they share none (different drives). What "Open save folder" opens.</param>
-public sealed record LudusaviGame(string Title, string Decision, string Change, long Bytes, int Files, bool Failed, string? SaveFolder = null);
+/// <param name="Paths">Every file path the answer lists for the game: for a restore, where
+/// each file WILL BE written (after any redirect).</param>
+/// <param name="Registry">How many registry keys the answer lists for the game.</param>
+public sealed record LudusaviGame(string Title, string Decision, string Change, long Bytes, int Files, bool Failed, string? SaveFolder = null,
+    IReadOnlyList<string>? Paths = null, int Registry = 0);
 
 /// <summary>A parsed `--api` answer.</summary>
 public sealed record LudusaviResult(IReadOnlyDictionary<string, LudusaviGame> Games, bool SomeGamesFailed, IReadOnlyList<string> UnknownGames);
@@ -46,6 +50,14 @@ public interface ILudusavi
     Task<LudusaviResult> BackupAsync(string backupPath, IReadOnlyList<string> titles, CancellationToken ct = default);
 
     Task<string?> FindBySteamIdAsync(string steamAppId, CancellationToken ct = default);
+
+    /// <summary>What restoring <paramref name="title"/> from <paramref name="restorePath"/>
+    /// would write, with the config in <paramref name="configDir"/>. Writes nothing.</summary>
+    Task<LudusaviResult> PreviewRestoreAsync(string configDir, string restorePath, string title, CancellationToken ct = default);
+
+    /// <summary>Restores <paramref name="title"/>: the SAME config and folder as the preview
+    /// that was checked (PLAN R5: no time-of-check gap).</summary>
+    Task<LudusaviResult> RestoreAsync(string configDir, string restorePath, string title, CancellationToken ct = default);
 }
 
 /// <summary>Ludusavi could not be run, or did not answer as documented.</summary>
@@ -148,15 +160,33 @@ public sealed class LudusaviRunner : ILudusavi
         }
     }
 
+    public async Task<LudusaviResult> PreviewRestoreAsync(string configDir, string restorePath, string title, CancellationToken ct = default)
+    {
+        var args = OfflineIn(configDir, "restore", "--preview", "--api", "--path", restorePath, "--", title);
+        var (stdout, _) = await RunAsync(args, DefaultTimeout, ct).ConfigureAwait(false);
+        return Parse(stdout);
+    }
+
+    public async Task<LudusaviResult> RestoreAsync(string configDir, string restorePath, string title, CancellationToken ct = default)
+    {
+        var args = OfflineIn(configDir, "restore", "--force", "--api", "--path", restorePath, "--", title);
+        var (stdout, _) = await RunAsync(args, DefaultTimeout, ct).ConfigureAwait(false);
+        return Parse(stdout);
+    }
+
     /// <summary>The agent's config and NO manifest download, then the command. Both are
     /// Ludusavi's GLOBAL options, so they go before the sub-command (0.31 refuses them after
     /// it). EVERY command goes through here: Ludusavi never downloads a manifest; the pinned
     /// PRIMARY one is put in place by <see cref="ManifestStore"/>. Secondary manifests in game
     /// folders are NOT turned off by any flag: the service refuses to run while one exists
     /// (<see cref="SecondaryManifests"/>).</summary>
-    private List<string> Offline(params string[] command)
+    private List<string> Offline(params string[] command) => OfflineIn(_configDir, command);
+
+    /// <summary>A restore runs with its OWN config folder (its redirect, its staging folder,
+    /// no roots and no manifest: a restore reads the backup, not the game list).</summary>
+    private static List<string> OfflineIn(string configDir, params string[] command)
     {
-        var args = new List<string> { "--config", _configDir, "--no-manifest-update" };
+        var args = new List<string> { "--config", configDir, "--no-manifest-update" };
         args.AddRange(command);
         return args;
     }
@@ -181,6 +211,7 @@ public sealed class LudusaviRunner : ILudusavi
                     int files = 0;
                     var failed = false;
                     var paths = new List<string>();
+                    var registry = 0;
                     if (g.Value.TryGetProperty("files", out var filesEl) && filesEl.ValueKind == JsonValueKind.Object)
                     {
                         foreach (var f in filesEl.EnumerateObject())
@@ -191,8 +222,17 @@ public sealed class LudusaviRunner : ILudusavi
                             if (f.Value.TryGetProperty("failed", out var fl) && fl.ValueKind == JsonValueKind.True) failed = true;
                         }
                     }
+                    if (g.Value.TryGetProperty("registry", out var regEl) && regEl.ValueKind == JsonValueKind.Object)
+                    {
+                        foreach (var r in regEl.EnumerateObject())
+                        {
+                            registry++;
+                            if (r.Value.TryGetProperty("failed", out var rf) && rf.ValueKind == JsonValueKind.True) failed = true;
+                        }
+                    }
                     games[g.Name] = new LudusaviGame(
-                        g.Name, Str(g.Value, "decision") ?? "", Str(g.Value, "change") ?? "", bytes, files, failed, CommonFolder(paths));
+                        g.Name, Str(g.Value, "decision") ?? "", Str(g.Value, "change") ?? "", bytes, files, failed, CommonFolder(paths),
+                        paths, registry);
                 }
             }
             var someFailed = false;
