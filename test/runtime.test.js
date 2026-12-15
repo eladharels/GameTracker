@@ -432,6 +432,20 @@ check('the Windows agent workflow is GitHub-hosted and checks the Ludusavi pins 
   // Ludusavi itself found the custom game's saves end to end (Architect B2).
   assert.ok(/select has_saves from agent_games where game_key = '\$\{KEY\}'"\)" = "t"/.test(run),
     `${f} does not check that Ludusavi found the custom game's saves`);
+  // AG-5: the restore rules are audited against the pinned manifest on every run, on the
+  // checksum-verified file (after the hash check, before it is deleted). A report, not a
+  // gate: the agent's drop is the enforcement, and a pin move is a reviewed change.
+  const audit = run.indexOf('node agent/ci/audit-manifest.js "${M}/manifest.yaml"');
+  const hashCheck = run.indexOf('does not match agent/ludusavi.json manifest.sha256');
+  assert.ok(hashCheck >= 0 && audit > hashCheck, `${f} does not audit the manifest after checking its hash`);
+  assert.ok(run.indexOf('rm -rf "${M}"', hashCheck) > audit, `${f} deletes the manifest before auditing it`);
+  assert.ok(fs.existsSync(path.join(ROOT, 'agent/ci/audit-manifest.js')), 'agent/ci/audit-manifest.js is missing');
+  // AG-5 end to end: a restore queued from the web restores the save, after a safety backup
+  // stored BEFORE the command started, and a tampered backup is refused by name.
+  assert.ok(/"\$\{GAME\}\/slot1\/save\.dat"\)" = "level 4"/.test(run), `${f} does not check that a restore restored the save`);
+  assert.ok(/trigger = 'before_restore' and b\.created_at < c\.started_at/.test(run),
+    `${f} does not check that the safety backup came before the restore started`);
+  assert.ok(/= "failed,unsafe_archive"/.test(run), `${f} does not check that a tampered backup is refused`);
 });
 
 // The agent window's six accents are the web app's (Architect N7): one product, one set of

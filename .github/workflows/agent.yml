@@ -187,6 +187,10 @@ jobs:
           GOT="$(sha256sum < "${M}/manifest.yaml" | cut -d' ' -f1)"
           echo "manifest sha256: ${GOT}"
           test "${GOT}" = "${SHA}" || { echo "the downloaded manifest does not match agent/ludusavi.json manifest.sha256"; exit 1; }
+          # AG-5: REPORT which save locations agent/manifest-rules.json drops from a restore's
+          # allow-list (log and job summary). It fails only if it cannot read the manifest or
+          # the rules' own examples do not hold; the agent's drop is the enforcement.
+          node agent/ci/audit-manifest.js "${M}/manifest.yaml" "${GITHUB_STEP_SUMMARY}"
           rm -rf "${M}"
 
       - name: End-to-end backup against a backend on this runner
@@ -278,12 +282,53 @@ jobs:
           test "${CODE}" = "1"
           case "${LOCKED}" in *"Another GameTracker Agent"*) ;; *) echo "not refused by the lock: ${LOCKED}"; exit 1 ;; esac
 
-          # A web-app command: a rescan is done and reported; a restore (AG-5) is refused.
+          # A web-app command: a rescan is done and reported.
           AID="$(psqlq "select id from agents where name = 'CI Windows'")"
           psqlq "insert into agent_commands(user_id, agent_id, kind, state, expires_at) values (${UID_}, ${AID}, 'rescan', 'pending', now() + interval '5 minutes')"
           "${A[@]}" run --once
           test "$(psqlq "select state from agent_commands where kind = 'rescan'")" = "succeeded"
           test "$(psqlq "select summary->>'changed' from agents where id = ${AID}")" = "0"
+
+          # A restore (AG-5), queued the way the web page does it: a cookie session, the CSRF
+          # header and the password. The save changed since the backup; the restore puts the
+          # backed-up one back, after a safety backup of the changed one, and only after the
+          # server was told it started.
+          printf 'level 9\n' > "${GAME}/slot1/save.dat"
+          BID="$(psqlq "select id from save_backups where game_key = '${KEY}' order by id desc limit 1")"
+          JAR="${W}/cookies.txt"
+          WEB=(-sf -b "${JAR}" -c "${JAR}" -H 'X-Requested-With: GameTracker' -H 'Content-Type: application/json')
+          curl "${WEB[@]}" -d "{\"username\":\"root\",\"password\":\"${ROOT_PASSWORD}\",\"session\":\"cookie\"}" \
+            http://localhost:3000/api/auth/login > /dev/null
+          queue_restore() {
+            "${A[@]}" run --once >&2  # online: a command is only queued for a computer seen in the last 90 s
+            curl "${WEB[@]}" -d "{\"kind\":\"restore\",\"backupId\":$1,\"password\":\"${ROOT_PASSWORD}\"}" \
+              "http://localhost:3000/api/user/me/agents/${AID}/commands" \
+              | node -e "let s='';process.stdin.on('data',(d)=>{s+=d}).on('end',()=>process.stdout.write(String(JSON.parse(s).id)))"
+          }
+          CMD="$(queue_restore "${BID}")"
+          "${A[@]}" run --once
+          test "$(psqlq "select state || ',' || (started_at is not null) from agent_commands where id = ${CMD}")" = "succeeded,true"
+          test "$(tr -d '\r' < "${GAME}/slot1/save.dat")" = "level 4"
+          # The safety backup holds the save the restore replaced, and was stored BEFORE the
+          # restore started.
+          test "$(psqlq "select count(*) from save_backups b, agent_commands c where c.id = ${CMD} and b.game_key = '${KEY}' and b.trigger = 'before_restore' and b.created_at < c.started_at")" = "1"
+          SAFE="$(psqlq "select sha256 from save_backups where game_key = '${KEY}' and trigger = 'before_restore'")"
+          node ci/check-backup.js "${W}/saves/${UID_}/${SAFE}" 'level 9'
+
+          # A TAMPERED backup (its files moved somewhere no game keeps saves) is refused by
+          # name, before a safety backup or a byte is written. Real Ludusavi's preview of it is
+          # what the agent checks, so this is the Windows half of the unit tests' cases.
+          OUTSIDE="${W}/elsewhere"
+          T="$(node ci/tamper-backup.js "${W}/saves/${UID_}/${SHA}" "${GAME}" "${OUTSIDE}" "${W}/tampered.bin")"
+          read -r TSHA TSIZE <<< "${T}"
+          mv "${W}/tampered.bin" "${W}/saves/${UID_}/${TSHA}"
+          TBID="$(psqlq "insert into save_backups(user_id, agent_id, agent_name, game_key, game_name, size_bytes, sha256, source_root, trigger) select user_id, agent_id, agent_name, game_key, game_name, ${TSIZE}, '${TSHA}', source_root, 'manual' from save_backups where id = ${BID} returning id")"
+          TCMD="$(queue_restore "${TBID}")"
+          "${A[@]}" run --once
+          test "$(psqlq "select state || ',' || error_code from agent_commands where id = ${TCMD}")" = "failed,unsafe_archive"
+          test ! -e "${OUTSIDE}"
+          test "$(tr -d '\r' < "${GAME}/slot1/save.dat")" = "level 4"
+          test "$(psqlq "select count(*) from save_backups where trigger = 'before_restore'")" = "1"
 
           # Revoking the token stops the agent (exit 3), and it says so.
           psqlq "delete from api_tokens where id = (select token_id from agents where id = ${AID})"
