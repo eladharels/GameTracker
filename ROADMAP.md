@@ -3070,6 +3070,7 @@ The original notes:
 **Part 1: the agent (built).** Scheduled backups (off, or every 1, 6, 12 or 24 hours) and
 after-exit backups, both settings in the window and the CLI. See agent/PLAN.md "As built:
 AG-6 part 1".
+- [ ] Follow-up (Architect N6): split the automation orchestration (the passes, the schedule and process bookkeeping, the backoff) out of `AgentService` into its own class.
 
 **Part 2: not started.** A self-contained installer, and signed auto-update (R6).
 - **Needs the owner:** an Ed25519 signing key held as a secret of a GitHub-hosted

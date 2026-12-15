@@ -178,12 +178,20 @@ While the agent runs (the window, or `gt-agent run`), it backs up on its own:
 - **On a schedule.** Off, or every 1, 6, 12 or 24 hours; daily by default. Each pass backs up
   every game with saves that is not running, trigger `scheduled`. Saves that equal the last
   upload are skipped, but only while that upload is still on the server: the pass fetches the
-  server's list of backups ONCE (not once per game) and a backup missing from it is uploaded
-  again, which the server answers with the backup it already has. When a pass ends is kept in
+  server's list of backups ONCE (not once per game). That list holds only the owner's newest
+  500, across all computers: when it comes back full, a backup missing from it is checked in
+  that game's own list before anything is uploaded, so a rarely played game is not sent again
+  on every pass. A backup really gone is uploaded again. When a pass ends is kept in
   `state.json`, so a restart does not run another at once. A newly paired computer runs its
   first pass after its first scan. An agent upgraded from a version without schedules (it has
   scanned or backed up before) starts the period at its first start instead, so the upgrade
-  does not back up every game at once. If the clock goes back past the last pass, the period
+  does not back up every game at once. The same rule cannot tell an install that scanned
+  BEFORE it was paired (a game folder added first) from an upgrade, so its first scheduled pass
+  comes one period later too; a manual "Back up" covers the meantime.
+- **Storage.** The first pass after pairing backs up every game with saves and can fill the
+  account's quota (5 GB by default). Once it is full, new backups are refused, including the
+  safety backup a restore takes first, so restores fail until space is freed (delete or unpin
+  old backups on the web, or ask the admin for a larger quota). If the clock goes back past the last pass, the period
   starts again from now, and that is written to `state.json` too.
 - **After a game is closed.** On by default. At each heartbeat (every 30 s) the agent lists the
   executable paths of the programs in the signed-in user's own Windows session (by
@@ -194,14 +202,18 @@ While the agent runs (the window, or `gt-agent run`), it backs up on its own:
   saves', not the game's), and neither is a folder too broad to be one game (a drive or one
   level under it). The programs are listed while either kind of automatic backup is on, because
   the schedule skips running games too; with both off, nothing is listed. An exit seen while the
-  server cannot be reached is backed up once it answers.
+  server cannot be reached is backed up once it answers. A program whose path Windows will not
+  give (a protected or anti-cheat process) is never seen at all: its game is never "running",
+  so it is not backed up after it closes, and the scheduled pass may back it up while it is
+  being played.
 - **Never in the way.** An automatic pass never waits for a backup, scan or restore in
   progress: it does nothing then and asks again at the next heartbeat (a closed game stays due).
   It gives way, between two games, to a request from the web app or a click in the window, and
   goes on later; a pass that did not finish is not recorded, so it stays due. A 429 or an
-  unreachable server stops the pass at once and nothing automatic is tried again until the
-  server's `Retry-After` (else 5 minutes, at most an hour). One game failing for itself is
-  recorded on that game and the pass goes on.
+  unreachable server stops the pass at once, leaves that game as it was (not "failed"), and
+  nothing automatic is tried again for 5 minutes, doubling with each pass stopped in a row up
+  to an hour; the server's `Retry-After` is the minimum, and a pass that completes starts the
+  doubling over. One game failing for itself is recorded on that game and the pass goes on.
 
 Change them in the window's Settings (*Automatic backups*), or with `gt-agent config` when the
 window is not running (`config` with options needs the agent's lock, which the running window

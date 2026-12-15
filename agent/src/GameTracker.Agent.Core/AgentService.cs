@@ -182,7 +182,9 @@ public sealed class AgentService : IDisposable
     private int _scheduledQueued;
     private int _afterExitQueued;
     private readonly HashSet<string> _afterExitDue = new(StringComparer.Ordinal);
-    private DateTimeOffset _lastProcessPoll = DateTimeOffset.MinValue;
+    // UTC ticks of the last process listing; 0 = never. Read and written by the loop and by
+    // the scheduled pass on the worker, so Interlocked (Architect re-review).
+    private long _lastProcessPollTicks;
     // UTC ticks of the period's start when the clock went back past the last run (0: none).
     private long _scheduleResetTicks;
 
@@ -533,7 +535,7 @@ public sealed class AgentService : IDisposable
             // game "unchanged" for months after its only backup was deleted.
             if (zipSha == game.LastUploadedZipSha256
                 && (trigger == SaveTriggers.Manual
-                    || await (stored is null ? StillStoredAsync(api, gameKey, game, ct) : stored.ContainsAsync(game.LastBackupId, ct)).ConfigureAwait(false)))
+                    || await (stored is null ? StillStoredAsync(api, gameKey, game, ct) : stored.ContainsAsync(gameKey, game.LastBackupId, ct)).ConfigureAwait(false)))
             {
                 game.Change = "Same";
                 return Record(state, gameKey, game, new BackupReport(gameKey, BackupOutcome.Unchanged, null), null);
@@ -571,6 +573,14 @@ public sealed class AgentService : IDisposable
             {
                 File.Delete(packed.Path);
             }
+        }
+        catch (Exception e) when (stored is not null && Uploader.IsTransient(e) && !ct.IsCancellationRequested)
+        {
+            // An automatic pass stopped by the SERVER (429, unreachable): that says nothing
+            // about this game's saves, so its state is left as it was, not marked failed
+            // (Architect re-review). The pass stops and tries again later.
+            _log($"Backup of {game.Name} was put off: {ApiException.Sanitize(e.Message)}");
+            throw;
         }
         catch (Exception e) when (e is not TokenRejectedException and not OutOfMemoryException
                                        && !(e is OperationCanceledException && ct.IsCancellationRequested))
@@ -1241,10 +1251,6 @@ public sealed class AgentService : IDisposable
         {
             Interlocked.Exchange(ref _nextScanTicks, 0);
             queue.Writer.TryComplete();
-            // What is left in the queue is abandoned with it: nothing is waiting any more.
-            Interlocked.Exchange(ref _commandsWaiting, 0);
-            Volatile.Write(ref _scheduledQueued, 0);
-            Volatile.Write(ref _afterExitQueued, 0);
             await stop.CancelAsync().ConfigureAwait(false);
             try
             {
@@ -1254,6 +1260,12 @@ public sealed class AgentService : IDisposable
             {
                 // Logged where it happened; shutting down regardless.
             }
+            // What is left in the queue is abandoned with it: nothing is waiting any more. Only
+            // now, once the worker has stopped: before, a command it dequeued after the reset
+            // decremented the counter below zero.
+            Interlocked.Exchange(ref _commandsWaiting, 0);
+            Volatile.Write(ref _scheduledQueued, 0);
+            Volatile.Write(ref _afterExitQueued, 0);
         }
     }
 
@@ -1312,7 +1324,15 @@ public sealed class AgentService : IDisposable
         ObserveProcesses(settings, view, now);
         WriteScheduleReset();
 
-        if (!connected || now.UtcTicks < Interlocked.Read(ref _automaticNotBeforeTicks)) return;
+        // A clock put back would leave a not-before far in the future: never more than the
+        // longest backoff from now (Architect re-review).
+        var notBefore = Interlocked.Read(ref _automaticNotBeforeTicks);
+        if (notBefore > (now + AutomaticBackoffMax).UtcTicks)
+        {
+            notBefore = (now + AutomaticBackoffMax).UtcTicks;
+            Interlocked.Exchange(ref _automaticNotBeforeTicks, notBefore);
+        }
+        if (!connected || now.UtcTicks < notBefore) return;
 
         if (settings.ScheduleHours is not null && Volatile.Read(ref _scheduledQueued) == 0)
         {
@@ -1382,8 +1402,10 @@ public sealed class AgentService : IDisposable
             }
             return;
         }
-        if (!fresh && now - _lastProcessPoll < ProcessPollEvery && now >= _lastProcessPoll) return;
-        _lastProcessPoll = now;
+        var last = Interlocked.Read(ref _lastProcessPollTicks);
+        var since = TimeSpan.FromTicks(now.UtcTicks - last);
+        if (!fresh && last != 0 && since >= TimeSpan.Zero && since < ProcessPollEvery) return;
+        Interlocked.Exchange(ref _lastProcessPollTicks, now.UtcTicks);
         IReadOnlyList<RunningProcess> running;
         try
         {
@@ -1500,7 +1522,9 @@ public sealed class AgentService : IDisposable
             var skipped = all.Count - keys.Count;
             _log($"Scheduled backup: {uploaded} uploaded, {pass.Results.Count - uploaded - failed} unchanged"
                  + (failed > 0 ? $", {failed} failed" : "")
-                 + (skipped > 0 ? $", {skipped} skipped while running (backed up when closed)" : "") + ".");
+                 + (skipped == 0 ? "" : settings.AfterExitEnabled
+                     ? $", {skipped} skipped while running (backed up when closed)"
+                     : $", {skipped} skipped while running") + ".");
             return AutoOutcome.Ran;
         }
         finally
@@ -1606,31 +1630,74 @@ public sealed class AgentService : IDisposable
                 results.Add((key, null, ApiException.Sanitize(e.Message)));
                 if (automatic && Uploader.IsTransient(e))
                 {
-                    var wait = (e as ApiException)?.RetryAfter ?? AutomaticBackoff;
-                    if (wait > TimeSpan.FromHours(1)) wait = TimeSpan.FromHours(1);
+                    var wait = NextAutomaticWait((e as ApiException)?.RetryAfter);
                     Interlocked.Exchange(ref _automaticNotBeforeTicks, (Clock.GetUtcNow() + wait).UtcTicks);
                     return new PassResult(results, e is ApiException { Status: System.Net.HttpStatusCode.TooManyRequests }
                         ? "the server asked the agent to slow down" : "the server could not be reached", key);
                 }
             }
         }
+        if (automatic) Interlocked.Exchange(ref _automaticFailures, 0);   // went through: the backoff starts over
         return new PassResult(results, null);
     }
 
-    /// <summary>The server's list of this owner's backups, fetched once per pass, on first
-    /// need. Capped at 500 by the server: a backup missing from it is uploaded again, and the
-    /// server answers that with the backup it already has.</summary>
+    // Automatic passes stopped by a 429 or an unreachable server in a row, since one completed.
+    private int _automaticFailures;
+
+    /// <summary>The longest automatic passes ever wait after the server pushed back.</summary>
+    public static readonly TimeSpan AutomaticBackoffMax = TimeSpan.FromHours(1);
+
+    /// <summary>
+    /// How long no automatic pass is queued after one stopped on the server: 5 min, doubling
+    /// with each pass stopped in a row, up to an hour (CISO N1: a game that fails transiently
+    /// every time must not be retried every 5 minutes for ever). Retry-After is the minimum,
+    /// and the hour caps it too. A pass that completes resets it.
+    /// </summary>
+    private TimeSpan NextAutomaticWait(TimeSpan? retryAfter)
+    {
+        var n = Math.Min(Interlocked.Increment(ref _automaticFailures), 8);
+        var backoff = TimeSpan.FromTicks(Math.Min(AutomaticBackoff.Ticks << (n - 1), AutomaticBackoffMax.Ticks));
+        if (retryAfter is { } r && r > backoff) backoff = r;
+        return backoff > AutomaticBackoffMax ? AutomaticBackoffMax : backoff;
+    }
+
+    /// <summary>
+    /// "Is this backup still on the server?" for one pass. The owner's whole list is fetched
+    /// once, on first need. The server caps it at the owner's newest <see cref="OwnerListCap"/>
+    /// across ALL computers, so when it comes back that full, a backup missing from it may only
+    /// be older than the rest (a rarely played game): that game's own list decides, once per
+    /// game per pass. Without that, such a game was uploaded in full on every pass, and the
+    /// server's dedupe answered with the same old row, so it never stopped (CISO B2).
+    /// </summary>
     private sealed class StoredBackups(AgentApi api)
     {
         private HashSet<long>? _ids;
+        private bool _truncated;
+        private readonly Dictionary<string, HashSet<long>> _perGame = new(StringComparer.Ordinal);
 
-        public async Task<bool> ContainsAsync(long? id, CancellationToken ct)
+        public async Task<bool> ContainsAsync(string gameKey, long? id, CancellationToken ct)
         {
             if (id is not { } wanted) return false;
-            _ids ??= (await api.ListBackupsAsync(null, ct).ConfigureAwait(false)).Select(b => b.Id).ToHashSet();
-            return _ids.Contains(wanted);
+            if (_ids is null)
+            {
+                var all = await api.ListBackupsAsync(null, ct).ConfigureAwait(false);
+                _ids = all.Select(b => b.Id).ToHashSet();
+                _truncated = all.Count >= OwnerListCap;
+            }
+            if (_ids.Contains(wanted)) return true;
+            if (!_truncated) return false;
+            if (!_perGame.TryGetValue(gameKey, out var ids))
+            {
+                ids = (await api.ListBackupsAsync(gameKey, ct).ConfigureAwait(false)).Select(b => b.Id).ToHashSet();
+                _perGame[gameKey] = ids;
+            }
+            return ids.Contains(wanted);
         }
     }
+
+    /// <summary>The server's cap on <c>GET /api/v2/agent/backups</c> without a game (MAX_LIST).
+    /// A list this long is treated as cut off.</summary>
+    internal const int OwnerListCap = 500;
 
     /// <summary>One unit of queued work: a command from the web app, or (Command null) the
     /// agent's own work: the scheduled scan, or an automatic backup pass. Kept apart so no

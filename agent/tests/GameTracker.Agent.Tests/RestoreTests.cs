@@ -179,6 +179,9 @@ internal sealed class FakeServer
     /// <summary>Answers a request first when it returns one (a heartbeat, the games report).</summary>
     public Func<FakeHandler.Seen, HttpResponseMessage?>? Extra { get; set; }
 
+    /// <summary>When set, the owner-wide list (no gameKey) holds only the newest this many.</summary>
+    public int? OwnerListCap { get; set; }
+
     private HttpResponseMessage Route(FakeHandler.Seen r)
     {
         if (Extra?.Invoke(r) is { } answered) return answered;
@@ -186,7 +189,10 @@ internal sealed class FakeServer
         lock (Events) Events.Add($"{r.Method} {path.Split('?')[0]}");
         if (r.Method == HttpMethod.Get && path.StartsWith("/api/v2/agent/backups?", StringComparison.Ordinal) || path == "/api/v2/agent/backups")
         {
-            return FakeHandler.Json(HttpStatusCode.OK, "{\"data\":[" + string.Join(',', _backups.OrderByDescending(b => b.Key).Select(b => b.Value.Json)) + "]}");
+            // Without a game, the server answers the owner's newest OwnerListCap only (MAX_LIST).
+            var rows = _backups.OrderByDescending(b => b.Key).Select(b => b.Value.Json);
+            if (path == "/api/v2/agent/backups" && OwnerListCap is { } cap) rows = rows.Take(cap);
+            return FakeHandler.Json(HttpStatusCode.OK, "{\"data\":[" + string.Join(',', rows) + "]}");
         }
         if (r.Method == HttpMethod.Get && path.EndsWith("/content", StringComparison.Ordinal))
         {

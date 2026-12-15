@@ -391,18 +391,32 @@ Every phase: CISO and Architect review; UI/UX for the web app and the agent wind
   but no `lastScheduledBackupAt` writes "now" there when its run loop starts, before its worker
   exists: updating from a version without schedules must not back up every game at once. A
   fresh pairing has neither and backs up at the first due time (after its first scan).
+  Accepted (Architect re-review): an install that scanned before it was paired (a folder
+  added first) reads as upgraded, and its first scheduled pass comes one period later.
 - **"Unchanged" asks the server for every automatic backup**, as it did for the safety backup:
   equal to the last upload AND that upload still listed. The list is fetched ONCE per pass
   (`GET /api/v2/agent/backups` with no game, capped at 500 by the server), not once per game:
-  the per-owner budget is shared with downloads and deletes. A backup missing from the capped
-  list is simply uploaded again; the server answers a completion equal to this computer's
-  newest backup of the game with that backup, so nothing is stored twice. A manual backup keeps
+  the per-owner budget is shared with downloads and deletes. That list is the owner's newest 500
+  across all computers (MAX_LIST): when it comes back with 500 or more, a backup missing from it
+  may only be older, so the game's own list (`?gameKey=`) decides, once per game per pass. A
+  missing backup was re-uploaded on every pass before this (CISO B2): the server's dedupe
+  answered with the same old row, `LastBackupId` never changed, and the uploads used up the
+  budget the heartbeats share. A list shorter than 500 decides alone. A manual backup keeps
   the old rule (the owner asked for that one and sees its answer).
 - **The server pushing back.** A 429 or an unreachable server (`Uploader.IsTransient`) in an
   automatic pass stops it at once: nothing more is sent, the pass is not recorded, the games
-  not done stay due, and no automatic pass is queued until the 429's `Retry-After` (else 5
-  minutes; at most an hour). A game failing for itself (Ludusavi, a 4xx) is recorded on the
-  game and the pass goes on.
+  not done stay due, and the game it stopped on is left as it was (not marked failed: the
+  server's refusal says nothing about its saves). No automatic pass is queued for 5 minutes,
+  doubling with each pass stopped in a row, up to an hour (CISO N1); `Retry-After` is the
+  minimum and the hour caps it; a pass that completes resets the doubling. A clock put back
+  cannot hold them longer than that hour. A game failing for itself (Ludusavi, a 4xx) is
+  recorded on the game and the pass goes on.
+- **Quota (CISO note).** A fresh pairing's first pass backs up every game with saves and can
+  fill the 5 GB default quota; from then on, a restore's safety backup is refused too, so
+  restores fail until the owner frees space or the admin raises the quota.
+- **Unseen processes (Architect note).** A process whose image path cannot be read (protected,
+  anti-cheat) is never matched: its game is never "running", has no after-exit backup, and
+  may be backed up by a scheduled pass while it is played.
 - **After-exit backups**: `afterExitBackups`. The loop lists processes at most once per
   heartbeat (every 30 s), on EVERY iteration, also when the heartbeat failed, so a game closed
   while the server is unreachable is still backed up once it answers. `IProcessLister`; on
