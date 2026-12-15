@@ -2546,6 +2546,91 @@ checkAsync('DELETE /api/user/me/backups/:id: 204, and a backup whose restore is 
   } finally { savesService.deleteForOwner = real; console.error = errors; }
 });
 
+checkAsync('PUT /api/user/me/backups/:id/pin: the SESSION\'s user, the backup view, {error} on a bad body or an unknown id (AG-6)', async () => {
+  const db = require('../db');
+  const realGet = db.promises.get;
+  const seen = [];
+  db.promises.get = async (sql, params) => {
+    seen.push([sql, params]);
+    if (params[1] === 6) return undefined;
+    return { id: params[1], user_id: params[2], agent_id: 3, agent_name: 'PC', game_key: 'steam:1', game_name: 'Game',
+      size_bytes: '10', sha256: 'a'.repeat(64), source_root: null, trigger: 'manual', pinned: params[0], created_at: '2026-12-15T00:00:00Z' };
+  };
+  const call = async (backupId, body) => {
+    const res = recordingRes();
+    handlerFor('put', '/api/user/me/backups/:backupId/pin')(
+      { params: { backupId }, body, user: { id: 31, username: 'someone', can_manage_users: false } }, res);
+    for (let i = 0; i < 20 && !res.headersSent; i++) await new Promise((r) => setImmediate(r));
+    return res;
+  };
+  const errors = console.error; console.error = () => {};
+  try {
+    const ok = await call('5', { pinned: true });
+    assert.strictEqual(ok.statusCode, 200);
+    assertKeys(ok.body, ['id', 'gameKey', 'gameName', 'sizeBytes', 'sha256', 'agentName', 'sourceRoot', 'trigger', 'pinned', 'createdAt'], 'pinned backup');
+    assert.strictEqual(ok.body.pinned, true);
+    assert.match(seen[0][0], /WHERE id = \? AND user_id = \?/, 'the UPDATE is owner-scoped');
+    assert.deepStrictEqual(seen[0][1], [true, 5, 31], 'the SESSION\'s user, never one from the body');
+    const bad = await call('5', { pinned: 'yes' });
+    assert.strictEqual(bad.statusCode, 400);
+    assertKeys(bad.body, ['error'], 'pin validation');
+    const missing = await call('6', { pinned: false });
+    assert.strictEqual(missing.statusCode, 404);
+    assert.deepStrictEqual(missing.body, { error: 'Backup not found' });
+    assert.strictEqual((await call('x', { pinned: true })).statusCode, 404);
+  } finally { db.promises.get = realGet; console.error = errors; }
+});
+
+checkAsync('GET/PUT /api/users/:id/save-quota: the quota view, null resets, {error} on a bad value or an unknown user (AG-6)', async () => {
+  const db = require('../db');
+  const real = { get: db.promises.get, all: db.promises.all, tx: db.withTransaction };
+  let stored = null;
+  const writes = [];
+  db.promises.get = async (sql, params) => {
+    if (/FROM users/.test(sql)) return params[0] === 9 ? undefined : { id: params[0] };
+    if (/FROM save_quotas/.test(sql)) return stored === null ? undefined : { quota_bytes: String(stored) };
+    throw new Error('unexpected get: ' + sql);
+  };
+  db.promises.all = async () => [{ stored: '100', reserved: '0', quota: stored === null ? null : String(stored) }];
+  db.withTransaction = async (fn) => fn({ query: async (sql, params) => {
+    if (/FROM users/.test(sql)) return { rows: params[0] === 9 ? [] : [{ id: params[0] }] };
+    writes.push([sql, params]);
+    if (/^\s*DELETE FROM save_quotas/.test(sql)) stored = null;
+    else if (/INSERT INTO save_quotas/.test(sql)) stored = params[1];
+    return { rows: [] };
+  } });
+  const call = async (method, id, body) => {
+    const res = recordingRes();
+    handlerFor(method, '/api/users/:id/save-quota')(
+      { params: { id }, body, user: { id: 1, username: 'root', can_manage_users: true } }, res);
+    for (let i = 0; i < 20 && !res.headersSent; i++) await new Promise((r) => setImmediate(r));
+    return res;
+  };
+  const KEYS = ['storedBytes', 'reservedBytes', 'quotaBytes', 'defaultQuotaBytes', 'custom'];
+  const errors = console.error; console.error = () => {};
+  try {
+    const first = await call('get', '4');
+    assert.strictEqual(first.statusCode, 200);
+    assertKeys(first.body, KEYS, 'save quota');
+    assert.strictEqual(first.body.custom, false);
+    assert.strictEqual(first.body.quotaBytes, first.body.defaultQuotaBytes);
+    const set = await call('put', '4', { quotaBytes: 1024 ** 3 });
+    assert.strictEqual(set.statusCode, 200);
+    assertKeys(set.body, KEYS, 'save quota after a set');
+    assert.strictEqual(set.body.quotaBytes, 1024 ** 3);
+    assert.strictEqual(set.body.custom, true);
+    const reset = await call('put', '4', { quotaBytes: null });
+    assert.strictEqual(reset.body.custom, false);
+    for (const bad of [{ quotaBytes: -1 }, { quotaBytes: 1.5 }, { quotaBytes: '5' }, { quotaBytes: 1000 ** 4 + 1 }, {}, { quotaBytes: 1, extra: 1 }]) {
+      const r = await call('put', '4', bad);
+      assert.strictEqual(r.statusCode, 400, JSON.stringify(bad));
+      assertKeys(r.body, ['error'], 'quota validation');
+    }
+    assert.deepStrictEqual((await call('get', '9')).body, { error: 'User not found' });
+    assert.strictEqual((await call('put', '9', { quotaBytes: 1 })).statusCode, 404);
+  } finally { db.promises.get = real.get; db.promises.all = real.all; db.withTransaction = real.tx; console.error = errors; }
+});
+
 // The async cases run last. A rejection here must fail the process — an async
 // assertion that only prints would be a test that always passes.
 (async () => {

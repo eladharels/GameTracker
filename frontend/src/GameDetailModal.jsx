@@ -12,7 +12,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { api, API_BASE } from './api'
-import { FaGamepad, FaTimes, FaHourglassHalf, FaDesktop } from 'react-icons/fa'
+import { FaGamepad, FaTimes, FaHourglassHalf, FaDesktop, FaThumbtack } from 'react-icons/fa'
 import { formatDurationLong, formatDateTimeReadable, statusProse } from './dateUtils'
 import { useDialogFocus } from './useDialogFocus'
 import { errorText, formatBytes } from './agentText'
@@ -136,6 +136,23 @@ export default function GameDetailModal({ game, onClose, onSetStatus, onRemove, 
       .catch(() => { if (!cancelled) setBackups({ failed: true }) })
     return () => { cancelled = true }
   }, [gameId, showBackups])
+
+  // AG-6: pin a backup so retention (the newest 10 per game) never removes it. The button
+  // stays the same element through the toggle, so focus stays on it.
+  const [pinning, setPinning] = useState(null)   // the backup id whose pin is being saved
+  async function togglePin(b) {
+    if (pinning !== null) return
+    setPinning(b.id); setBackupError(null)
+    try {
+      const res = await api.put(`${API_BASE}/user/me/backups/${b.id}/pin`, { pinned: !b.pinned })
+      const pinned = typeof res.data?.pinned === 'boolean' ? res.data.pinned : !b.pinned
+      setBackups((list) => (Array.isArray(list) ? list.map((x) => (x.id === b.id ? { ...x, pinned } : x)) : list))
+    } catch (err) {
+      setBackupError(errorText(err, b.pinned ? 'Couldn\u2019t unpin that backup. Try again.' : 'Couldn\u2019t pin that backup. Try again.'))
+    } finally {
+      setPinning(null)
+    }
+  }
 
   async function deleteBackup(id) {
     if (deleting) return
@@ -262,6 +279,9 @@ export default function GameDetailModal({ game, onClose, onSetStatus, onRemove, 
                   <p className="stats-note">No backups yet. Back it up from the Computers page or GameTracker Agent.</p>
                 )}
                 {Array.isArray(backups) && backups.length > 0 && (
+                  <p className="stats-note gdm-saves-retention">The newest 10 backups of each game are kept. Pin one to keep it longer.</p>
+                )}
+                {Array.isArray(backups) && backups.length > 0 && (
                   <ul className={`gdm-saves-list${restoring !== null ? ' gdm-saves-list--open' : ''}`} role="list">
                     {backups.map((b) => (
                       <li key={b.id} className="gdm-saves-item">
@@ -280,6 +300,12 @@ export default function GameDetailModal({ game, onClose, onSetStatus, onRemove, 
                           </div>
                         ) : (
                           <div className="gdm-saves-actions">
+                            <button className={`gdm-saves-btn gdm-saves-pin${b.pinned ? ' gdm-saves-pin--on' : ''}`}
+                                    aria-pressed={!!b.pinned} aria-disabled={pinning === b.id || undefined}
+                                    onClick={() => togglePin(b)}
+                                    aria-label={`Pin the backup from ${formatDateTimeReadable(b.createdAt)}`}>
+                              <FaThumbtack aria-hidden="true" /> {b.pinned ? 'Pinned' : 'Pin'}
+                            </button>
                             <button className="gdm-saves-btn" data-restore-for={b.id}
                                     onClick={() => { setBackupError(null); setRestoreNotice(null); setConfirmDelete(null); setRestoring(b.id) }}
                                     aria-label={`Restore the backup from ${formatDateTimeReadable(b.createdAt)}`}>Restore…</button>

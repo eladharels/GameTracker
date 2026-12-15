@@ -36,7 +36,9 @@ const commands = require('./commands');
 
 const CHUNK_SIZE = 8 * 1024 * 1024;           // R7: ~8 MB; nginx allows 9 MB on the chunk route
 const MAX_BACKUP_BYTES = 1024 * 1024 * 1024;  // 1 GiB per backup: 128 chunks
-const DEFAULT_QUOTA_BYTES = 5 * 1024 ** 3;    // 5 GiB per owner (agent/PLAN.md default)
+// Quotas are in DECIMAL units, as every byte count the web app and the agent window show
+// (agentText.js#formatBytes): a 5 GiB default read "5.4 GB" on the Computers page.
+const DEFAULT_QUOTA_BYTES = 5 * 1000 ** 3;    // 5 GB per owner (agent/PLAN.md default)
 const FREE_DISK_FLOOR_BYTES = 5 * 1024 ** 3;  // the UP-25 floor: never fill the host's disk
 const UPLOAD_IDLE_MS = 60 * 60 * 1000;        // an upload with no chunk for an hour is abandoned
 const MAX_UPLOADS_PER_AGENT = 3;
@@ -45,6 +47,10 @@ const MAX_GAME_KEY = 200;
 const MAX_GAME_NAME = 200;
 const MAX_SOURCE_ROOT = 260;                  // a Windows MAX_PATH
 const MAX_LIST = 500;
+// RETENTION (AG-6): each game keeps its newest KEEP_PER_GAME unpinned backups; pinned ones
+// are kept whatever their age. Applied when a backup completes, in the same transaction.
+const KEEP_PER_GAME = 10;
+const MAX_QUOTA_BYTES = 1000 ** 4;            // 1 TB: inside migration 013's 1 TiB CHECK
 
 // SAVES_MIN_FREE_BYTES overrides the floor, read at call time. Not passed by either
 // compose file (test/runtime.test.js NOT_PASSED): it exists for the integration test,
@@ -184,14 +190,25 @@ const chunkLength = (size, count, index) => (index < count - 1 ? CHUNK_SIZE : si
 // Stored bytes count each distinct blob ONCE (that is what is on disk); uploads are
 // reserved at their declared size until their ROW is gone -- an expired upload's staging
 // file stays on disk until the sweeper runs, so it keeps counting until then.
+// The quota is the account's own row in save_quotas (an administrator set it), else the
+// default.
 async function usage(q, userId) {
   const res = await q(
     `SELECT
        COALESCE((SELECT sum(size_bytes) FROM (SELECT DISTINCT sha256, size_bytes FROM save_backups WHERE user_id = ?) b), 0)::bigint AS stored,
-       COALESCE((SELECT sum(size_bytes) FROM save_uploads WHERE user_id = ?), 0)::bigint AS reserved`,
-    [userId, userId]);
+       COALESCE((SELECT sum(size_bytes) FROM save_uploads WHERE user_id = ?), 0)::bigint AS reserved,
+       (SELECT quota_bytes FROM save_quotas WHERE user_id = ?) AS quota`,
+    [userId, userId, userId]);
   const row = res.rows[0];
-  return { storedBytes: Number(row.stored), reservedBytes: Number(row.reserved), quotaBytes: DEFAULT_QUOTA_BYTES };
+  const quotaBytes = row.quota === null || row.quota === undefined ? DEFAULT_QUOTA_BYTES : Number(row.quota);
+  return { storedBytes: Number(row.stored), reservedBytes: Number(row.reserved), quotaBytes };
+}
+
+// "5 GB", "500 MB": the quota as the refusal states it, in the web app's decimal units.
+// Rounding to whole GB said a 500 MB quota was "1 GB".
+function quotaText(bytes) {
+  if (bytes >= 1000 ** 3) return `${+(bytes / 1000 ** 3).toFixed(1)} GB`;
+  return `${Math.round(bytes / 1000 ** 2)} MB`;
 }
 
 // --- the upload -------------------------------------------------------------------
@@ -210,7 +227,7 @@ async function createUpload(tokenId, body) {
     const use = await usage(q, agent.user_id);
     if (use.storedBytes + use.reservedBytes + input.sizeBytes > use.quotaBytes) {
       throw serviceError(CODES.QUOTA_EXCEEDED,
-        `this backup would take your saves past your ${Math.round(use.quotaBytes / 1024 ** 3)} GB quota; delete old backups first`);
+        `this backup would take your saves past your ${quotaText(use.quotaBytes)} quota; delete old backups first`);
     }
     // Every owner's uploads in progress will land on the same disk: count them too.
     const pending = await tx.query('SELECT COALESCE(sum(size_bytes), 0)::bigint AS n FROM save_uploads', []);
@@ -348,10 +365,93 @@ async function completeUpload(tokenId, uploadId) {
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
       [agent.user_id, agent.id, agent.name, up.game_key, up.game_name, up.size_bytes, up.sha256, up.source_root, up.trigger]);
     await tx.query('DELETE FROM save_uploads WHERE id = ?', [up.id]);
-    return backupView(inserted.rows[0]);
+    const pruned = await applyRetention(tx, agent.user_id, up.game_key);
+    return { view: backupView(inserted.rows[0]), pruned };
   });
   await unlinkQuietly(staged);
-  return backup;
+  // Only after the commit, and each under the owner's lock with its own re-check.
+  for (const sha of backup.pruned) {
+    await removeIfUnreferenced(dir, agent.user_id, sha).catch((err) => {
+      console.error('[Saves] Could not remove a pruned blob (the sweeper will):', err.message);
+    });
+  }
+  return backup.view;
+}
+
+// Retention (AG-6): delete this game's unpinned backups beyond the newest KEEP_PER_GAME.
+// Runs inside the completion's transaction, so the new backup and the pruning commit
+// together. Returns the hashes whose rows went; their FILES are removed by the caller,
+// after the commit, only if nothing else points at them.
+//
+// A backup that an OPEN command names (pending, or claimed -- running or not) is never
+// pruned, whatever its age: a restore of the 12th-newest backup must not lose it to the
+// safety backup it takes first. It is pruned by a later completion, once that command has
+// finished. The row lock taken by the FK of a command being created at this moment makes
+// that creation and this DELETE serialise; if the DELETE wins, the trigger of migration
+// 011 fails the (never delivered) restore as `backup_deleted`.
+async function applyRetention(tx, userId, gameKey) {
+  const gone = await tx.query(
+    `DELETE FROM save_backups WHERE id IN (
+       SELECT r.id FROM (
+         SELECT id, row_number() OVER (ORDER BY created_at DESC, id DESC) AS rn
+           FROM save_backups WHERE user_id = ? AND game_key = ? AND NOT pinned
+       ) r
+       WHERE r.rn > ?
+         AND NOT EXISTS (SELECT 1 FROM agent_commands c
+                          WHERE c.backup_id = r.id AND c.state IN ('pending', 'claimed'))
+     ) RETURNING sha256`,
+    [userId, gameKey, KEEP_PER_GAME]);
+  return [...new Set(gone.rows.map((r) => r.sha256))];
+}
+
+// Pin or unpin one of the owner's backups (AG-6). A pinned backup is never removed by
+// retention; it still counts against the quota, and the owner can still delete it.
+async function setPinned(userId, backupId, pinned) {
+  if (!Number.isInteger(backupId) || backupId <= 0) throw notFound('Backup');
+  if (typeof pinned !== 'boolean') throw invalid('pinned must be true or false', 'pinned');
+  const row = await db.promises.get(
+    'UPDATE save_backups SET pinned = ? WHERE id = ? AND user_id = ? RETURNING *', [pinned, backupId, userId]);
+  if (!row) throw notFound('Backup');
+  return backupView(row);
+}
+
+// --- the quota (administrators) ---------------------------------------------------
+
+// What the user-management dialog shows: the account's usage, its quota and whether that
+// quota is the default. A missing account is NOT_FOUND.
+async function quotaForUser(userId) {
+  if (!Number.isInteger(userId) || userId <= 0) throw notFound('User');
+  const user = await db.promises.get('SELECT id FROM users WHERE id = ?', [userId]);
+  if (!user) throw notFound('User');
+  const custom = await db.promises.get('SELECT quota_bytes FROM save_quotas WHERE user_id = ?', [userId]);
+  const use = await usage(viaPool, userId);
+  return { ...use, defaultQuotaBytes: DEFAULT_QUOTA_BYTES, custom: !!custom };
+}
+
+// Set an account's quota, or with null go back to the default. Lowering it below what is
+// stored deletes nothing: new uploads are refused until the owner is under it again.
+async function setQuotaForUser(userId, body) {
+  if (!Number.isInteger(userId) || userId <= 0) throw notFound('User');
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) throw invalid('a JSON object is required', 'body');
+  const unknown = Object.keys(body).filter((k) => k !== 'quotaBytes');
+  if (unknown.length) throw invalid(`unknown field: ${unknown[0]}`, unknown[0]);
+  const q = body.quotaBytes;
+  if (q !== null && !(Number.isSafeInteger(q) && q >= 0 && q <= MAX_QUOTA_BYTES)) {
+    throw invalid(`quotaBytes must be a whole number of bytes from 0 to ${MAX_QUOTA_BYTES}, or null for the default`, 'quotaBytes');
+  }
+  await db.withTransaction(async (tx) => {
+    const user = await tx.query('SELECT id FROM users WHERE id = ? FOR UPDATE', [userId]);
+    if (!user.rows.length) throw notFound('User');
+    if (q === null) {
+      await tx.query('DELETE FROM save_quotas WHERE user_id = ?', [userId]);
+    } else {
+      await tx.query(
+        `INSERT INTO save_quotas (user_id, quota_bytes, updated_at) VALUES (?, ?, now())
+         ON CONFLICT (user_id) DO UPDATE SET quota_bytes = EXCLUDED.quota_bytes, updated_at = now()`,
+        [userId, q]);
+    }
+  });
+  return quotaForUser(userId);
 }
 
 async function abortUpload(tokenId, uploadId) {
@@ -534,6 +634,7 @@ async function sweep() {
 module.exports = {
   listForLibraryGame,
   CHUNK_SIZE, MAX_BACKUP_BYTES, DEFAULT_QUOTA_BYTES, FREE_DISK_FLOOR_BYTES, UPLOAD_IDLE_MS,
+  KEEP_PER_GAME, MAX_QUOTA_BYTES, quotaText, setPinned, quotaForUser, setQuotaForUser,
   MAX_UPLOADS_PER_AGENT, TRIGGERS, MAX_GAME_KEY, MAX_GAME_NAME, MAX_SOURCE_ROOT,
   normaliseUpload, chunkCountFor, chunkLength, blobPath, stagingPath,
   createUpload, putChunk, completeUpload, abortUpload,

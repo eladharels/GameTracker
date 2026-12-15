@@ -53,7 +53,8 @@ Severity: **P0** means fix first. After that, sections are ordered by impact.
 | **Total** | **110** | **105** |
 
 AG-2b and AG-3 are built, shipped and deployed (PRs #36 to #40), and stay open only for the
-follow-ups listed under them. AG-5 (restore) is built; AG-6 is not started.
+follow-ups listed under them. AG-5 (restore) is built and deployed; AG-6 part 1 (retention,
+quota, scheduled and after-exit backups) is in progress, part 2 (installer, signed updates) not started.
 
 ---
 
@@ -3033,6 +3034,36 @@ The original notes:
   - The content audit of the pinned manifest runs on EVERY move of the pin, not once.
 
 ### [ ] AG-6 Automation: schedules, retention, quota, installer, auto-update
+
+**Part 1: server and web (built).**
+- **Retention.** Each game keeps its newest 10 unpinned backups, and every pinned one.
+  - It is applied in the transaction that completes a backup. Files are removed after the
+    commit, only when nothing else points at them.
+  - A backup that a pending or claimed command names is never pruned, so a restore's
+    safety backup cannot prune the backup being restored. It goes at the next completion
+    after that command finishes.
+- **Pinning.** `PUT /api/user/me/backups/:id/pin` (browser-session). In the web app it is
+  a Pin toggle (`aria-pressed`) on each row of the game dialog's backups, with a line
+  saying what is kept.
+- **Quota per account.** Migration 013 adds `save_quotas`.
+  - Read and set with `GET/PUT /api/users/:id/save-quota` (admin); `null` returns the
+    account to the default. In User Management it is the "Save storage" button and dialog.
+  - 0 is allowed (no new backups). Lowering a quota deletes nothing.
+  - Quotas are now **decimal** (default 5 GB = 5×10⁹ bytes, max 1000 GB). They were
+    5 GiB, which the Computers page showed as "5.4 GB". That lowers the default by 7%; an
+    account above the new figure keeps its backups, and its new uploads are refused until
+    it is under it.
+- No v2 twin for either route: the client is the browser (the narrow door). A script
+  wanting them is a follow-up with a spec change.
+
+**Part 1: the agent.** Scheduled backups (off, or every 1, 6, 12 or 24 hours) and
+after-exit backups, both settings in the window and the CLI. See agent/PLAN.md "As built:
+AG-6 part 1".
+
+**Part 2: not started.** A self-contained installer, and signed auto-update (R6).
+- **Needs the owner:** an Ed25519 signing key held as a secret of a GitHub-hosted
+  environment, or an Authenticode certificate. Code signing for SmartScreen (about $10 a
+  month) is a separate decision.
 
 ## Suggested order of work
 

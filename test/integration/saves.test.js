@@ -210,6 +210,91 @@ const sha = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
       }
     });
 
+    console.log('\nretention, pinning and the quota (AG-6):');
+    await check('a game keeps its newest 10 unpinned backups, plus pinned ones and any an open restore names', async () => {
+      await db.promises.run('DELETE FROM save_uploads WHERE user_id = ?', [owner]);
+      const agentId = (await db.promises.get('SELECT id FROM agents WHERE token_id = ?', [pc])).id;
+      const made = [];
+      const small = (i) => Buffer.from(`retention save ${i} ${crypto.randomBytes(8).toString('hex')}`);
+      const one = async (i) => {
+        const bytes = small(i);
+        const { backup } = await upload(pc, bytes, { gameKey: 'ret:1', gameName: 'Retained' });
+        made.push({ ...backup, bytes });
+      };
+      // An unrelated game's backup must not be counted or touched.
+      const { backup: elsewhere } = await upload(pc, small('other'), { gameKey: 'ret:2', gameName: 'Elsewhere' });
+      await one(0);
+      await one(1);
+      await saves.setPinned(owner, made[0].id, true);
+      const cmd = await db.promises.get(
+        `INSERT INTO agent_commands (user_id, agent_id, kind, backup_id, state, expires_at)
+         VALUES (?, ?, 'restore', ?, 'pending', now() + interval '5 minutes') RETURNING id`, [owner, agentId, made[1].id]);
+      for (let i = 2; i < 14; i++) await one(i);
+      const left = (await saves.listForOwner(owner, { gameKey: 'ret:1' })).map((b) => b.id).sort((a, b) => a - b);
+      const expected = [made[0].id, made[1].id, ...made.slice(4).map((b) => b.id)].sort((a, b) => a - b);
+      assert.deepStrictEqual(left, expected);
+      assert.strictEqual(left.length, 12, '10 newest + 1 pinned + 1 named by an open restore');
+      for (const gone of made.slice(2, 4)) {
+        assert.ok(!fs.existsSync(path.join(dir, String(owner), gone.sha256)), 'a pruned backup left its file behind');
+      }
+      for (const kept of made.slice(4)) assert.ok(fs.existsSync(path.join(dir, String(owner), kept.sha256)));
+      assert.ok((await saves.listForOwner(owner, { gameKey: 'ret:2' })).some((b) => b.id === elsewhere.id), 'another game lost a backup');
+      // The restore finished: the next completion prunes the backup it named.
+      await db.promises.run("UPDATE agent_commands SET state = 'succeeded', finished_at = now() WHERE id = ?", [cmd.id]);
+      await one(14);
+      const after = (await saves.listForOwner(owner, { gameKey: 'ret:1' })).map((b) => b.id);
+      assert.ok(!after.includes(made[1].id), 'a backup no open command names was kept past retention');
+      assert.ok(after.includes(made[0].id), 'retention removed a PINNED backup');
+      assert.strictEqual(after.length, 11);
+      const history = await db.promises.get('SELECT backup_id, state FROM agent_commands WHERE id = ?', [cmd.id]);
+      assert.deepStrictEqual(history, { backup_id: null, state: 'succeeded' }, 'the finished restore keeps its history row');
+      await db.promises.run('DELETE FROM agent_commands WHERE id = ?', [cmd.id]);
+    });
+
+    await check('pruning a backup whose content another kept backup shares keeps the file', async () => {
+      const same = Buffer.from(`shared ${crypto.randomBytes(8).toString('hex')}`);
+      const { backup: keep } = await upload(pc, same, { gameKey: 'ret:3', gameName: 'Shared' });
+      await saves.setPinned(owner, keep.id, true);
+      const { backup: dup } = await upload(pc, same, { gameKey: 'ret:3', gameName: 'Shared' });
+      for (let i = 0; i < 10; i++) await upload(pc, Buffer.from(`fill ${i} ${crypto.randomBytes(8).toString('hex')}`), { gameKey: 'ret:3', gameName: 'Shared' });
+      const ids = (await saves.listForOwner(owner, { gameKey: 'ret:3' })).map((b) => b.id);
+      assert.ok(!ids.includes(dup.id), 'the 11th-newest unpinned backup was kept');
+      assert.ok(ids.includes(keep.id));
+      assert.ok(fs.existsSync(path.join(dir, String(owner), sha(same))), 'a file a pinned backup points at was removed');
+    });
+
+    await check('setPinned is owner-only and takes a boolean', async () => {
+      const [b] = await saves.listForOwner(owner, { gameKey: 'ret:3' });
+      await assert.rejects(saves.setPinned(other, b.id, true), (e) => e.code === 'not_found');
+      await assert.rejects(saves.setPinned(owner, b.id, 'true'), (e) => e.code === 'validation');
+      assert.strictEqual((await saves.setPinned(owner, b.id, true)).pinned, true);
+      assert.strictEqual((await saves.setPinned(owner, b.id, false)).pinned, false);
+    });
+
+    await check('an administrator\'s quota applies to the next upload, and null goes back to the default', async () => {
+      await db.promises.run('DELETE FROM save_uploads WHERE user_id = ?', [owner]);
+      const used = (await saves.usageForOwner(owner)).storedBytes;
+      const set = await saves.setQuotaForUser(owner, { quotaBytes: used + 50 });
+      assert.strictEqual(set.quotaBytes, used + 50);
+      assert.strictEqual(set.custom, true);
+      assert.strictEqual((await saves.usageForOwner(owner)).quotaBytes, used + 50);
+      await assert.rejects(
+        saves.createUpload(pc, { gameKey: 'q', gameName: 'Q', sizeBytes: 60, sha256: 'e'.repeat(64) }),
+        (e) => e.code === 'quota_exceeded');
+      const up = await saves.createUpload(pc, { gameKey: 'q', gameName: 'Q', sizeBytes: 40, sha256: 'e'.repeat(64) });
+      await saves.abortUpload(pc, up.uploadId);
+      // Lowering it below what is stored deletes nothing.
+      const before = (await saves.listForOwner(owner)).length;
+      await saves.setQuotaForUser(owner, { quotaBytes: 0 });
+      assert.strictEqual((await saves.listForOwner(owner)).length, before);
+      await assert.rejects(saves.setQuotaForUser(owner, { quotaBytes: -1 }), (e) => e.code === 'validation');
+      await assert.rejects(saves.setQuotaForUser(999999999, { quotaBytes: 1 }), (e) => e.code === 'not_found');
+      const reset = await saves.setQuotaForUser(owner, { quotaBytes: null });
+      assert.strictEqual(reset.custom, false);
+      assert.strictEqual(reset.quotaBytes, saves.DEFAULT_QUOTA_BYTES);
+      assert.strictEqual((await saves.quotaForUser(other)).quotaBytes, saves.DEFAULT_QUOTA_BYTES, 'one account\'s quota leaked to another');
+    });
+
     await check('unknown upload fields are refused, not ignored', async () => {
       await assert.rejects(saves.createUpload(pc, { gameKey: 'k', gameName: 'G', sizeBytes: 1, sha256: 'e'.repeat(64), path: '../x' }),
         (e) => e.code === 'validation');
