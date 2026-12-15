@@ -104,7 +104,8 @@ internal sealed class MainViewModel : ObservableObject
         ScanCommand = new AsyncCommand(_ => Run(() => _runtime.ScanNowAsync(), m => OverviewError = m));
         BackupCommand = new AsyncCommand(_ => BackUpSelected(), _ => SelectedKeys().Count > 0 && _pairing.Paired);
         BackupAllCommand = new AsyncCommand(_ => BackUpAllThatNeedIt(), _ => _pairing.Paired && _snapshot.Games.Any(AgentService.NeedsBackup));
-        OpenFolderCommand = new AsyncCommand(_ => OpenSaveFolder(), _ => SelectedGame?.SaveFolder is not null);
+        OpenFolderCommand = new AsyncCommand(_ => OpenSaveFolder(), _ => _selectedGames.Count <= 1 && SelectedGame?.SaveFolder is not null);
+        OpenLogFolderCommand = new AsyncCommand(_ => OpenLogFolder());
         PairCommand = new AsyncCommand(p => Pair((p as System.Windows.Controls.PasswordBox)?.Password ?? ""), _ => !string.IsNullOrWhiteSpace(PairServer) && !string.IsNullOrWhiteSpace(PairUser));
         ForgetCommand = new AsyncCommand(_ => Forget());
         AddFolderCommand = new AsyncCommand(_ => AddFolder());
@@ -268,7 +269,14 @@ internal sealed class MainViewModel : ObservableObject
     {
         _selectedGames = rows.ToList();
         BackupCommand.Refresh();
+        OpenFolderCommand.Refresh();
+        Notify(nameof(OpenFolderTip));
     }
+
+    /// <summary>Why "Open save folder" is (or is not) available: it opens ONE game's saves.</summary>
+    public string OpenFolderTip => _selectedGames.Count > 1
+        ? "Select one game to see its saves"
+        : "Show the selected game's saves in Explorer";
 
     private List<string> SelectedKeys()
     {
@@ -334,6 +342,25 @@ internal sealed class MainViewModel : ObservableObject
     // ------------------------------------------------------------------ activity
 
     public ObservableCollection<ActivityRow> Activity { get; } = [];
+
+    /// <summary>The folder holding agent.log, for a person sending it to whoever helps them.</summary>
+    public AsyncCommand OpenLogFolderCommand { get; }
+
+    private string? _activityMessage;
+    public string? ActivityMessage { get => _activityMessage; private set => Set(ref _activityMessage, value); }
+
+    private Task OpenLogFolder()
+    {
+        // The same check as a save folder: local, existing, never a shell namespace.
+        if (AgentSetup.SaveFolderToOpen(_files.Root) is not { } folder)
+        {
+            ActivityMessage = "The log folder could not be opened: it is not a folder on this computer.";
+            return Task.CompletedTask;
+        }
+        ActivityMessage = null;
+        _view.OpenFolder(folder);
+        return Task.CompletedTask;
+    }
 
     // The owner's own clock format; a date only when it is not today.
     private ActivityRow Row(ActivityEntry e)

@@ -138,6 +138,9 @@ internal static class SelfTest
                 paired, MainViewModel.OverviewTab);
             Check(vm.FixLabel == "Pair again", "a revoked token offers Pair again");
 
+            vm.SetSelectedGames([]);
+            Check(vm.OpenFolderTip.Contains("Explorer", StringComparison.Ordinal), "Open save folder says what it does for one game");
+
             using (var tray = new TrayIcon(() => { }, () => { }, () => { }))
             {
                 foreach (var level in Enum.GetValues<Presentation.StatusLevel>()) tray.Show(level, vm.Tooltip, vm.TrayStatus);

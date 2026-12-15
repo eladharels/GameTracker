@@ -146,7 +146,7 @@ public static class StatusText
     public static string Status(GameStatus status) => status switch
     {
         GameStatus.Failed => "Failed",
-        GameStatus.Changed => "Changed",
+        GameStatus.Changed => "Changed since backup",
         GameStatus.NeverBackedUp => "Never backed up",
         GameStatus.UpToDate => "Up to date",
         GameStatus.NoSaves => "No saves found",
@@ -165,16 +165,19 @@ public static class StatusText
         _ => source,
     };
 
-    /// <summary>"just now", "5 min ago", "3 h ago", "yesterday", or the date.</summary>
+    /// <summary>"just now", "5 min ago", "3 h ago", "2 days ago": the web app's agentText.js
+    /// ago(), threshold for threshold, so the window and the Computers page never disagree.</summary>
     public static string Ago(DateTimeOffset? at, DateTimeOffset now)
     {
         if (at is not { } t) return "never";
-        var d = now - t;
-        if (d < TimeSpan.FromSeconds(45)) return "just now";
-        if (d < TimeSpan.FromMinutes(90)) return $"{Math.Max(1, (int)Math.Round(d.TotalMinutes))} min ago";
-        if (d < TimeSpan.FromHours(24)) return $"{(int)Math.Round(d.TotalHours)} h ago";
-        if (d < TimeSpan.FromHours(48)) return "yesterday";
-        return t.ToLocalTime().ToString("d MMM yyyy", CultureInfo.InvariantCulture);
+        var s = Math.Max(0, (long)Math.Round((now - t).TotalSeconds, MidpointRounding.AwayFromZero));
+        if (s < 60) return "just now";
+        var m = (long)Math.Round(s / 60.0, MidpointRounding.AwayFromZero);
+        if (m < 90) return $"{m} min ago";
+        var h = (long)Math.Round(m / 60.0, MidpointRounding.AwayFromZero);
+        if (h < 36) return $"{h} h ago";
+        var d = (long)Math.Round(h / 24.0, MidpointRounding.AwayFromZero);
+        return d == 1 ? "1 day ago" : $"{d} days ago";
     }
 
     public static string Latency(TimeSpan? latency) =>

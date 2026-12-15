@@ -369,7 +369,14 @@ public class StatusTextTests
         Assert.Equal("just now", StatusText.Ago(now.AddSeconds(-10), now));
         Assert.Equal("5 min ago", StatusText.Ago(now.AddMinutes(-5), now));
         Assert.Equal("3 h ago", StatusText.Ago(now.AddHours(-3), now));
-        Assert.Equal("yesterday", StatusText.Ago(now.AddHours(-30), now));
+        // The web app's agentText.js ago(), threshold for threshold.
+        Assert.Equal("just now", StatusText.Ago(now.AddSeconds(-59), now));
+        Assert.Equal("1 min ago", StatusText.Ago(now.AddSeconds(-60), now));
+        Assert.Equal("89 min ago", StatusText.Ago(now.AddMinutes(-89), now));
+        Assert.Equal("2 h ago", StatusText.Ago(now.AddMinutes(-90), now));
+        Assert.Equal("30 h ago", StatusText.Ago(now.AddHours(-30), now));
+        Assert.Equal("2 days ago", StatusText.Ago(now.AddHours(-36), now));
+        Assert.Equal("just now", StatusText.Ago(now.AddMinutes(5), now));   // a clock ahead
         Assert.Equal("1 game", StatusText.Count(1, "game"));
         Assert.Equal("0 games", StatusText.Count(0, "game"));
     }

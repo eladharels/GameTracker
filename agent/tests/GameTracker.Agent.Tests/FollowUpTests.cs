@@ -613,17 +613,52 @@ public class PaletteTests
     {
         foreach (var a in Accents.All)
         {
-            Assert.True(Rgb.Contrast(a.Fill, Rgb.White) >= 4.5, $"{a.Name} fill {a.Fill.Hex}");
-            Assert.True(Rgb.Contrast(a.FillHover, Rgb.White) >= 4.5, $"{a.Name} hover");
-            Assert.True(Rgb.Contrast(a.FillPress, Rgb.White) >= 4.5, $"{a.Name} press");
+            // The web app's .btn-primary: the accent itself, 20% toward white on hover.
+            Assert.Equal(a.Base, a.Fill);
+            Assert.Equal(a.Base.Mix(Rgb.White, 0.2), a.FillHover);
+            foreach (var (state, fill) in new[] { ("fill", a.Fill), ("hover", a.FillHover), ("press", a.FillPress) })
+            {
+                Assert.True(Rgb.Contrast(fill, Palette.AccentInk) >= 4.5,
+                    $"{a.Name} {state} {fill.Hex}: ink {Rgb.Contrast(fill, Palette.AccentInk):0.00}");
+            }
+            Assert.NotEqual(a.FillHover, a.FillPress);
+            Assert.NotEqual(a.Fill, a.FillPress);
             foreach (var s in Palette.Surfaces)
             {
                 Assert.True(Rgb.Contrast(a.FocusRing, s) >= 3, $"{a.Name} focus ring on {s.Hex}");
+                // A focused row is also a selected one: the ring must show on its tint too.
+                Assert.True(Rgb.Contrast(a.FocusRing, a.SelectedRowOn(s)) >= 3, $"{a.Name} focus ring on a selected row over {s.Hex}");
+                // Accent-coloured words ("Never backed up") are text: 4.5:1, on a selected row too.
+                Assert.True(Rgb.Contrast(a.Text, s) >= 4.5, $"{a.Name} accent text on {s.Hex}");
+                Assert.True(Rgb.Contrast(a.Text, a.SelectedRowOn(s)) >= 4.5, $"{a.Name} accent text on a selected row over {s.Hex}");
             }
             // The selected row's border can never be read as the focus ring.
             Assert.NotEqual(a.FocusRing, Palette.SelectedBorder);
             Assert.NotEqual(a.Base, Palette.SelectedBorder);
         }
+    }
+
+    [Fact]
+    public void The_window_draws_the_tested_colours_and_the_web_apps_ink()
+    {
+        Assert.Equal("#0B0B12", Palette.AccentInk.Hex);
+        // Theme.cs emits the surfaces from Palette, so Colors.Dark.xaml must not carry its
+        // own copy that could drift from the tested one (Architect N7).
+        var root = ReviewFixTests.RepoRoot();
+        var dark = File.ReadAllText(Path.Combine(root, "agent", "src", "GameTracker.Agent.Window", "Themes", "Colors.Dark.xaml"));
+        Assert.DoesNotContain("x:Key=\"Surface", dark, StringComparison.Ordinal);
+        var theme = File.ReadAllText(Path.Combine(root, "agent", "src", "GameTracker.Agent.Window", "Theme.cs"));
+        for (var i = 0; i <= 4; i++) Assert.Contains($"r[\"Surface{i}\"] = Brush(Palette.Surface{i});", theme, StringComparison.Ordinal);
+        Assert.Contains("r[\"AccentContrast\"] = Brush(Palette.AccentInk);", theme, StringComparison.Ordinal);
+        // Every key a template reads exists in BOTH colour sets (or is emitted by Theme.cs).
+        var hc = File.ReadAllText(Path.Combine(root, "agent", "src", "GameTracker.Agent.Window", "Themes", "Colors.HighContrast.xaml"));
+        foreach (var key in new[] { "AccentText", "DisabledForeground", "DisabledAccentForeground", "DisabledOpacity", "SelectedBorderThickness" })
+        {
+            Assert.Contains($"x:Key=\"{key}\"", hc, StringComparison.Ordinal);
+            Assert.True(dark.Contains($"x:Key=\"{key}\"", StringComparison.Ordinal) || theme.Contains($"r[\"{key}\"]", StringComparison.Ordinal), key);
+        }
+        Assert.DoesNotContain("AccentHover", hc + dark + theme, StringComparison.Ordinal);
+        Assert.DoesNotContain("AccentPress", hc + dark + theme, StringComparison.Ordinal);
     }
 
     [Fact]

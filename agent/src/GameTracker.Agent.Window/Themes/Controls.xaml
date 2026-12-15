@@ -82,7 +82,8 @@
               <Setter TargetName="Bg" Property="Background" Value="{DynamicResource Surface1}"/>
             </Trigger>
             <Trigger Property="IsEnabled" Value="False">
-              <Setter TargetName="Bg" Property="Opacity" Value="0.45"/>
+              <Setter TargetName="Bg" Property="Opacity" Value="{DynamicResource DisabledOpacity}"/>
+              <Setter Property="Foreground" Value="{DynamicResource DisabledForeground}"/>
               <Setter Property="Cursor" Value="Arrow"/>
             </Trigger>
           </ControlTemplate.Triggers>
@@ -111,7 +112,8 @@
               <Setter TargetName="Bg" Property="Background" Value="{DynamicResource AccentFillPress}"/>
             </Trigger>
             <Trigger Property="IsEnabled" Value="False">
-              <Setter TargetName="Bg" Property="Opacity" Value="0.45"/>
+              <Setter TargetName="Bg" Property="Opacity" Value="{DynamicResource DisabledOpacity}"/>
+              <Setter Property="Foreground" Value="{DynamicResource DisabledAccentForeground}"/>
               <Setter Property="Cursor" Value="Arrow"/>
             </Trigger>
           </ControlTemplate.Triggers>
@@ -151,7 +153,8 @@
         <Setter TargetName="Bd" Property="BorderThickness" Value="2"/>
       </Trigger>
       <Trigger Property="IsEnabled" Value="False">
-        <Setter TargetName="Bd" Property="Opacity" Value="0.5"/>
+        <Setter TargetName="Bd" Property="Opacity" Value="{DynamicResource DisabledOpacity}"/>
+        <Setter Property="Foreground" Value="{DynamicResource DisabledForeground}"/>
       </Trigger>
     </ControlTemplate.Triggers>
   </ControlTemplate>
@@ -185,7 +188,7 @@
           </StackPanel>
           <ControlTemplate.Triggers>
             <Trigger Property="IsChecked" Value="True">
-              <!-- The fill, not the raw accent: the white tick needs 4.5:1 on every preset. -->
+              <!-- The accent fill with the dark ink tick, as on a primary button (4.5:1 on every preset). -->
               <Setter TargetName="Box" Property="Background" Value="{DynamicResource AccentFill}"/>
               <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource AccentFill}"/>
               <Setter TargetName="Tick" Property="Visibility" Value="Visible"/>
@@ -194,7 +197,8 @@
               <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource FocusRing}"/>
             </Trigger>
             <Trigger Property="IsEnabled" Value="False">
-              <Setter Property="Opacity" Value="0.5"/>
+              <Setter Property="Opacity" Value="{DynamicResource DisabledOpacity}"/>
+              <Setter Property="Foreground" Value="{DynamicResource DisabledForeground}"/>
             </Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>
@@ -263,7 +267,7 @@
   </Style>
   <ControlTemplate x:Key="RowTemplate" TargetType="ListBoxItem">
     <Border x:Name="Row" Background="Transparent" CornerRadius="8" Padding="{TemplateBinding Padding}"
-            BorderThickness="1" BorderBrush="Transparent" SnapsToDevicePixels="True">
+            BorderThickness="{DynamicResource SelectedBorderThickness}" BorderBrush="Transparent" SnapsToDevicePixels="True">
       <ContentPresenter/>
     </Border>
     <ControlTemplate.Triggers>
@@ -290,7 +294,7 @@
       <Setter.Value>
         <ControlTemplate TargetType="ListViewItem">
           <Border x:Name="Row" Background="Transparent" CornerRadius="8" Padding="{TemplateBinding Padding}"
-                  BorderThickness="1" BorderBrush="Transparent" SnapsToDevicePixels="True">
+                  BorderThickness="{DynamicResource SelectedBorderThickness}" BorderBrush="Transparent" SnapsToDevicePixels="True">
             <GridViewRowPresenter Columns="{TemplateBinding GridView.ColumnCollection}" VerticalAlignment="Center"/>
           </Border>
           <ControlTemplate.Triggers>

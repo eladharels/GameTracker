@@ -7,8 +7,8 @@ namespace GameTracker.Agent.Window;
 
 /// <summary>
 /// The application's three resource dictionaries, always in this order: the colours (dark, or
-/// the system's high-contrast ones), the accent (dark only; its shades and the contrast-checked
-/// border colours come from Core's <see cref="Accents"/> and <see cref="Palette"/>), then the
+/// the system's high-contrast ones), the accent (dark only; the surfaces, the accent's shades and
+/// the contrast-checked border colours come from Core's <see cref="Accents"/> and <see cref="Palette"/>), then the
 /// control templates. Colours are DynamicResources everywhere, so replacing the first two
 /// re-colours the open window: when the owner picks an accent, and when Windows turns high
 /// contrast on or off or changes its colours.
@@ -58,17 +58,22 @@ internal static class Theme
         // High contrast: every one of these keys comes from the system's colours instead.
         if (SystemParameters.HighContrast) return r;
         var a = Accents.Find(name);
+        r["Surface0"] = Brush(Palette.Surface0);
+        r["Surface1"] = Brush(Palette.Surface1);
+        r["Surface2"] = Brush(Palette.Surface2);
+        r["Surface3"] = Brush(Palette.Surface3);
+        r["Surface4"] = Brush(Palette.Surface4);
         r["Accent"] = Brush(a.Base);
-        r["AccentHover"] = Brush(a.Hover);
-        r["AccentPress"] = Brush(a.Fill);
         r["AccentSoft"] = Brush(a.Base, AccentPreset.SoftAlpha);
-        r["AccentContrast"] = Brush(Rgb.White);
+        r["AccentText"] = Brush(a.Text);
+        r["AccentContrast"] = Brush(Palette.AccentInk);
         r["AccentFill"] = Brush(a.Fill);
         r["AccentFillHover"] = Brush(a.FillHover);
         r["AccentFillPress"] = Brush(a.FillPress);
         r["FocusRing"] = Brush(a.FocusRing);
         r["ControlBorder"] = Brush(Palette.ControlBorder);
         r["SelectedBorder"] = Brush(Palette.SelectedBorder);
+        r["DisabledAccentForeground"] = Brush(Palette.AccentInk);
         return r;
     }
 

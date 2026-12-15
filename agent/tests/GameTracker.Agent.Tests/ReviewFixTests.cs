@@ -157,7 +157,7 @@ public class ReviewFixTests
         Assert.False(File.Exists(t.Combine("out", "o.gtsave.tmp")));
     }
 
-    private static string RepoRoot()
+    internal static string RepoRoot()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "agent", "ludusavi.json"))) dir = dir.Parent;

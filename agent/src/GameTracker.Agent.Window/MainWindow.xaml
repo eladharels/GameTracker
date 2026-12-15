@@ -108,21 +108,21 @@
                 </UniformGrid.Resources>
                 <Border>
                   <StackPanel>
-                    <TextBlock Text="Games discovered" Style="{StaticResource Muted}"/>
+                    <TextBlock Text="Games found" Style="{StaticResource Muted}"/>
                     <TextBlock Text="{Binding Discovered}" Style="{StaticResource StatNumber}" Margin="0,4,0,2"/>
                     <TextBlock Text="{Binding DiscoveredBySource}" Style="{StaticResource Muted}"/>
                   </StackPanel>
                 </Border>
                 <Border>
                   <StackPanel>
-                    <TextBlock Text="With save files" Style="{StaticResource Muted}"/>
+                    <TextBlock Text="With saves" Style="{StaticResource Muted}"/>
                     <TextBlock Text="{Binding WithSaves}" Style="{StaticResource StatNumber}" Margin="0,4,0,2"/>
                     <TextBlock Text="Games Ludusavi found saves for" Style="{StaticResource Muted}"/>
                   </StackPanel>
                 </Border>
                 <Border>
                   <StackPanel>
-                    <TextBlock Text="Changed since last backup" Style="{StaticResource Muted}"/>
+                    <TextBlock Text="Changed since backup" Style="{StaticResource Muted}"/>
                     <TextBlock Text="{Binding ChangedCount}" Margin="0,4,0,2">
                       <TextBlock.Style>
                         <Style TargetType="TextBlock" BasedOn="{StaticResource StatNumber}">
@@ -207,14 +207,38 @@
                 </TextBlock.Style>
               </TextBlock>
               <StackPanel Grid.Column="2" Orientation="Horizontal">
-                <Button Content="_Open save folder" Command="{Binding OpenFolderCommand}" Margin="0,0,10,0"
-                        ToolTip="Show the selected game's saves in Explorer" ToolTipService.ShowOnDisabled="True"/>
-                <Button Content="Back up _all not up to date" Command="{Binding BackupAllCommand}" Margin="0,0,10,0"
+                <!-- Access keys: Alt+V, Alt+N and Alt+B here; Alt+O/G/A/T are the tabs
+                     (WindowXamlTests holds every tab free of duplicates). -->
+                <Button Content="Open sa_ve folder" Command="{Binding OpenFolderCommand}" Margin="0,0,10,0"
+                        ToolTip="{Binding OpenFolderTip}" ToolTipService.ShowOnDisabled="True"/>
+                <Button Command="{Binding BackupAllCommand}" Margin="0,0,10,0"
                         ToolTip="Back up every game whose saves changed, were never backed up, or failed last time"
-                        ToolTipService.ShowOnDisabled="True"/>
-                <Button Style="{StaticResource PrimaryButton}" Content="_Back up selected" Command="{Binding BackupCommand}"
+                        ToolTipService.ShowOnDisabled="True">
+                  <Button.Style>
+                    <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                      <Setter Property="Content" Value="Back up all _not up to date"/>
+                      <Style.Triggers>
+                        <DataTrigger Binding="{Binding BackupAllCommand.IsRunning}" Value="True">
+                          <Setter Property="Content" Value="Backing up…"/>
+                        </DataTrigger>
+                      </Style.Triggers>
+                    </Style>
+                  </Button.Style>
+                </Button>
+                <Button Command="{Binding BackupCommand}"
                         ToolTip="Select one or more games with saves (Ctrl or Shift for several), then back them up"
-                        ToolTipService.ShowOnDisabled="True"/>
+                        ToolTipService.ShowOnDisabled="True">
+                  <Button.Style>
+                    <Style TargetType="Button" BasedOn="{StaticResource PrimaryButton}">
+                      <Setter Property="Content" Value="_Back up selected"/>
+                      <Style.Triggers>
+                        <DataTrigger Binding="{Binding BackupCommand.IsRunning}" Value="True">
+                          <Setter Property="Content" Value="Backing up…"/>
+                        </DataTrigger>
+                      </Style.Triggers>
+                    </Style>
+                  </Button.Style>
+                </Button>
               </StackPanel>
             </Grid>
 
@@ -272,7 +296,7 @@
                               </DataTrigger>
                               <DataTrigger Binding="{Binding StatusKey}" Value="NeverBackedUp">
                                 <Setter TargetName="Pill" Property="BorderBrush" Value="{DynamicResource Accent}"/>
-                                <Setter TargetName="PillText" Property="Foreground" Value="{DynamicResource FocusRing}"/>
+                                <Setter TargetName="PillText" Property="Foreground" Value="{DynamicResource AccentText}"/>
                               </DataTrigger>
                               <DataTrigger Binding="{Binding StatusKey}" Value="Failed">
                                 <Setter TargetName="Pill" Property="BorderBrush" Value="{DynamicResource Problem}"/>
@@ -295,6 +319,13 @@
             </Border>
 
             <StackPanel Grid.Row="2" Margin="0,12,0,0">
+              <!-- What is running now, here as well as on Overview: a backup started from this
+                   tab must show its progress on this tab. -->
+              <StackPanel Visibility="{Binding IsBusy, Converter={StaticResource Visible}}" Margin="0,0,0,8">
+                <TextBlock Text="{Binding ActivityText}" FontWeight="SemiBold" AutomationProperties.LiveSetting="Polite"/>
+                <ProgressBar Margin="0,6,0,0" Maximum="100" Value="{Binding Progress, Mode=OneWay}"
+                             IsIndeterminate="{Binding IsIndeterminate, Mode=OneWay}" AutomationProperties.Name="Progress"/>
+              </StackPanel>
               <TextBlock Style="{StaticResource Muted}" Foreground="{DynamicResource ProblemHover}"
                          Text="{Binding SelectedGame.Error, StringFormat='Last backup failed: {0}'}"
                          Visibility="{Binding SelectedGame.Error, Converter={x:Static local:NotNullVisible.Instance}}"/>
@@ -307,6 +338,11 @@
 
         <!-- Activity: what the agent did while running, newest first. -->
         <TabItem Header="_Activity">
+          <Grid>
+            <Grid.RowDefinitions>
+              <RowDefinition Height="*"/>
+              <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
           <Border Style="{StaticResource Card}" Padding="8">
             <Grid>
               <ListBox ItemsSource="{Binding Activity}" AutomationProperties.Name="Activity">
@@ -328,6 +364,14 @@
                          Visibility="{Binding Activity.Count, Converter={x:Static local:ZeroIsVisible.Instance}}"/>
             </Grid>
           </Border>
+            <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,12,0,0">
+              <Button Content="Open _log folder" Command="{Binding OpenLogFolderCommand}"
+                      ToolTip="Show agent.log in Explorer, to send to whoever is helping you"/>
+              <TextBlock Style="{StaticResource Muted}" Text="{Binding ActivityMessage}" VerticalAlignment="Center" Margin="12,0,0,0"
+                         Visibility="{Binding ActivityMessage, Converter={x:Static local:NotNullVisible.Instance}}"
+                         AutomationProperties.LiveSetting="Polite"/>
+            </StackPanel>
+          </Grid>
         </TabItem>
 
         <!-- Settings: the pairing, what to scan, and startup. -->
@@ -370,21 +414,21 @@
                       <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
                     <StackPanel Margin="0,0,0,12">
-                      <Label Style="{StaticResource FieldLabel}" Content="Server address" Target="{Binding ElementName=ServerBox}"/>
+                      <Label Style="{StaticResource FieldLabel}" Content="_Server address" Target="{Binding ElementName=ServerBox}"/>
                       <TextBox x:Name="ServerBox" Text="{Binding PairServer, UpdateSourceTrigger=PropertyChanged}" KeyDown="PairField_KeyDown"
                                AutomationProperties.Name="Server address" AutomationProperties.HelpText="For example https://gametracker.example.com"/>
                     </StackPanel>
                     <StackPanel Grid.Column="2" Margin="0,0,0,12">
-                      <Label Style="{StaticResource FieldLabel}" Content="Computer name" Target="{Binding ElementName=ComputerBox}"/>
+                      <Label Style="{StaticResource FieldLabel}" Content="_Computer name" Target="{Binding ElementName=ComputerBox}"/>
                       <TextBox x:Name="ComputerBox" Text="{Binding PairComputer, UpdateSourceTrigger=PropertyChanged}" KeyDown="PairField_KeyDown"
                                AutomationProperties.Name="Computer name" MaxLength="64"/>
                     </StackPanel>
                     <StackPanel Grid.Row="1">
-                      <Label Style="{StaticResource FieldLabel}" Content="Username" Target="{Binding ElementName=UserBox}"/>
+                      <Label Style="{StaticResource FieldLabel}" Content="_Username" Target="{Binding ElementName=UserBox}"/>
                       <TextBox x:Name="UserBox" Text="{Binding PairUser, UpdateSourceTrigger=PropertyChanged}" KeyDown="PairField_KeyDown" AutomationProperties.Name="Username"/>
                     </StackPanel>
                     <StackPanel Grid.Row="1" Grid.Column="2">
-                      <Label Style="{StaticResource FieldLabel}" Content="Password" Target="{Binding ElementName=PasswordBox}"/>
+                      <Label Style="{StaticResource FieldLabel}" Content="Passwor_d" Target="{Binding ElementName=PasswordBox}"/>
                       <PasswordBox x:Name="PasswordBox" AutomationProperties.Name="Password" KeyDown="PairField_KeyDown"/>
                     </StackPanel>
                   </Grid>

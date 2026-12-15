@@ -46,33 +46,37 @@ public readonly record struct Rgb(byte R, byte G, byte B)
 
 /// <summary>
 /// One of the web app's six accent presets (frontend/src/App.jsx ACCENT_PRESETS), and every
-/// shade the window derives from it. Derived, not hand-picked, so each preset meets the same
-/// contrast rules (tested): white text on a button fill at least 4.5:1, and the focus ring at
-/// least 3:1 against every surface it is drawn on.
+/// shade the window derives from it. The button shades are the web app's own (.btn-primary:
+/// the accent itself, 20% toward white on hover) with the web app's dark ink on them, so the
+/// two look like one product. Each preset meets the same contrast rules (tested): the ink at
+/// least 4.5:1 on every button state, the focus ring at least 3:1 on every surface and on a
+/// selected row, and accent-coloured text at least 4.5:1.
 /// </summary>
 public sealed record AccentPreset(string Name, Rgb Base)
 {
     /// <summary>The web app's --accent-soft (13%): a selected row's tint.</summary>
     public const byte SoftAlpha = 0x21;
 
-    /// <summary>A button fill behind white text: the accent, darkened just until white on it
-    /// reaches 4.7:1 (AA's 4.5, with rounding room). Hover and press darken further.</summary>
-    public Rgb Fill => DarkenUntil(Base, 4.7);
-    public Rgb FillHover => Fill.Mix(Rgb.Black, 0.12);
-    public Rgb FillPress => Fill.Mix(Rgb.Black, 0.24);
+    /// <summary>A primary button: the accent itself, as on the web.</summary>
+    public Rgb Fill => Base;
 
     /// <summary>The web app's --color-accent-hover (20% toward white).</summary>
-    public Rgb Hover => Base.Mix(Rgb.White, 0.2);
+    public Rgb FillHover => Base.Mix(Rgb.White, 0.2);
+
+    /// <summary>Pressed: half way to the hover shade, so press reads as a change from both.</summary>
+    public Rgb FillPress => Base.Mix(Rgb.White, 0.1);
 
     /// <summary>The keyboard focus ring: a light tint of the accent, never the accent itself,
     /// so it stays visible on an accent-tinted selected row.</summary>
     public Rgb FocusRing => Base.Mix(Rgb.White, 0.6);
 
-    private static Rgb DarkenUntil(Rgb c, double ratio)
-    {
-        for (var i = 0; i < 100 && Rgb.Contrast(c, Rgb.White) < ratio; i++) c = c.Mix(Rgb.Black, 0.03);
-        return c;
-    }
+    /// <summary>Accent-coloured TEXT on a dark surface (a "Never backed up" pill). The same
+    /// tint as the ring today, but a separate token: one is a boundary (3:1), the other is
+    /// words (4.5:1), and they may have to part.</summary>
+    public Rgb Text => Base.Mix(Rgb.White, 0.6);
+
+    /// <summary>The selected row's tint, flattened onto <paramref name="surface"/>.</summary>
+    public Rgb SelectedRowOn(Rgb surface) => surface.Mix(Base, SoftAlpha / 255.0);
 }
 
 public static class Accents
@@ -95,18 +99,19 @@ public static class Accents
         All.FirstOrDefault(a => string.Equals(a.Name, name, StringComparison.OrdinalIgnoreCase)) ?? Violet;
 }
 
-/// <summary>The dark theme's colours that carry a contrast rule (the rest are in
-/// Colors.Dark.xaml). The window applies these; the tests hold them to WCAG 2.1's 3:1 for
+/// <summary>The dark theme's surfaces and the colours that carry a contrast rule (the rest
+/// are in Colors.Dark.xaml). Theme.cs emits ALL of these, so the tested values are the drawn ones. The window applies these; the tests hold them to WCAG 2.1's 3:1 for
 /// the boundaries of controls (1.4.11) on every surface.</summary>
 public static class Palette
 {
+    public static readonly Rgb Surface0 = Rgb.Parse("#08080d");
     public static readonly Rgb Surface1 = Rgb.Parse("#0d0d14");
     public static readonly Rgb Surface2 = Rgb.Parse("#14141d");
     public static readonly Rgb Surface3 = Rgb.Parse("#1c1c27");
     public static readonly Rgb Surface4 = Rgb.Parse("#25252f");
 
     /// <summary>The surfaces a control is drawn on: the window, cards, and a hovered row.</summary>
-    public static readonly IReadOnlyList<Rgb> Surfaces = [Rgb.Parse("#08080d"), Surface1, Surface2, Surface3];
+    public static readonly IReadOnlyList<Rgb> Surfaces = [Surface0, Surface1, Surface2, Surface3];
 
     /// <summary>Text-input, check-box and scroll-bar borders and thumbs. The web app's
     /// rgba(255,255,255,.16) gave about 1.6:1; this is over 3:1 on every surface.</summary>
@@ -114,4 +119,9 @@ public static class Palette
 
     /// <summary>The selected row's border: grey, so it cannot be mistaken for the focus ring.</summary>
     public static readonly Rgb SelectedBorder = Rgb.Parse("#a4a4b8");
+
+    /// <summary>The ink on an accent fill (a primary button, a ticked box): the web app's
+    /// .btn-primary colour. Dark, because white on the lighter presets (Amber, Cyan,
+    /// Emerald) is under 3:1.</summary>
+    public static readonly Rgb AccentInk = Rgb.Parse("#0b0b12");
 }
