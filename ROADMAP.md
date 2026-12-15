@@ -2815,27 +2815,34 @@ in the plan.
   restore (AG-5: refused as `failed`/`other`). `agent.yml` runs it end to end on a GitHub-hosted
   Windows runner with the real Ludusavi and the real backend.
   CISO and Architect reviews; every blocking finding was fixed in the PR. Follow-ups:
-  - [ ] **Before AG-5 (CISO):** the Ludusavi manifest is fetched unpinned (`manifest update`).
+  - [x] **Before AG-5 (CISO):** the Ludusavi manifest is fetched unpinned (`manifest update`).
     It decides what a backup reads, and in AG-5 it is the restore allow-list (SPIKE finding 7).
     Pin or verify it, or bound the allow-list independently of it.
+    Done: `ludusavi.json` pins a commit + SHA-256, the agent verifies before Ludusavi reads it
+    and never lets Ludusavi download one; agent.yml checks it. The VALUE is still the zero
+    placeholder (owner TODO, `agent/README.md` "The manifest pin"): agent.yml fails until it is set.
   - [x] **Part 2 (Architect):** a single-instance lock so the tray and a `gt-agent` run
     cannot share state.json and Ludusavi's work folder (done as `AgentLock`, a lock file in
     the data folder rather than a named mutex: the shared thing IS the folder); an activity
     state with upload progress; `Changed` carries an immutable `AgentSnapshot`. All in part 2.
-  - [ ] `Summary().Changed` counts Ludusavi's `Different` only: a game whose local backup was
+  - [x] `Summary().Changed` counts Ludusavi's `Different` only: a game whose local backup was
     made but whose upload failed reads as unchanged. Count `zip sha != last uploaded` too.
-  - [ ] A lost `complete` response makes the agent abort and re-upload later, and the server
+    Done: `StatusOf` also compares the local zip hash with the last uploaded one.
+  - [x] A lost `complete` response makes the agent abort and re-upload later, and the server
     adds a second `save_backups` row for the same content. Look the hash up in
     `GET /agent/backups` before uploading again.
-  - [ ] When Ludusavi is missing or fails, the scan reports nothing, though the launcher list
+    Done: a retry of the same hash looks it up first and records a match as uploaded.
+  - [x] When Ludusavi is missing or fails, the scan reports nothing, though the launcher list
     does not depend on it. Report the games with `hasSaves: false` and the error.
+    Done: shown in `status`, Overview and Activity (`LastScanError`).
   - [ ] CI uses the runner image's .NET 10 SDK (checked by name). Pin it with
     `actions/setup-dotnet` by SHA. (The supported-.NET floor check is done: runtime.test.js
     finds every `agent/**/*.csproj`, floor 10.)
-  - [ ] **(Architect)** `CommandTimeoutTests` uses a POSIX stand-in for Ludusavi and returns
+  - [x] **(Architect)** `CommandTimeoutTests` uses a POSIX stand-in for Ludusavi and returns
     early on Windows, so the only CI that runs the agent tests (windows-latest) never runs it.
     Put `LudusaviRunner` behind an interface and stub it (part 2's tests want that too), or
     add a `.cmd` stand-in.
+    Done: `ILudusavi`, stubbed in the tests; nothing returns early on Windows any more.
   - [ ] The installer (AG-6): self-contained single file, code-signed (R6).
 - [x] **Part 2: the WPF window and tray** (PR #40). `GameTrackerAgent.exe`, a second host over
   the same `AgentRuntime`/`AgentService`/`AgentSetup`: the top bar (state, its fix, server,
@@ -2845,14 +2852,18 @@ in the plan.
   heartbeat's counts are now exclusive. `agent.yml` self-tests the window (binding errors fail
   it; each screen is printed as a PNG) and proves the folder lock end to end.
   CISO, Architect and UI/UX reviews. Follow-ups:
-  - [ ] The window uses the default violet accent; the web app's six presets are a per-browser
+  - [x] The window uses the default violet accent; the web app's six presets are a per-browser
     setting the agent cannot read. Offer the same choice in the agent's Settings.
-  - [ ] A log file. The Activity tab holds only what happened since the agent started.
-  - [ ] Games: back up several (or all changed) at once; open a game's save folder.
-  - [ ] CLI `status` uses its own words for a game's state; use `StatusText.Status` (Architect).
-  - [ ] A second launch in the moment between taking the lock and creating the show signal
+    Done: Settings > Appearance, saved in the agent's `settings.json`.
+  - [x] A log file. The Activity tab holds only what happened since the agent started.
+    Done: `agent.log`, 1 MB with one `.1` rotation, tokens masked.
+  - [x] Games: back up several (or all changed) at once; open a game's save folder.
+    Done: multi-select, "Back up all not up to date", "Open save folder".
+  - [x] CLI `status` uses its own words for a game's state; use `StatusText.Status` (Architect). Done.
+  - [x] A second launch in the moment between taking the lock and creating the show signal
     reads "another agent is running" instead of bringing the window forward (Architect).
-  - [ ] UI/UX non-blocking notes:
+    Done: it retries opening the show signal for up to 2 seconds.
+  - [x] UI/UX non-blocking notes (all done; colours in Core `Palette.cs`, unit-tested):
     - High contrast is chosen at startup only, from snapshots of the system colours; follow
       the system's changes. Errors use HotTrack, the link colour.
     - Input, checkbox and scrollbar borders are under 3:1. The web app has the same

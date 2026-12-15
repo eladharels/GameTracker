@@ -404,6 +404,19 @@ check('the Windows agent workflow is GitHub-hosted and checks the Ludusavi pins 
   assert.strictEqual(job.env.LUDUSAVI_ZIP_SHA256, pin.zipSha256, `${f}'s LUDUSAVI_ZIP_SHA256 is not agent/ludusavi.json's zipSha256`);
   const run = job.steps.map(stepRun).join('\n');
   assert.ok(/exeSha256/.test(run) && /ludusavi\.exe does not match/.test(run), `${f} does not check the exe against its pin`);
+  // The manifest (CISO, before AG-5): one commit of the official repository and the file's
+  // hash. The all-zero placeholder is allowed HERE only as a whole -- agent.yml fails on it,
+  // printing the values to pin, and the agent refuses it -- never half-filled, and never a
+  // branch or another host.
+  const m = pin.manifest;
+  assert.ok(m && typeof m === 'object', 'agent/ludusavi.json has no manifest pin');
+  assert.ok(/^[0-9a-f]{40}$/.test(m.commit), 'agent/ludusavi.json manifest.commit is not a commit');
+  assert.ok(/^[0-9a-f]{64}$/.test(m.sha256), 'agent/ludusavi.json manifest.sha256 is not a SHA-256');
+  assert.strictEqual(m.url, `https://raw.githubusercontent.com/mtkennerly/ludusavi-manifest/${m.commit}/data/manifest.yaml`,
+    'agent/ludusavi.json manifest.url is not the pinned commit\'s manifest');
+  assert.strictEqual(/[1-9a-f]/.test(m.commit), /[1-9a-f]/.test(m.sha256), 'the manifest pin is half-filled');
+  assert.ok(/manifest\.sha256/.test(run) && /does not match agent\/ludusavi\.json manifest\.sha256/.test(run),
+    `${f} does not check the manifest against its pin`);
 });
 
 // The agent's .NET, like the images' Node: a supported LTS, never one past its end of
