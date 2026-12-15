@@ -2990,6 +2990,11 @@ in the plan.
     write; it could write that folder directly anyway.
   - About 190 games keep saves in Public or ProgramData: they back up, but are not restored.
   - A backup with more than 65,535 files (ZIP64) cannot be restored.
+  - The safety step checks once that the newest backup is still on the server. If the owner
+    deletes it in the seconds to minutes before the restore finishes, the replaced saves have
+    no copy on the server. Only the owner's own session can do that (CISO re-review note);
+    a follow-up could refuse deleting a game's newest backup while a started restore of that
+    game is open.
   - A ROLLBACK to the release before 012 keeps the column, but that release's `cancel()`
     ignores `started_at`: during that window it can cancel a started restore, recording a run
     restore as cancelled (the old behaviour). A new agent on an old server fails safe: `/start`
