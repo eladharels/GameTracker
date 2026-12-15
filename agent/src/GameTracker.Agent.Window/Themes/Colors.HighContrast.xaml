@@ -16,6 +16,10 @@
   <SolidColorBrush x:Key="AccentPress" Color="{x:Static SystemColors.HighlightColor}"/>
   <SolidColorBrush x:Key="AccentSoft" Color="{x:Static SystemColors.WindowColor}"/>
   <SolidColorBrush x:Key="AccentContrast" Color="{x:Static SystemColors.HighlightTextColor}"/>
+  <!-- HighlightText is only guaranteed on Highlight: every button state stays on it. -->
+  <SolidColorBrush x:Key="AccentFill" Color="{x:Static SystemColors.HighlightColor}"/>
+  <SolidColorBrush x:Key="AccentFillHover" Color="{x:Static SystemColors.HighlightColor}"/>
+  <SolidColorBrush x:Key="AccentFillPress" Color="{x:Static SystemColors.HighlightColor}"/>
   <SolidColorBrush x:Key="Good" Color="{x:Static SystemColors.WindowTextColor}"/>
   <SolidColorBrush x:Key="Attention" Color="{x:Static SystemColors.WindowTextColor}"/>
   <SolidColorBrush x:Key="Problem" Color="{x:Static SystemColors.WindowTextColor}"/>

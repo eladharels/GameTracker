@@ -569,6 +569,21 @@ public sealed class AgentService : IDisposable
     /// <summary>Carries out one command from the web app and reports how it ended. A kind
     /// this agent does not know, or cannot do yet, is reported as failed/other, never
     /// guessed at (the spec's rule for AgentCommand).</summary>
+    // In the owner's words: the game's name where this computer knows it, never a raw key.
+    private string CommandLogText(AgentCommand c)
+    {
+        var game = c.GameKey is null ? null
+            : View().Games.FirstOrDefault(g => g.Key == c.GameKey)?.Name ?? c.GameKey;
+        var what = c.Kind switch
+        {
+            "rescan" => "a scan",
+            "backup" => $"a backup of {game}",
+            "restore" => game is null ? "a restore" : $"a restore of {game}",
+            _ => ApiException.Sanitize(c.Kind),
+        };
+        return ApiException.Sanitize($"The web app asked for {what}.") ?? "";
+    }
+
     public async Task<CommandResult> ExecuteAsync(AgentApi api, AgentCommand command, CancellationToken ct = default)
     {
         CommandResult result;
@@ -740,7 +755,7 @@ public sealed class AgentService : IDisposable
                 else
                 {
                     var c = item.Command;
-                    _log($"The web app asked for: {ApiException.Sanitize(c.Kind)}{(c.GameKey is null ? "" : " " + ApiException.Sanitize(c.GameKey))}.");
+                    _log(CommandLogText(c));
                     await ExecuteAsync(api, c, ct).ConfigureAwait(false);
                 }
             }

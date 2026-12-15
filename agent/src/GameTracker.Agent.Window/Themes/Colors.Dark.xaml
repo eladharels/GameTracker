@@ -16,6 +16,11 @@
   <SolidColorBrush x:Key="AccentPress" Color="#784FD4"/>
   <SolidColorBrush x:Key="AccentSoft" Color="#218B5CF6"/>
   <SolidColorBrush x:Key="AccentContrast" Color="#FFFFFF"/>
+  <!-- A button FILL behind white text: #8B5CF6 gives 4.23:1, under AA's 4.5 for 13 px text.
+       These give 5.4, 6.5 and 7.9:1; hover darkens, never lightens (UI/UX, AG-3 part 2). -->
+  <SolidColorBrush x:Key="AccentFill" Color="#784FD4"/>
+  <SolidColorBrush x:Key="AccentFillHover" Color="#6A43C4"/>
+  <SolidColorBrush x:Key="AccentFillPress" Color="#5B37AD"/>
   <SolidColorBrush x:Key="Good" Color="#34D399"/>
   <SolidColorBrush x:Key="Attention" Color="#FBBF24"/>
   <SolidColorBrush x:Key="Problem" Color="#F43F5E"/>

@@ -69,6 +69,8 @@ public static class StatusText
         var c = Connection(s, pairing);
         var text = $"GameTracker Agent: {c.Title}";
         if (s.Activity.Kind != ActivityKind.Idle) text += $"\n{Activity(s.Activity)}";
+        // An amber or red icon says why, not only that something is wrong.
+        else if (c.Level != StatusLevel.Good && c.Detail.Length > 0) text += $"\n{c.Detail}";
         else if (s.Connection == ConnectionState.Connected)
             text += $"\n{Count(s.Summary.Discovered, "game")}, {s.Summary.WithSaves} with saves";
         return text.Length <= 127 ? text : text[..126] + "…";

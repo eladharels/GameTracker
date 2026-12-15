@@ -15,16 +15,37 @@ using GameTracker.Agent.Storage;
 
 namespace GameTracker.Agent.Window;
 
-/// <summary>One row of the games table, already in the words it is shown in.</summary>
-internal sealed record GameRow(string Key, string Name, string Source, string Saves, string LastBackup,
-    string Status, string StatusKey, string? Error, bool CanBackUp)
+/// <summary>One row of the games table, already in the words it is shown in. Only "Last
+/// backup" moves with time, and it changes IN PLACE: replacing the row made the list drop
+/// the selection, and keyboard focus with it, every minute (UI/UX, AG-3 part 2).</summary>
+internal sealed class GameRow(string key, string name, string source, string saves, string lastBackup,
+    string status, string statusKey, string? error, bool canBackUp) : ObservableObject
 {
+    private string _lastBackup = lastBackup;
+
+    public string Key { get; } = key;
+    public string Name { get; } = name;
+    public string Source { get; } = source;
+    public string Saves { get; } = saves;
+    public string LastBackup { get => _lastBackup; set => Set(ref _lastBackup, value); }
+    public string Status { get; } = status;
+    public string StatusKey { get; } = statusKey;
+    public string? Error { get; } = error;
+    public bool CanBackUp { get; } = canBackUp;
     public string AutomationName => $"{Name}, {Source}, {Status}" + (Error is null ? "" : $": {Error}");
+    public override string ToString() => AutomationName;
 }
 
-internal sealed record ActivityRow(string Time, string Text);
+// ToString is what a screen reader announces for a list item without a name.
+internal sealed record ActivityRow(string Time, string Text)
+{
+    public override string ToString() => $"{Time}: {Text}";
+}
 
-internal sealed record CustomGameRow(string Name, string Folder);
+internal sealed record CustomGameRow(string Name, string Folder)
+{
+    public override string ToString() => $"{Name}, saves in {Folder}";
+}
 
 /// <summary>What the view needs from the person: a folder, or a yes.</summary>
 internal interface IViewServices
@@ -177,6 +198,13 @@ internal sealed class MainViewModel : ObservableObject
     public string ChangedCount { get => _changed; private set => Set(ref _changed, value); }
     public string NeverBackedUp { get => _never; private set => Set(ref _never, value); }
     public string FailedCount { get => _failed; private set => Set(ref _failed, value); }
+    private bool _hasChanged, _hasFailed;
+    private string _backedUp = "0", _backedUpDetail = "", _changedHint = "";
+    public bool HasChanged { get => _hasChanged; private set => Set(ref _hasChanged, value); }
+    public bool HasFailed { get => _hasFailed; private set => Set(ref _hasFailed, value); }
+    public string BackedUp { get => _backedUp; private set => Set(ref _backedUp, value); }
+    public string BackedUpDetail { get => _backedUpDetail; private set => Set(ref _backedUpDetail, value); }
+    public string ChangedHint { get => _changedHint; private set => Set(ref _changedHint, value); }
     public string LastScanText { get => _lastScan; private set => Set(ref _lastScan, value); }
     public string ProblemsText { get => _problems; private set => Set(ref _problems, value); }
     public bool HasProblems { get => _hasProblems; private set => Set(ref _hasProblems, value); }
@@ -225,8 +253,14 @@ internal sealed class MainViewModel : ObservableObject
 
     public ObservableCollection<ActivityRow> Activity { get; } = [];
 
-    private static ActivityRow Row(ActivityEntry e) =>
-        new(e.At.ToLocalTime().ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture), e.Text);
+    // The owner's own clock format; a date only when it is not today.
+    private ActivityRow Row(ActivityEntry e)
+    {
+        var at = e.At.ToLocalTime();
+        var today = _clock.GetLocalNow().Date;
+        var format = at.Date == today ? "t" : "MMM d, t";
+        return new(at.ToString(format, System.Globalization.CultureInfo.CurrentCulture), e.Text);
+    }
 
     // ------------------------------------------------------------------ settings
 
@@ -461,6 +495,14 @@ internal sealed class MainViewModel : ObservableObject
         ChangedCount = s.Summary.Changed.ToString(System.Globalization.CultureInfo.InvariantCulture);
         NeverBackedUp = s.Summary.NeverBackedUp.ToString(System.Globalization.CultureInfo.InvariantCulture);
         FailedCount = s.Summary.Failed.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        // Amber and red only when there is something there: a healthy first run is not an alarm.
+        HasChanged = s.Summary.Changed > 0;
+        HasFailed = s.Summary.Failed > 0;
+        var upToDate = s.Games.Count(g => g.Status == GameStatus.UpToDate);
+        BackedUp = upToDate.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var lastBackup = s.Games.Max(g => g.LastBackupAt);
+        BackedUpDetail = $"of {s.Summary.WithSaves} with saves · " + (lastBackup is null ? "nothing backed up yet" : $"last backup {StatusText.Ago(lastBackup, now)}");
+        ChangedHint = pairing.Paired ? "Back them up from the Games tab or the web app" : "Pair this computer to back them up";
         LastScanText = s.LastScanAt is null ? "Never scanned" : $"Last scan {StatusText.Ago(s.LastScanAt, now)}";
         HasProblems = s.LastScanProblems.Count > 0;
         ProblemsText = HasProblems
@@ -483,11 +525,10 @@ internal sealed class MainViewModel : ObservableObject
         }
         else
         {
-            // Only the "ago" column moves with time.
+            // Only the "ago" column moves with time; it is updated in place.
             for (var i = 0; i < Games.Count && i < s.Games.Count; i++)
             {
-                var row = ToRow(s.Games[i], now);
-                if (row != Games[i]) Games[i] = row;
+                Games[i].LastBackup = LastBackupText(s.Games[i], now);
             }
         }
         GamesEmptyText = s.LastScanAt is null
@@ -500,8 +541,11 @@ internal sealed class MainViewModel : ObservableObject
     private static GameRow ToRow(GameView g, DateTimeOffset now) => new(
         g.Key, g.Name, StatusText.Source(g.Source),
         g.HasSaves ? AgentService.FormatBytes(g.SaveBytes) : "–",
-        g.LastBackupAt is null ? "Never" : StatusText.Ago(g.LastBackupAt, now),
+        LastBackupText(g, now),
         StatusText.Status(g.Status), g.Status.ToString(), g.LastError, g.HasSaves);
+
+    private static string LastBackupText(GameView g, DateTimeOffset now) =>
+        g.LastBackupAt is null ? "Never" : StatusText.Ago(g.LastBackupAt, now);
 
     private static Brush Brush(string key) => Application.Current?.TryFindResource(key) as Brush ?? Brushes.Gray;
 

@@ -349,6 +349,13 @@ public class StatusTextTests
     }
 
     [Fact]
+    public void An_amber_or_red_tooltip_says_why()
+    {
+        var tip = StatusText.Tooltip(Snap(ConnectionState.CannotReachServer, error: "The server did not answer in time."), Paired);
+        Assert.Contains("The server did not answer in time.", tip, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Activity_shows_upload_progress_as_a_percentage()
     {
         Assert.Equal("Backing up Hades… 42%", StatusText.Activity(new AgentActivity(ActivityKind.BackingUp, "Hades", 0.4211)));

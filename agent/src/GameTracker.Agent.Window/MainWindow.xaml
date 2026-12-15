@@ -5,7 +5,7 @@
         Title="GameTracker Agent" Width="1000" Height="680" MinWidth="780" MinHeight="540"
         Background="{DynamicResource Surface0}" Foreground="{DynamicResource TextPrimary}"
         FontFamily="{StaticResource UiFont}" FontSize="13"
-        TextOptions.TextFormattingMode="Display" UseLayoutRounding="True">
+        UseLayoutRounding="True">
   <Window.Resources>
     <BooleanToVisibilityConverter x:Key="Visible"/>
   </Window.Resources>
@@ -31,8 +31,7 @@
             <RowDefinition Height="Auto"/>
           </Grid.RowDefinitions>
 
-          <Ellipse Width="12" Height="12" Fill="{Binding StatusBrush}" VerticalAlignment="Center" Margin="2,0,14,0"
-                   AutomationProperties.Name="{Binding StatusTitle, StringFormat='Connection: {0}'}"/>
+          <Ellipse Width="12" Height="12" Fill="{Binding StatusBrush}" VerticalAlignment="Center" Margin="2,0,14,0"/>
           <StackPanel Grid.Column="1" VerticalAlignment="Center">
             <TextBlock Text="{Binding StatusTitle}" FontFamily="{StaticResource DisplayFont}" FontSize="17" FontWeight="SemiBold"
                        AutomationProperties.LiveSetting="Polite"/>
@@ -105,46 +104,66 @@
                     <Setter Property="MinHeight" Value="112"/>
                   </Style>
                 </UniformGrid.Resources>
-                <Border AutomationProperties.Name="Games discovered">
+                <Border>
                   <StackPanel>
                     <TextBlock Text="Games discovered" Style="{StaticResource Muted}"/>
                     <TextBlock Text="{Binding Discovered}" Style="{StaticResource StatNumber}" Margin="0,4,0,2"/>
                     <TextBlock Text="{Binding DiscoveredBySource}" Style="{StaticResource Muted}"/>
                   </StackPanel>
                 </Border>
-                <Border AutomationProperties.Name="Games with saves">
+                <Border>
                   <StackPanel>
                     <TextBlock Text="With save files" Style="{StaticResource Muted}"/>
                     <TextBlock Text="{Binding WithSaves}" Style="{StaticResource StatNumber}" Margin="0,4,0,2"/>
                     <TextBlock Text="Games Ludusavi found saves for" Style="{StaticResource Muted}"/>
                   </StackPanel>
                 </Border>
-                <Border AutomationProperties.Name="Changed since the last backup">
+                <Border>
                   <StackPanel>
                     <TextBlock Text="Changed since last backup" Style="{StaticResource Muted}"/>
-                    <TextBlock Text="{Binding ChangedCount}" Style="{StaticResource StatNumber}" Margin="0,4,0,2" Foreground="{DynamicResource Attention}"/>
-                    <TextBlock Text="Back them up from the Games tab or the web app" Style="{StaticResource Muted}"/>
+                    <TextBlock Text="{Binding ChangedCount}" Margin="0,4,0,2">
+                      <TextBlock.Style>
+                        <Style TargetType="TextBlock" BasedOn="{StaticResource StatNumber}">
+                          <Style.Triggers>
+                            <DataTrigger Binding="{Binding HasChanged}" Value="True">
+                              <Setter Property="Foreground" Value="{DynamicResource Attention}"/>
+                            </DataTrigger>
+                          </Style.Triggers>
+                        </Style>
+                      </TextBlock.Style>
+                    </TextBlock>
+                    <TextBlock Text="{Binding ChangedHint}" Style="{StaticResource Muted}"/>
                   </StackPanel>
                 </Border>
-                <Border AutomationProperties.Name="Never backed up">
+                <Border>
                   <StackPanel>
                     <TextBlock Text="Never backed up" Style="{StaticResource Muted}"/>
                     <TextBlock Text="{Binding NeverBackedUp}" Style="{StaticResource StatNumber}" Margin="0,4,0,2"/>
                     <TextBlock Text="Saves found, no backup on the server yet" Style="{StaticResource Muted}"/>
                   </StackPanel>
                 </Border>
-                <Border AutomationProperties.Name="Failed last time">
+                <Border>
                   <StackPanel>
                     <TextBlock Text="Failed last time" Style="{StaticResource Muted}"/>
-                    <TextBlock Text="{Binding FailedCount}" Style="{StaticResource StatNumber}" Margin="0,4,0,2" Foreground="{DynamicResource ProblemHover}"/>
+                    <TextBlock Text="{Binding FailedCount}" Margin="0,4,0,2">
+                      <TextBlock.Style>
+                        <Style TargetType="TextBlock" BasedOn="{StaticResource StatNumber}">
+                          <Style.Triggers>
+                            <DataTrigger Binding="{Binding HasFailed}" Value="True">
+                              <Setter Property="Foreground" Value="{DynamicResource ProblemHover}"/>
+                            </DataTrigger>
+                          </Style.Triggers>
+                        </Style>
+                      </TextBlock.Style>
+                    </TextBlock>
                     <TextBlock Text="The Games tab shows why" Style="{StaticResource Muted}"/>
                   </StackPanel>
                 </Border>
-                <Border AutomationProperties.Name="Last scan">
+                <Border>
                   <StackPanel>
-                    <TextBlock Text="Scans" Style="{StaticResource Muted}"/>
-                    <TextBlock Text="Every 6 h" Style="{StaticResource StatNumber}" FontSize="22" Margin="0,8,0,6"/>
-                    <TextBlock Text="{Binding LastScanText}" Style="{StaticResource Muted}"/>
+                    <TextBlock Text="Backed up and up to date" Style="{StaticResource Muted}"/>
+                    <TextBlock Text="{Binding BackedUp}" Style="{StaticResource StatNumber}" Margin="0,4,0,2"/>
+                    <TextBlock Text="{Binding BackedUpDetail}" Style="{StaticResource Muted}"/>
                   </StackPanel>
                 </Border>
               </UniformGrid>
@@ -186,7 +205,7 @@
                 </TextBlock.Style>
               </TextBlock>
               <Button Grid.Column="2" Style="{StaticResource PrimaryButton}" Content="_Back up now" Command="{Binding BackupCommand}"
-                      ToolTip="Back up the selected game's saves to the server"/>
+                      ToolTip="Select a game with saves, then back it up to the server" ToolTipService.ShowOnDisabled="True"/>
             </Grid>
 
             <Border Grid.Row="1" Style="{StaticResource Card}" Padding="8,12,8,8">
@@ -202,7 +221,7 @@
                   </ListView.ItemContainerStyle>
                   <ListView.View>
                     <GridView>
-                      <GridViewColumn Header="Game" Width="330">
+                      <GridViewColumn Header="Game" Width="240">
                         <GridViewColumn.CellTemplate>
                           <DataTemplate>
                             <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
@@ -284,10 +303,10 @@
                   <DataTemplate>
                     <Grid>
                       <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="56"/>
+                        <ColumnDefinition Width="Auto" MinWidth="56"/>
                         <ColumnDefinition Width="*"/>
                       </Grid.ColumnDefinitions>
-                      <TextBlock Text="{Binding Time}" Foreground="{DynamicResource TextSecondary}" FontFamily="Consolas, Segoe UI"/>
+                      <TextBlock Text="{Binding Time}" Foreground="{DynamicResource TextSecondary}" Margin="0,0,12,0"/>
                       <TextBlock Grid.Column="1" Text="{Binding Text}" TextWrapping="Wrap"/>
                     </Grid>
                   </DataTemplate>
@@ -317,7 +336,7 @@
                     <Run Text="with"/> <Run Text="{Binding ServerText, Mode=OneWay}" Foreground="{DynamicResource TextPrimary}"/>
                     <Run Text="for the account"/> <Run Text="{Binding AccountText, Mode=OneWay}" Foreground="{DynamicResource TextPrimary}"/><Run Text="."/>
                   </TextBlock>
-                  <Button Style="{StaticResource DangerButton}" Content="_Forget this computer…" Command="{Binding ForgetCommand}"
+                  <Button Style="{StaticResource DangerButton}" Content="Forg_et this computer…" Command="{Binding ForgetCommand}"
                           HorizontalAlignment="Left" Margin="0,14,0,0"/>
                 </StackPanel>
               </Border>
@@ -341,21 +360,21 @@
                     </Grid.RowDefinitions>
                     <StackPanel Margin="0,0,0,12">
                       <Label Style="{StaticResource FieldLabel}" Content="Server address" Target="{Binding ElementName=ServerBox}"/>
-                      <TextBox x:Name="ServerBox" Text="{Binding PairServer, UpdateSourceTrigger=PropertyChanged}"
+                      <TextBox x:Name="ServerBox" Text="{Binding PairServer, UpdateSourceTrigger=PropertyChanged}" KeyDown="PairField_KeyDown"
                                AutomationProperties.Name="Server address" AutomationProperties.HelpText="For example https://gametracker.example.com"/>
                     </StackPanel>
                     <StackPanel Grid.Column="2" Margin="0,0,0,12">
                       <Label Style="{StaticResource FieldLabel}" Content="Computer name" Target="{Binding ElementName=ComputerBox}"/>
-                      <TextBox x:Name="ComputerBox" Text="{Binding PairComputer, UpdateSourceTrigger=PropertyChanged}"
+                      <TextBox x:Name="ComputerBox" Text="{Binding PairComputer, UpdateSourceTrigger=PropertyChanged}" KeyDown="PairField_KeyDown"
                                AutomationProperties.Name="Computer name" MaxLength="64"/>
                     </StackPanel>
                     <StackPanel Grid.Row="1">
                       <Label Style="{StaticResource FieldLabel}" Content="Username" Target="{Binding ElementName=UserBox}"/>
-                      <TextBox x:Name="UserBox" Text="{Binding PairUser, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Username"/>
+                      <TextBox x:Name="UserBox" Text="{Binding PairUser, UpdateSourceTrigger=PropertyChanged}" KeyDown="PairField_KeyDown" AutomationProperties.Name="Username"/>
                     </StackPanel>
                     <StackPanel Grid.Row="1" Grid.Column="2">
                       <Label Style="{StaticResource FieldLabel}" Content="Password" Target="{Binding ElementName=PasswordBox}"/>
-                      <PasswordBox x:Name="PasswordBox" AutomationProperties.Name="Password" KeyDown="PasswordBox_KeyDown"/>
+                      <PasswordBox x:Name="PasswordBox" AutomationProperties.Name="Password" KeyDown="PairField_KeyDown"/>
                     </StackPanel>
                   </Grid>
                   <TextBlock Text="{Binding PairError}" Foreground="{DynamicResource ProblemHover}" TextWrapping="Wrap" Margin="0,12,0,0"
@@ -422,7 +441,7 @@
                       </TextBlock.Style>
                     </TextBlock>
                     <Button Grid.Column="1" Content="Choose save folder…" Command="{Binding AddCustomCommand}" Margin="10,0,10,0"/>
-                    <Button Grid.Column="2" Content="Remove" Command="{Binding RemoveCustomCommand}"
+                    <Button Grid.Column="2" Content="Re_move" Command="{Binding RemoveCustomCommand}"
                             AutomationProperties.Name="Remove the selected custom game"/>
                   </Grid>
                 </StackPanel>

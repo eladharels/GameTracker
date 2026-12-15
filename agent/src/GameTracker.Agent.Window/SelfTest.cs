@@ -84,11 +84,17 @@ internal static class SelfTest
             Shot("2-games", connected with { Activity = AgentActivity.Idle }, paired, MainViewModel.GamesTab,
                 () => vm.SelectedGame = vm.Games.First(g => g.StatusKey == nameof(GameStatus.Failed)));
             Check(window.GamesList.Items.Count == games.Count, "every game is listed");
+            // The 30 s tick re-renders the same list: the selected row must survive it.
+            var selected = vm.SelectedGame;
+            vm.Render(connected with { Activity = AgentActivity.Idle }, paired);
+            Check(selected is not null && ReferenceEquals(vm.SelectedGame, selected) && ReferenceEquals(window.GamesList.SelectedItem, selected),
+                "a re-render keeps the selected game");
             Shot("3-activity", connected with { Activity = AgentActivity.Idle }, paired, MainViewModel.ActivityTab);
             Shot("4-settings-paired", connected with { Activity = AgentActivity.Idle }, paired, MainViewModel.SettingsTab);
             Shot("5-overview-unreachable", connected with
             {
                 Connection = ConnectionState.CannotReachServer,
+                LastHeartbeatAt = now.AddMinutes(-12),
                 LastError = "No such host is known. (gametracker.example.com:443)",
                 Activity = AgentActivity.Idle,
                 LastScanProblems = [@"Could not read D:\SteamLibrary\steamapps\libraryfolders.vdf: access denied."],
@@ -98,6 +104,7 @@ internal static class SelfTest
             Shot("6-first-run", new AgentSnapshot(ConnectionState.NotPaired, null, null, null,
                 new HeartbeatSummary(0, 0, 0, 0, 0, new Dictionary<string, int>()), [], null, [], AgentActivity.Idle, null),
                 notPaired, MainViewModel.OverviewTab);
+            Check(!vm.HasChanged && !vm.HasFailed, "zero counts are not shown as alarms");
             Shot("7-settings-pair", new AgentSnapshot(ConnectionState.NotPaired, null, null, null,
                 new HeartbeatSummary(0, 0, 0, 0, 0, new Dictionary<string, int>()), [], null, [], AgentActivity.Idle, null),
                 notPaired, MainViewModel.SettingsTab);

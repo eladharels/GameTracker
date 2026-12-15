@@ -2846,6 +2846,21 @@ in the plan.
     setting the agent cannot read. Offer the same choice in the agent's Settings.
   - [ ] A log file. The Activity tab holds only what happened since the agent started.
   - [ ] Games: back up several (or all changed) at once; open a game's save folder.
+  - [ ] CLI `status` uses its own words for a game's state; use `StatusText.Status` (Architect).
+  - [ ] A second launch in the moment between taking the lock and creating the show signal
+    reads "another agent is running" instead of bringing the window forward (Architect).
+  - [ ] UI/UX non-blocking notes:
+    - High contrast is chosen at startup only, from snapshots of the system colours; follow
+      the system's changes. Errors use HotTrack, the link colour.
+    - Input, checkbox and scrollbar borders are under 3:1. The web app has the same
+      tokens, and its accent button has the same 4.23:1 contrast (FE follow-up).
+    - The tray icon is one 32 px image: ship 16/20/24 px, and a shape for Problem as well
+      as a colour. The tray menu has no status line, and Quit does not warn during an upload.
+    - In a list, the selected row's border and the focus ring are both violet.
+    - The running command is disabled, which drops keyboard focus.
+    - Pairing shows no "Pairing…" text.
+    - The "still running in the tray" balloon shows once per process, not once ever.
+    - "Idle" could say when the next scan is due.
 
 ### [ ] AG-4 Web app: Computers page, installed badges, backups per game
 
