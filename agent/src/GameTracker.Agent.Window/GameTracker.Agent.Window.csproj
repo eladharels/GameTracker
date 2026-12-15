@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The window and tray (AG-3 part 2): a host over the SAME AgentRuntime/AgentService and
+       AgentSetup as gt-agent, never a second copy of their rules. Windows only; it builds on
+       Linux too (EnableWindowsTargeting) so a developer there can compile it, but it runs and
+       is self-tested only in agent.yml on windows-latest. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <!-- For NotifyIcon alone: WPF has no tray icon, and this keeps the agent free of any
+         third-party UI package. -->
+    <UseWindowsForms>true</UseWindowsForms>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <AssemblyName>GameTrackerAgent</AssemblyName>
+    <RootNamespace>GameTracker.Agent.Window</RootNamespace>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- WinForms' implicit usings would make "Application" and friends ambiguous. -->
+    <ImplicitUsings>disable</ImplicitUsings>
+    <!-- WFO0003 asks WinForms apps to set DPI awareness in code. This is a WPF app, whose DPI
+         awareness (per-monitor v2) is declared in app.manifest; WinForms is only the tray icon. -->
+    <NoWarn>$(NoWarn);WFO0003</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\GameTracker.Agent.Core\GameTracker.Agent.Core.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,533 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.Linq;
+using System.Net.Http;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Data;
+using System.Windows.Media;
+using System.Windows.Threading;
+using GameTracker.Agent.Api;
+using GameTracker.Agent.Presentation;
+using GameTracker.Agent.Storage;
+
+namespace GameTracker.Agent.Window;
+
+/// <summary>One row of the games table, already in the words it is shown in.</summary>
+internal sealed record GameRow(string Key, string Name, string Source, string Saves, string LastBackup,
+    string Status, string StatusKey, string? Error, bool CanBackUp)
+{
+    public string AutomationName => $"{Name}, {Source}, {Status}" + (Error is null ? "" : $": {Error}");
+}
+
+internal sealed record ActivityRow(string Time, string Text);
+
+internal sealed record CustomGameRow(string Name, string Folder);
+
+/// <summary>What the view needs from the person: a folder, or a yes.</summary>
+internal interface IViewServices
+{
+    string? PickFolder(string title);
+    bool Confirm(string title, string message);
+}
+
+/// <summary>
+/// The window's state, rebuilt from <see cref="AgentSnapshot"/> on every change. It holds no
+/// rule of its own: the words come from <see cref="StatusText"/>, the actions from
+/// <see cref="AgentRuntime"/> and <see cref="AgentSetup"/>.
+/// </summary>
+internal sealed class MainViewModel : ObservableObject
+{
+    public const int OverviewTab = 0, GamesTab = 1, ActivityTab = 2, SettingsTab = 3;
+
+    private readonly AgentRuntime _runtime;
+    private readonly AgentFiles _files;
+    private readonly Dispatcher _ui;
+    private readonly IViewServices _view;
+    private readonly IAutostart _autostart;
+    private readonly TimeProvider _clock;
+    private readonly ICollectionView _gamesView;
+    private AgentSnapshot _snapshot;
+    private PairingInfo _pairing;
+    private IReadOnlyList<GameView>? _shownGames;
+    private AgentSnapshot? _pending;
+
+    public MainViewModel(AgentRuntime runtime, AgentFiles files, Dispatcher ui, IViewServices view, IAutostart autostart, TimeProvider? clock = null)
+    {
+        _runtime = runtime;
+        _files = files;
+        _ui = ui;
+        _view = view;
+        _autostart = autostart;
+        _clock = clock ?? TimeProvider.System;
+        _gamesView = CollectionViewSource.GetDefaultView(Games);
+        _gamesView.Filter = o => o is GameRow g && (string.IsNullOrWhiteSpace(_search)
+            || g.Name.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase));
+
+        _snapshot = runtime.Service.Snapshot();
+        _pairing = runtime.Pairing();
+        FixCommand = new AsyncCommand(_ => Fix());
+        ScanCommand = new AsyncCommand(_ => Run(() => _runtime.ScanNowAsync(), m => OverviewError = m));
+        BackupCommand = new AsyncCommand(_ => BackUpSelected(), _ => SelectedGame is { CanBackUp: true } && _pairing.Paired);
+        PairCommand = new AsyncCommand(p => Pair((p as System.Windows.Controls.PasswordBox)?.Password ?? ""), _ => !string.IsNullOrWhiteSpace(PairServer) && !string.IsNullOrWhiteSpace(PairUser));
+        ForgetCommand = new AsyncCommand(_ => Forget());
+        AddFolderCommand = new AsyncCommand(_ => AddFolder());
+        RemoveFolderCommand = new AsyncCommand(_ => RemoveFolder(), _ => SelectedFolder is not null);
+        AddCustomCommand = new AsyncCommand(_ => AddCustom(), _ => !string.IsNullOrWhiteSpace(NewCustomName));
+        RemoveCustomCommand = new AsyncCommand(_ => RemoveCustom(), _ => SelectedCustom is not null);
+
+        _startWithWindows = SafeAutostart();
+        PairComputer = Environment.MachineName;
+        foreach (var e in runtime.Log.Entries()) Activity.Add(Row(e));
+        LoadSettingsLists();
+        Render(_snapshot, _pairing);
+
+        runtime.Service.Changed += OnChanged;
+        runtime.Log.Added += e => _ui.BeginInvoke(() =>
+        {
+            Activity.Insert(0, Row(e));
+            while (Activity.Count > ActivityLog.Capacity) Activity.RemoveAt(Activity.Count - 1);
+        });
+        runtime.PairingChanged += p => _ui.BeginInvoke(() => Render(_snapshot, p));
+
+        // "5 min ago" must keep moving while nothing else changes.
+        var tick = new DispatcherTimer(TimeSpan.FromSeconds(30), DispatcherPriority.Background, (_, _) => Render(_snapshot, _pairing), ui);
+        tick.Start();
+    }
+
+    // Upload progress raises a change per chunk, from a worker thread: keep only the newest
+    // and render it once the UI thread is free.
+    private void OnChanged(AgentSnapshot s)
+    {
+        var first = System.Threading.Interlocked.Exchange(ref _pending, s) is null;
+        if (!first) return;
+        _ui.BeginInvoke(() =>
+        {
+            var latest = System.Threading.Interlocked.Exchange(ref _pending, null);
+            if (latest is not null) Render(latest, _pairing);
+        });
+    }
+
+    // ------------------------------------------------------------------ top bar
+
+    private string _statusTitle = "", _statusDetail = "", _fixLabel = "", _serverText = "", _accountText = "",
+        _computerText = "", _heartbeatText = "", _versionText = "";
+    private Brush _statusBrush = Brushes.Gray;
+    private bool _hasFix;
+    private FixAction _fix;
+
+    public string StatusTitle { get => _statusTitle; private set => Set(ref _statusTitle, value); }
+    public string StatusDetail { get => _statusDetail; private set => Set(ref _statusDetail, value); }
+    public Brush StatusBrush { get => _statusBrush; private set => Set(ref _statusBrush, value); }
+    public string FixLabel { get => _fixLabel; private set => Set(ref _fixLabel, value); }
+    public bool HasFix { get => _hasFix; private set => Set(ref _hasFix, value); }
+    public string ServerText { get => _serverText; private set => Set(ref _serverText, value); }
+    public string AccountText { get => _accountText; private set => Set(ref _accountText, value); }
+    public string ComputerText { get => _computerText; private set => Set(ref _computerText, value); }
+    public string HeartbeatText { get => _heartbeatText; private set => Set(ref _heartbeatText, value); }
+    public string VersionText { get => _versionText; private set => Set(ref _versionText, value); }
+    public StatusLevel Level { get; private set; }
+    public string Tooltip { get; private set; } = "GameTracker Agent";
+
+    /// <summary>Raised after every render, for the tray icon.</summary>
+    public event Action? Rendered;
+
+    public AsyncCommand FixCommand { get; }
+
+    private Task Fix()
+    {
+        switch (_fix)
+        {
+            case FixAction.Pair:
+                SelectedTab = SettingsTab;
+                FocusPairRequested?.Invoke();
+                break;
+            case FixAction.Retry:
+                _runtime.RetryNow();
+                break;
+        }
+        return Task.CompletedTask;
+    }
+
+    /// <summary>Asks the view to put the keyboard in the pairing form.</summary>
+    public event Action? FocusPairRequested;
+
+    private int _selectedTab;
+    public int SelectedTab { get => _selectedTab; set => Set(ref _selectedTab, value); }
+
+    // ------------------------------------------------------------------ overview
+
+    private string _activityText = "", _discovered = "0", _bySource = "", _withSaves = "0", _changed = "0",
+        _never = "0", _failed = "0", _lastScan = "", _problems = "";
+    private string? _overviewError;
+    private bool _busy, _indeterminate, _hasProblems;
+    private double _progress;
+
+    public string ActivityText { get => _activityText; private set => Set(ref _activityText, value); }
+    public bool IsBusy { get => _busy; private set => Set(ref _busy, value); }
+    public bool IsIndeterminate { get => _indeterminate; private set => Set(ref _indeterminate, value); }
+    public double Progress { get => _progress; private set => Set(ref _progress, value); }
+    public string Discovered { get => _discovered; private set => Set(ref _discovered, value); }
+    public string DiscoveredBySource { get => _bySource; private set => Set(ref _bySource, value); }
+    public string WithSaves { get => _withSaves; private set => Set(ref _withSaves, value); }
+    public string ChangedCount { get => _changed; private set => Set(ref _changed, value); }
+    public string NeverBackedUp { get => _never; private set => Set(ref _never, value); }
+    public string FailedCount { get => _failed; private set => Set(ref _failed, value); }
+    public string LastScanText { get => _lastScan; private set => Set(ref _lastScan, value); }
+    public string ProblemsText { get => _problems; private set => Set(ref _problems, value); }
+    public bool HasProblems { get => _hasProblems; private set => Set(ref _hasProblems, value); }
+    public string? OverviewError { get => _overviewError; private set => Set(ref _overviewError, value); }
+
+    public AsyncCommand ScanCommand { get; }
+
+    // ------------------------------------------------------------------ games
+
+    public ObservableCollection<GameRow> Games { get; } = [];
+    private string _search = "";
+    private GameRow? _selectedGame;
+    private string? _gamesMessage;
+    private string _gamesEmpty = "";
+
+    public string Search
+    {
+        get => _search;
+        set { if (Set(ref _search, value)) _gamesView.Refresh(); }
+    }
+
+    public GameRow? SelectedGame
+    {
+        get => _selectedGame;
+        set { if (Set(ref _selectedGame, value)) BackupCommand.Refresh(); }
+    }
+
+    public string? GamesMessage { get => _gamesMessage; private set => Set(ref _gamesMessage, value); }
+    public string GamesEmptyText { get => _gamesEmpty; private set => Set(ref _gamesEmpty, value); }
+    public AsyncCommand BackupCommand { get; }
+
+    private async Task BackUpSelected()
+    {
+        if (SelectedGame is not { } game) return;
+        var (ok, report) = await Run(() => _runtime.BackupNowAsync(game.Key), m => GamesMessage = m).ConfigureAwait(true);
+        if (!ok || report is null) return;
+        GamesMessage = report.Outcome switch
+        {
+            BackupOutcome.Uploaded => $"{game.Name} was backed up ({AgentService.FormatBytes(report.Backup!.SizeBytes)}).",
+            BackupOutcome.Unchanged => $"{game.Name} has not changed since its last backup; nothing was uploaded.",
+            _ => $"No save files were found for {game.Name}.",
+        };
+    }
+
+    // ------------------------------------------------------------------ activity
+
+    public ObservableCollection<ActivityRow> Activity { get; } = [];
+
+    private static ActivityRow Row(ActivityEntry e) =>
+        new(e.At.ToLocalTime().ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture), e.Text);
+
+    // ------------------------------------------------------------------ settings
+
+    private bool _isPaired, _startWithWindows;
+    private string _pairServer = "", _pairUser = "", _pairComputer = "", _newCustomName = "";
+    private string? _pairError, _settingsError, _selectedFolder;
+    private CustomGameRow? _selectedCustom;
+
+    public bool IsPaired { get => _isPaired; private set => Set(ref _isPaired, value); }
+
+    public string PairServer
+    {
+        get => _pairServer;
+        set { if (Set(ref _pairServer, value)) PairCommand.Refresh(); }
+    }
+
+    public string PairUser
+    {
+        get => _pairUser;
+        set { if (Set(ref _pairUser, value)) PairCommand.Refresh(); }
+    }
+
+    public string PairComputer { get => _pairComputer; set => Set(ref _pairComputer, value); }
+    public string? PairError { get => _pairError; private set => Set(ref _pairError, value); }
+    public string? SettingsError { get => _settingsError; private set => Set(ref _settingsError, value); }
+    public AsyncCommand PairCommand { get; }
+    public AsyncCommand ForgetCommand { get; }
+
+    public ObservableCollection<string> GameFolders { get; } = [];
+    public ObservableCollection<CustomGameRow> CustomGames { get; } = [];
+
+    public string? SelectedFolder
+    {
+        get => _selectedFolder;
+        set { if (Set(ref _selectedFolder, value)) RemoveFolderCommand.Refresh(); }
+    }
+
+    public CustomGameRow? SelectedCustom
+    {
+        get => _selectedCustom;
+        set { if (Set(ref _selectedCustom, value)) RemoveCustomCommand.Refresh(); }
+    }
+
+    public string NewCustomName
+    {
+        get => _newCustomName;
+        set { if (Set(ref _newCustomName, value)) AddCustomCommand.Refresh(); }
+    }
+
+    public AsyncCommand AddFolderCommand { get; }
+    public AsyncCommand RemoveFolderCommand { get; }
+    public AsyncCommand AddCustomCommand { get; }
+    public AsyncCommand RemoveCustomCommand { get; }
+
+    public bool StartWithWindows
+    {
+        get => _startWithWindows;
+        set
+        {
+            if (_startWithWindows == value) return;
+            try
+            {
+                _autostart.Set(value);
+                Set(ref _startWithWindows, value);
+                SettingsError = null;
+            }
+            catch (Exception e) when (e is UnauthorizedAccessException or System.Security.SecurityException or System.IO.IOException)
+            {
+                SettingsError = $"Windows did not allow that change: {e.Message}";
+                Notify(nameof(StartWithWindows));
+            }
+        }
+    }
+
+    private bool SafeAutostart()
+    {
+        try
+        {
+            return _autostart.IsEnabled;
+        }
+        catch (Exception e) when (e is UnauthorizedAccessException or System.Security.SecurityException or System.IO.IOException)
+        {
+            return false;
+        }
+    }
+
+    private async Task Pair(string password)
+    {
+        PairError = null;
+        ServerAddress server;
+        try
+        {
+            server = ServerAddress.Parse(PairServer.Trim());
+        }
+        catch (ArgumentException e)
+        {
+            PairError = e.Message;
+            return;
+        }
+        if (password.Length == 0)
+        {
+            PairError = "Enter your GameTracker password.";
+            return;
+        }
+        var user = PairUser.Trim();
+        var computer = PairComputer.Trim().Length == 0 ? Environment.MachineName : PairComputer.Trim();
+        var (ok, _) = await Run(() => _runtime.PairAsync(server, user, password, computer), m => PairError = m).ConfigureAwait(true);
+        if (!ok) return;
+        PairPasswordClearRequested?.Invoke();
+        SelectedTab = OverviewTab;
+    }
+
+    /// <summary>Asks the view to empty the password box (it is never bound).</summary>
+    public event Action? PairPasswordClearRequested;
+
+    private async Task Forget()
+    {
+        if (!_view.Confirm("Forget this computer?",
+                "GameTracker Agent will delete this computer's token and stop backing up its saves.\n\n" +
+                "Your backups stay on the server. Unpair the computer on the web app's Computers page as well.")) return;
+        await Run(() => _runtime.ForgetAsync(), m => SettingsError = m).ConfigureAwait(true);
+    }
+
+    private async Task AddFolder()
+    {
+        var folder = _view.PickFolder("Choose a folder whose sub-folders are games");
+        if (folder is null) return;
+        if (Try(() => AgentSetup.AddGameFolder(_files, folder))) await RescanAfterSettingsChange().ConfigureAwait(true);
+    }
+
+    private async Task RemoveFolder()
+    {
+        if (SelectedFolder is not { } folder) return;
+        if (Try(() => AgentSetup.RemoveGameFolder(_files, folder))) await RescanAfterSettingsChange().ConfigureAwait(true);
+    }
+
+    private async Task AddCustom()
+    {
+        var name = NewCustomName;
+        var folder = _view.PickFolder($"Choose the folder that holds {name.Trim()}'s saves");
+        if (folder is null) return;
+        if (Try(() => AgentSetup.AddCustomGame(_files, name, folder)))
+        {
+            NewCustomName = "";
+            await RescanAfterSettingsChange().ConfigureAwait(true);
+        }
+    }
+
+    private async Task RemoveCustom()
+    {
+        if (SelectedCustom is not { } game) return;
+        if (!_view.Confirm($"Remove {game.Name}?", $"{game.Name} will no longer be backed up from this computer. Its backups stay on the server.")) return;
+        if (Try(() => AgentSetup.RemoveCustomGame(_files, game.Name))) await RescanAfterSettingsChange().ConfigureAwait(true);
+    }
+
+    // What the settings changed only shows after a scan, so run one rather than leave the
+    // overview describing the old setup.
+    private Task<bool> RescanAfterSettingsChange() => Run(() => _runtime.ScanNowAsync(), m => SettingsError = m);
+
+    private bool Try(Action change)
+    {
+        try
+        {
+            change();
+            SettingsError = null;
+            LoadSettingsLists();
+            return true;
+        }
+        catch (Exception e) when (e is ArgumentException or System.IO.IOException or UnauthorizedAccessException or System.IO.InvalidDataException)
+        {
+            SettingsError = e.Message;
+            return false;
+        }
+    }
+
+    private void LoadSettingsLists()
+    {
+        try
+        {
+            var settings = _files.LoadSettings();
+            Replace(GameFolders, settings.GameFolders);
+            Replace(CustomGames, settings.CustomGames.Select(c => new CustomGameRow(c.Name, c.SaveFolder)));
+        }
+        catch (Exception e) when (e is System.IO.IOException or UnauthorizedAccessException or System.IO.InvalidDataException)
+        {
+            SettingsError = $"settings.json could not be read: {e.Message}";
+        }
+    }
+
+    private static void Replace<T>(ObservableCollection<T> target, IEnumerable<T> items)
+    {
+        target.Clear();
+        foreach (var i in items) target.Add(i);
+    }
+
+    // ------------------------------------------------------------------ the one render
+
+    /// <summary>Shows <paramref name="s"/>. Every change, and the self-test, goes through here.</summary>
+    public void Render(AgentSnapshot s, PairingInfo pairing)
+    {
+        _snapshot = s;
+        _pairing = pairing;
+        var now = _clock.GetUtcNow();
+        var c = StatusText.Connection(s, pairing);
+        StatusTitle = c.Title;
+        StatusDetail = c.Detail;
+        Level = c.Level;
+        StatusBrush = Brush(c.Level switch
+        {
+            StatusLevel.Good => "Good",
+            StatusLevel.Attention => "Attention",
+            _ => "Problem",
+        });
+        _fix = c.Fix;
+        HasFix = c.Fix != FixAction.None;
+        FixLabel = c.FixLabel ?? "";
+        ServerText = pairing.Server ?? "Not paired";
+        AccountText = pairing.Username ?? "–";
+        ComputerText = pairing.ComputerName ?? Environment.MachineName;
+        HeartbeatText = s.LastHeartbeatAt is null ? "No heartbeat yet" : $"{StatusText.Ago(s.LastHeartbeatAt, now)} · {StatusText.Latency(s.LastLatency)}";
+        VersionText = $"Agent {AgentHttp.Version.Split('+')[0]} · Ludusavi {s.LudusaviVersion ?? "–"}";
+        Tooltip = StatusText.Tooltip(s, pairing);
+
+        ActivityText = StatusText.Activity(s.Activity);
+        IsBusy = s.Activity.Kind != ActivityKind.Idle;
+        IsIndeterminate = IsBusy && s.Activity.Progress is null;
+        Progress = (s.Activity.Progress ?? 0) * 100;
+        Discovered = s.Summary.Discovered.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        DiscoveredBySource = s.Summary.BySource.Count == 0 ? "No launchers found yet"
+            : string.Join(" · ", s.Summary.BySource.OrderByDescending(kv => kv.Value).Select(kv => $"{StatusText.Source(kv.Key)} {kv.Value}"));
+        WithSaves = s.Summary.WithSaves.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        ChangedCount = s.Summary.Changed.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        NeverBackedUp = s.Summary.NeverBackedUp.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        FailedCount = s.Summary.Failed.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        LastScanText = s.LastScanAt is null ? "Never scanned" : $"Last scan {StatusText.Ago(s.LastScanAt, now)}";
+        HasProblems = s.LastScanProblems.Count > 0;
+        ProblemsText = HasProblems
+            ? $"The last scan could not read {StatusText.Count(s.LastScanProblems.Count, "place")}:\n" + string.Join("\n", s.LastScanProblems.Take(5))
+            : "";
+
+        IsPaired = pairing.Paired && s.Connection != ConnectionState.TokenRevoked;
+        if (!IsPaired && PairServer.Length == 0 && pairing.Server is not null) PairServer = pairing.Server;
+        if (!IsPaired && PairUser.Length == 0 && pairing.Username is not null) PairUser = pairing.Username;
+
+        // The table is rebuilt only when the list itself changed (a scan or a backup), not on
+        // every progress tick, so the selection and scroll position survive.
+        if (!ReferenceEquals(_shownGames, s.Games))
+        {
+            _shownGames = s.Games;
+            var selected = SelectedGame?.Key;
+            Games.Clear();
+            foreach (var g in s.Games) Games.Add(ToRow(g, now));
+            SelectedGame = Games.FirstOrDefault(g => g.Key == selected);
+        }
+        else
+        {
+            // Only the "ago" column moves with time.
+            for (var i = 0; i < Games.Count && i < s.Games.Count; i++)
+            {
+                var row = ToRow(s.Games[i], now);
+                if (row != Games[i]) Games[i] = row;
+            }
+        }
+        GamesEmptyText = s.LastScanAt is null
+            ? "No scan has run yet. Choose Scan now on the Overview tab."
+            : "No games were found. Add a game folder or a custom game in Settings.";
+        BackupCommand.Refresh();
+        Rendered?.Invoke();
+    }
+
+    private static GameRow ToRow(GameView g, DateTimeOffset now) => new(
+        g.Key, g.Name, StatusText.Source(g.Source),
+        g.HasSaves ? AgentService.FormatBytes(g.SaveBytes) : "–",
+        g.LastBackupAt is null ? "Never" : StatusText.Ago(g.LastBackupAt, now),
+        StatusText.Status(g.Status), g.Status.ToString(), g.LastError, g.HasSaves);
+
+    private static Brush Brush(string key) => Application.Current?.TryFindResource(key) as Brush ?? Brushes.Gray;
+
+    // ------------------------------------------------------------------ errors
+
+    /// <summary>Runs an action off the UI thread and shows a failure in <paramref name="show"/>
+    /// rather than crash: everything an action can fail with is something the owner can read.</summary>
+    private static async Task<bool> Run(Func<Task> action, Action<string?> show)
+    {
+        var (ok, _) = await Run(async () => { await action().ConfigureAwait(false); return true; }, show).ConfigureAwait(true);
+        return ok;
+    }
+
+    /// <summary>The same, for an action with a result. Returns on the UI thread.</summary>
+    private static async Task<(bool Ok, T? Value)> Run<T>(Func<Task<T>> action, Action<string?> show)
+    {
+        show(null);
+        try
+        {
+            return (true, await Task.Run(action).ConfigureAwait(true));
+        }
+        catch (Exception e) when (e is ApiException or HttpRequestException or Ludusavi.LudusaviException or ArgumentException
+                                       or System.IO.IOException or UnauthorizedAccessException or InvalidOperationException
+                                       or UnknownGameException or TaskCanceledException or System.IO.InvalidDataException
+                                       or System.Security.Cryptography.CryptographicException or System.Text.Json.JsonException)
+        {
+            show(e is TaskCanceledException ? "The server did not answer in time." : e.Message);
+            return (false, default);
+        }
+    }
+}

@@ -1,0 +1,30 @@
+<!-- The web app's design tokens (frontend/src/App.css), so the agent looks like the same
+     product: near-black surfaces, hairline borders, the default violet accent. -->
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <SolidColorBrush x:Key="Surface0" Color="#08080D"/>
+  <SolidColorBrush x:Key="Surface1" Color="#0D0D14"/>
+  <SolidColorBrush x:Key="Surface2" Color="#14141D"/>
+  <SolidColorBrush x:Key="Surface3" Color="#1C1C27"/>
+  <SolidColorBrush x:Key="Surface4" Color="#25252F"/>
+  <SolidColorBrush x:Key="BorderDefault" Color="#16FFFFFF"/>
+  <SolidColorBrush x:Key="BorderStrong" Color="#29FFFFFF"/>
+  <SolidColorBrush x:Key="TextPrimary" Color="#F5F5FA"/>
+  <SolidColorBrush x:Key="TextSecondary" Color="#A4A4B8"/>
+  <SolidColorBrush x:Key="Accent" Color="#8B5CF6"/>
+  <SolidColorBrush x:Key="AccentHover" Color="#A27DF8"/>
+  <SolidColorBrush x:Key="AccentPress" Color="#784FD4"/>
+  <SolidColorBrush x:Key="AccentSoft" Color="#218B5CF6"/>
+  <SolidColorBrush x:Key="AccentContrast" Color="#FFFFFF"/>
+  <SolidColorBrush x:Key="Good" Color="#34D399"/>
+  <SolidColorBrush x:Key="Attention" Color="#FBBF24"/>
+  <SolidColorBrush x:Key="Problem" Color="#F43F5E"/>
+  <SolidColorBrush x:Key="ProblemHover" Color="#FB7185"/>
+  <SolidColorBrush x:Key="ProblemSoft" Color="#21F43F5E"/>
+  <SolidColorBrush x:Key="FocusRing" Color="#C4B5FD"/>
+  <LinearGradientBrush x:Key="WindowBackground" StartPoint="0,0" EndPoint="1,1">
+    <GradientStop Color="#120F1F" Offset="0"/>
+    <GradientStop Color="#08080D" Offset="0.55"/>
+    <GradientStop Color="#08080D" Offset="1"/>
+  </LinearGradientBrush>
+</ResourceDictionary>
