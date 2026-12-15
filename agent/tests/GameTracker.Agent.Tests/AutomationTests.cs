@@ -367,7 +367,7 @@ public class AutomaticBackupServiceTests
     public async Task The_scheduled_pass_uploads_changed_saves_skips_unchanged_and_re_uploads_a_deleted_backup()
     {
         using var rig = new Rig();
-        Assert.Equal(AgentService.AutoOutcome.Ran, await rig.Service.RunScheduledBackupsAsync(rig.Api, default));
+        Assert.Equal(AutoOutcome.Ran, await rig.Service.Automation.RunScheduledBackupsAsync(rig.Api, default));
         Assert.Equal(1, rig.Uploads("scheduled"));
         Assert.Equal(rig.Clock.Now, rig.Files.LoadState().LastScheduledBackupAt);
         // What a restarted agent reads: the next one is a day on, not now.
@@ -376,7 +376,7 @@ public class AutomaticBackupServiceTests
             Assert.Equal(rig.Clock.Now.AddHours(24), restarted.NextScheduledBackupAt(24));
         }
 
-        await rig.Service.RunScheduledBackupsAsync(rig.Api, default);
+        await rig.Service.Automation.RunScheduledBackupsAsync(rig.Api, default);
         Assert.Equal(1, rig.Uploads("scheduled"));   // unchanged, and still on the server
 
         // The owner deleted it on the web (or retention did): unchanged saves are uploaded
@@ -384,7 +384,7 @@ public class AutomaticBackupServiceTests
         var deleted = rig.Files.LoadState().Games[RestoreFixture.Key].LastBackupId!.Value;
         rig.Server.Delete(deleted);
         Assert.Equal(0, rig.Uploads("scheduled"));
-        await rig.Service.RunScheduledBackupsAsync(rig.Api, default);
+        await rig.Service.Automation.RunScheduledBackupsAsync(rig.Api, default);
         Assert.Equal(1, rig.Uploads("scheduled"));
         Assert.NotEqual(deleted, rig.Files.LoadState().Games[RestoreFixture.Key].LastBackupId);
     }
@@ -398,7 +398,7 @@ public class AutomaticBackupServiceTests
         rig.Files.SaveState(state);
         rig.Ludusavi.FailingTitles.Add("Broken Game");
 
-        Assert.Equal(AgentService.AutoOutcome.Ran, await rig.Service.RunScheduledBackupsAsync(rig.Api, default));
+        Assert.Equal(AutoOutcome.Ran, await rig.Service.Automation.RunScheduledBackupsAsync(rig.Api, default));
 
         Assert.Equal(1, rig.Uploads("scheduled"));   // the game after the broken one still went up
         Assert.NotNull(rig.Files.LoadState().Games["steam:2"].LastError);
@@ -411,9 +411,9 @@ public class AutomaticBackupServiceTests
         using var rig = new Rig();
         AgentSetup.SetSchedule(rig.Files, null);
         AgentSetup.SetAfterExit(rig.Files, false);
-        rig.Service.MarkClosed(RestoreFixture.Key);
-        Assert.Equal(AgentService.AutoOutcome.Off, await rig.Service.RunScheduledBackupsAsync(rig.Api, default));
-        Assert.Equal(AgentService.AutoOutcome.Off, await rig.Service.RunAfterExitBackupsAsync(rig.Api, default));
+        rig.Service.Automation.MarkClosed(RestoreFixture.Key);
+        Assert.Equal(AutoOutcome.Off, await rig.Service.Automation.RunScheduledBackupsAsync(rig.Api, default));
+        Assert.Equal(AutoOutcome.Off, await rig.Service.Automation.RunAfterExitBackupsAsync(rig.Api, default));
         Assert.Empty(rig.Server.Triggers);
     }
 
@@ -421,13 +421,13 @@ public class AutomaticBackupServiceTests
     public async Task Nothing_automatic_runs_during_a_restore_and_a_closed_game_waits_for_it()
     {
         using var rig = new Rig();
-        rig.Service.MarkClosed(RestoreFixture.Key);
-        var during = new List<AgentService.AutoOutcome>();
+        rig.Service.Automation.MarkClosed(RestoreFixture.Key);
+        var during = new List<AutoOutcome>();
         rig.Ludusavi.RestoreResult = _ =>
         {
             // Called while the restore holds the work gate, between its checks and its write.
-            during.Add(rig.Service.RunScheduledBackupsAsync(rig.Api, default).GetAwaiter().GetResult());
-            during.Add(rig.Service.RunAfterExitBackupsAsync(rig.Api, default).GetAwaiter().GetResult());
+            during.Add(rig.Service.Automation.RunScheduledBackupsAsync(rig.Api, default).GetAwaiter().GetResult());
+            during.Add(rig.Service.Automation.RunAfterExitBackupsAsync(rig.Api, default).GetAwaiter().GetResult());
             return RestoreFixture.Preview(RestoreFixture.Save);
         };
         var id = rig.Server.Store(RestoreFixture.Outer());
@@ -435,14 +435,14 @@ public class AutomaticBackupServiceTests
         var report = await rig.Service.RestoreAsync(rig.Api, id, null, null);
 
         Assert.Equal(RestoreOutcome.Restored, report.Outcome);
-        Assert.Equal([AgentService.AutoOutcome.Busy, AgentService.AutoOutcome.Busy], during);
+        Assert.Equal([AutoOutcome.Busy, AutoOutcome.Busy], during);
         Assert.Equal(0, rig.Uploads("scheduled") + rig.Uploads("after_exit"));
         Assert.Null(rig.Files.LoadState().LastScheduledBackupAt);   // still due: the loop asks again
 
         // Once the restore is over, the closed game is still due, and goes up now (its saves
         // differ from the safety backup's: the game ran on the restored ones).
         rig.Ludusavi.ZipBytes = RestoreFixture.InnerZip("played after the restore");
-        Assert.Equal(AgentService.AutoOutcome.Ran, await rig.Service.RunAfterExitBackupsAsync(rig.Api, default));
+        Assert.Equal(AutoOutcome.Ran, await rig.Service.Automation.RunAfterExitBackupsAsync(rig.Api, default));
         Assert.Equal(1, rig.Uploads("after_exit"));
     }
 
@@ -450,19 +450,19 @@ public class AutomaticBackupServiceTests
     public async Task Nothing_automatic_runs_during_a_backup_either()
     {
         using var rig = new Rig();
-        AgentService.AutoOutcome? during = null;
+        AutoOutcome? during = null;
         // The upload's first request runs inside the manual backup, which holds the gate.
         var outer = rig.Server.Extra!;
         rig.Server.Extra = r =>
         {
             if (r.Path == "/api/v2/agent/uploads" && during is null)
             {
-                during = rig.Service.RunScheduledBackupsAsync(rig.Api, default).GetAwaiter().GetResult();
+                during = rig.Service.Automation.RunScheduledBackupsAsync(rig.Api, default).GetAwaiter().GetResult();
             }
             return outer(r);
         };
         await rig.Service.BackupAsync(rig.Api, RestoreFixture.Key, SaveTriggers.Manual);
-        Assert.Equal(AgentService.AutoOutcome.Busy, during);
+        Assert.Equal(AutoOutcome.Busy, during);
         Assert.Equal(1, rig.Uploads("manual"));
         Assert.Equal(0, rig.Uploads("scheduled"));
     }
@@ -551,11 +551,11 @@ public class AutomaticBackupServiceTests
     {
         using var rig = new Rig();
         ThreeGames(rig);
-        Assert.Equal(AgentService.AutoOutcome.Ran, await rig.Service.RunScheduledBackupsAsync(rig.Api, default));
+        Assert.Equal(AutoOutcome.Ran, await rig.Service.Automation.RunScheduledBackupsAsync(rig.Api, default));
         Assert.Equal(3, rig.Uploads("scheduled"));
         var before = Lists(rig);
         rig.Clock.Now = rig.Clock.Now.AddDays(1);
-        Assert.Equal(AgentService.AutoOutcome.Ran, await rig.Service.RunScheduledBackupsAsync(rig.Api, default));
+        Assert.Equal(AutoOutcome.Ran, await rig.Service.Automation.RunScheduledBackupsAsync(rig.Api, default));
         Assert.Equal(3, rig.Uploads("scheduled"));   // all three unchanged...
         Assert.Equal(1, Lists(rig) - before);       // ...on ONE list request
     }
@@ -578,14 +578,14 @@ public class AutomaticBackupServiceTests
             return outer(r);
         };
 
-        Assert.Equal(AgentService.AutoOutcome.CutShort, await rig.Service.RunScheduledBackupsAsync(rig.Api, default));
+        Assert.Equal(AutoOutcome.CutShort, await rig.Service.Automation.RunScheduledBackupsAsync(rig.Api, default));
 
         Assert.Equal(1, rig.Uploads("scheduled"));                       // Aaa went up; Bbb hit the 429...
         Assert.Null(rig.Files.LoadState().Games["steam:3"].LastBackupId);
         Assert.Null(rig.Files.LoadState().Games[RestoreFixture.Key].LastBackupId);   // ...and ELDEN RING was never tried
         Assert.Null(rig.Files.LoadState().LastScheduledBackupAt);        // still due
         Assert.Null(rig.Files.LoadState().Games["steam:3"].LastError);   // the server's 429 is not the game's failure
-        Assert.Equal(rig.Clock.Now.AddMinutes(10), rig.Service.AutomaticNotBefore);
+        Assert.Equal(rig.Clock.Now.AddMinutes(10), rig.Service.Automation.AutomaticNotBefore);
         Assert.Contains(rig.Log, l => l == "The scheduled backup stopped after 2 of 3 games: the server asked the agent to slow down. It will go on later.");
     }
 
@@ -595,13 +595,13 @@ public class AutomaticBackupServiceTests
         using var rig = new Rig();
         var outer = rig.Server.Extra!;
         rig.Server.Extra = r => r.Path == "/api/v2/agent/uploads" ? throw new HttpRequestException("down") : outer(r);
-        rig.Service.MarkClosed(RestoreFixture.Key);
+        rig.Service.Automation.MarkClosed(RestoreFixture.Key);
 
-        Assert.Equal(AgentService.AutoOutcome.CutShort, await rig.Service.RunAfterExitBackupsAsync(rig.Api, default));
-        Assert.Equal(rig.Clock.Now + AgentService.AutomaticBackoff, rig.Service.AutomaticNotBefore);
+        Assert.Equal(AutoOutcome.CutShort, await rig.Service.Automation.RunAfterExitBackupsAsync(rig.Api, default));
+        Assert.Equal(rig.Clock.Now + BackupAutomation.AutomaticBackoff, rig.Service.Automation.AutomaticNotBefore);
 
         rig.Server.Extra = outer;   // back
-        Assert.Equal(AgentService.AutoOutcome.Ran, await rig.Service.RunAfterExitBackupsAsync(rig.Api, default));
+        Assert.Equal(AutoOutcome.Ran, await rig.Service.Automation.RunAfterExitBackupsAsync(rig.Api, default));
         Assert.Equal(1, rig.Uploads("after_exit"));   // the game it stopped on was still due
     }
 
@@ -623,7 +623,7 @@ public class AutomaticBackupServiceTests
             return outer(r);
         };
 
-        Assert.Equal(AgentService.AutoOutcome.CutShort, await rig.Service.RunScheduledBackupsAsync(rig.Api, default));
+        Assert.Equal(AutoOutcome.CutShort, await rig.Service.Automation.RunScheduledBackupsAsync(rig.Api, default));
         await manual!.WaitAsync(TimeSpan.FromSeconds(10));
 
         Assert.Equal(1, rig.Uploads("scheduled"));   // one game, then it gave way
@@ -785,14 +785,14 @@ public class AutomaticBackupServiceTests
     public async Task A_backup_older_than_the_owners_newest_500_is_still_found_and_not_uploaded_again()
     {
         using var rig = new Rig();
-        Assert.Equal(AgentService.AutoOutcome.Ran, await rig.Service.RunScheduledBackupsAsync(rig.Api, default));
+        Assert.Equal(AutoOutcome.Ran, await rig.Service.Automation.RunScheduledBackupsAsync(rig.Api, default));
         var mine = rig.Files.LoadState().Games[RestoreFixture.Key].LastBackupId!.Value;
         // 500 newer backups of other games: the owner-wide list is full and leaves this one out.
-        for (var i = 0; i < AgentService.OwnerListCap; i++) rig.Server.Store([1, 2, (byte)i], gameKey: "steam:999");
-        rig.Server.OwnerListCap = AgentService.OwnerListCap;
+        for (var i = 0; i < StoredBackups.OwnerListCap; i++) rig.Server.Store([1, 2, (byte)i], gameKey: "steam:999");
+        rig.Server.OwnerListCap = StoredBackups.OwnerListCap;
         var (owner, game) = (OwnerLists(rig), GameLists(rig));
 
-        Assert.Equal(AgentService.AutoOutcome.Ran, await rig.Service.RunScheduledBackupsAsync(rig.Api, default));
+        Assert.Equal(AutoOutcome.Ran, await rig.Service.Automation.RunScheduledBackupsAsync(rig.Api, default));
 
         Assert.Equal(1, rig.Uploads("scheduled"));                                        // no second upload
         Assert.Equal(mine, rig.Files.LoadState().Games[RestoreFixture.Key].LastBackupId);
@@ -801,7 +801,7 @@ public class AutomaticBackupServiceTests
 
         // Deleted for real: the game's own list says so, and it goes up again.
         rig.Server.Delete(mine);
-        Assert.Equal(AgentService.AutoOutcome.Ran, await rig.Service.RunScheduledBackupsAsync(rig.Api, default));
+        Assert.Equal(AutoOutcome.Ran, await rig.Service.Automation.RunScheduledBackupsAsync(rig.Api, default));
         Assert.Equal(1, rig.Uploads("scheduled"));
         Assert.NotEqual(mine, rig.Files.LoadState().Games[RestoreFixture.Key].LastBackupId);
     }
@@ -810,12 +810,12 @@ public class AutomaticBackupServiceTests
     public async Task A_list_that_was_not_cut_off_decides_alone()
     {
         using var rig = new Rig();
-        rig.Server.OwnerListCap = AgentService.OwnerListCap;   // set, but this owner has fewer
-        Assert.Equal(AgentService.AutoOutcome.Ran, await rig.Service.RunScheduledBackupsAsync(rig.Api, default));
+        rig.Server.OwnerListCap = StoredBackups.OwnerListCap;   // set, but this owner has fewer
+        Assert.Equal(AutoOutcome.Ran, await rig.Service.Automation.RunScheduledBackupsAsync(rig.Api, default));
         rig.Server.Delete(rig.Files.LoadState().Games[RestoreFixture.Key].LastBackupId!.Value);
         var game = GameLists(rig);
 
-        Assert.Equal(AgentService.AutoOutcome.Ran, await rig.Service.RunScheduledBackupsAsync(rig.Api, default));
+        Assert.Equal(AutoOutcome.Ran, await rig.Service.Automation.RunScheduledBackupsAsync(rig.Api, default));
 
         Assert.Equal(1, rig.Uploads("scheduled"));   // uploaded again
         Assert.Equal(game, GameLists(rig));          // without asking for the game's own list
@@ -841,8 +841,8 @@ public class AutomaticBackupServiceTests
         };
         async Task<TimeSpan> Fail()
         {
-            Assert.Equal(AgentService.AutoOutcome.CutShort, await rig.Service.RunScheduledBackupsAsync(rig.Api, default));
-            return rig.Service.AutomaticNotBefore!.Value - rig.Clock.Now;
+            Assert.Equal(AutoOutcome.CutShort, await rig.Service.Automation.RunScheduledBackupsAsync(rig.Api, default));
+            return rig.Service.Automation.AutomaticNotBefore!.Value - rig.Clock.Now;
         }
 
         Assert.Equal(TimeSpan.FromMinutes(5), await Fail());
@@ -858,7 +858,7 @@ public class AutomaticBackupServiceTests
         Assert.Equal(TimeSpan.FromHours(1), await Fail());       // and the hour caps Retry-After too
 
         down = false;                                             // a pass that completes...
-        Assert.Equal(AgentService.AutoOutcome.Ran, await rig.Service.RunScheduledBackupsAsync(rig.Api, default));
+        Assert.Equal(AutoOutcome.Ran, await rig.Service.Automation.RunScheduledBackupsAsync(rig.Api, default));
         (down, retryAfter) = (true, null);
         rig.Ludusavi.ZipBytes = RestoreFixture.InnerZip("changed");
         Assert.Equal(TimeSpan.FromMinutes(5), await Fail());     // ...starts the backoff over
@@ -872,10 +872,93 @@ public class AutomaticBackupServiceTests
         rig.Ludusavi.Preview = StubLudusavi.Result(new LudusaviGame(RestoreFixture.Title, "Processed", "New", 10, 1, false));
         var outer = rig.Server.Extra!;
         rig.Server.Extra = r => r.Path == "/api/v2/agent/uploads" ? throw new HttpRequestException("down") : outer(r);
-        Assert.Equal(AgentService.AutoOutcome.CutShort, await rig.Service.RunScheduledBackupsAsync(rig.Api, default));
+        Assert.Equal(AutoOutcome.CutShort, await rig.Service.Automation.RunScheduledBackupsAsync(rig.Api, default));
         rig.Server.Extra = outer;
 
         rig.Clock.Now = rig.Clock.Now.AddDays(-2);   // the not-before is now two days away
-        await rig.RunUntil(() => rig.Service.AutomaticNotBefore == rig.Clock.Now + AgentService.AutomaticBackoffMax);
+        await rig.RunUntil(() => rig.Service.Automation.AutomaticNotBefore == rig.Clock.Now + BackupAutomation.AutomaticBackoffMax);
+    }
+
+    // ------------------------------------------------------------ a cut-short pass resumes
+
+    /// <summary>Three games, and a 429 on the SECOND upload of the pass only.</summary>
+    private static Func<int> ThrottleSecondUpload(Rig rig, Func<bool> active)
+    {
+        ThreeGames(rig);
+        var outer = rig.Server.Extra!;
+        var uploads = 0;
+        rig.Server.Extra = r =>
+        {
+            if (r.Path == "/api/v2/agent/uploads" && active() && Interlocked.Increment(ref uploads) == 2)
+            {
+                return FakeHandler.Json(HttpStatusCode.TooManyRequests, """{"title":"x","status":429,"code":"rate_limited"}""");
+            }
+            return outer(r);
+        };
+        return () => uploads;
+    }
+
+    [Fact]
+    public async Task A_pass_cut_short_goes_on_from_the_game_it_stopped_on_not_from_the_first()
+    {
+        using var rig = new Rig();
+        var throttle = true;
+        ThrottleSecondUpload(rig, () => throttle);
+        Assert.Equal(AutoOutcome.CutShort, await rig.Service.Automation.RunScheduledBackupsAsync(rig.Api, default));
+        Assert.Equal(1, rig.Uploads("scheduled"));                     // Aaa went up, Bbb hit the 429
+        var aaa = rig.Files.LoadState().Games["steam:2"].LastBackupId;
+        Assert.NotNull(aaa);
+
+        // The saves change before the next attempt: a pass from the FIRST game would upload
+        // Aaa again (and, on a big account, spend the budget on the same games every time).
+        throttle = false;
+        rig.Ludusavi.ZipBytes = RestoreFixture.InnerZip("changed");
+        Assert.Equal(AutoOutcome.Ran, await rig.Service.Automation.RunScheduledBackupsAsync(rig.Api, default));
+
+        Assert.Equal(3, rig.Uploads("scheduled"));                     // Bbb and ELDEN RING only
+        Assert.Equal(aaa, rig.Files.LoadState().Games["steam:2"].LastBackupId);
+        Assert.NotNull(rig.Files.LoadState().Games["steam:3"].LastBackupId);
+        Assert.NotNull(rig.Files.LoadState().Games[RestoreFixture.Key].LastBackupId);
+        Assert.Equal(rig.Clock.Now, rig.Files.LoadState().LastScheduledBackupAt);   // the period is done
+        Assert.Contains(rig.Log, l => l == "Scheduled backup: 2 uploaded, 0 unchanged, 1 done earlier.");
+
+        // The next period starts from the first game again.
+        rig.Clock.Now = rig.Clock.Now.AddDays(1);
+        rig.Ludusavi.ZipBytes = RestoreFixture.InnerZip("changed again");
+        Assert.Equal(AutoOutcome.Ran, await rig.Service.Automation.RunScheduledBackupsAsync(rig.Api, default));
+        Assert.Equal(6, rig.Uploads("scheduled"));
+        Assert.NotEqual(aaa, rig.Files.LoadState().Games["steam:2"].LastBackupId);
+    }
+
+    [Fact]
+    public async Task A_new_schedule_starts_the_pass_over()
+    {
+        using var rig = new Rig();
+        var throttle = true;
+        ThrottleSecondUpload(rig, () => throttle);
+        Assert.Equal(AutoOutcome.CutShort, await rig.Service.Automation.RunScheduledBackupsAsync(rig.Api, default));
+        throttle = false;
+        rig.Ludusavi.ZipBytes = RestoreFixture.InnerZip("changed");
+
+        AgentSetup.SetSchedule(rig.Files, 6);
+        Assert.Equal(AutoOutcome.Ran, await rig.Service.Automation.RunScheduledBackupsAsync(rig.Api, default));
+        Assert.Equal(4, rig.Uploads("scheduled"));                     // Aaa again: a new schedule, a new pass
+    }
+
+    [Fact]
+    public async Task Turning_the_schedule_off_forgets_a_cut_short_pass()
+    {
+        using var rig = new Rig();
+        var throttle = true;
+        ThrottleSecondUpload(rig, () => throttle);
+        Assert.Equal(AutoOutcome.CutShort, await rig.Service.Automation.RunScheduledBackupsAsync(rig.Api, default));
+        throttle = false;
+        rig.Ludusavi.ZipBytes = RestoreFixture.InnerZip("changed");
+
+        AgentSetup.SetSchedule(rig.Files, null);
+        Assert.Equal(AutoOutcome.Off, await rig.Service.Automation.RunScheduledBackupsAsync(rig.Api, default));
+        AgentSetup.SetSchedule(rig.Files, 24);
+        Assert.Equal(AutoOutcome.Ran, await rig.Service.Automation.RunScheduledBackupsAsync(rig.Api, default));
+        Assert.Equal(4, rig.Uploads("scheduled"));
     }
 }
