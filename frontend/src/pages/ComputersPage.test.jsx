@@ -171,7 +171,7 @@ it('a restore the computer has started offers no Cancel and says why (AG-5)', as
   serve({ '/user/me/commands': { commands: [started, waiting] } })
   render(<ComputersPage />)
   const desktop = within(await card('ANN-DESKTOP'))
-  expect(desktop.getByText('Started; can no longer be cancelled')).toBeTruthy()
+  expect(desktop.getByText('Running — can no longer be cancelled')).toBeTruthy()
   expect(desktop.queryAllByRole('button', { name: /^Cancel:/ })).toEqual([])
   const laptop = within(await card('OLD-LAPTOP'))
   expect(laptop.getByText('Running on the computer')).toBeTruthy()

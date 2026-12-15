@@ -163,17 +163,18 @@ describe('GameDetailModal save backups (AG-4)', () => {
       expect(screen.getByRole('radio', { name: /ANN-DESKTOP/ }).checked).toBe(true)
       expect(screen.getByRole('radio', { name: /LAPTOP/ }).disabled).toBe(true)
 
-      const restore = screen.getByRole('button', { name: 'Restore' })
+      const restore = screen.getByRole('button', { name: 'Restore on ANN-DESKTOP' })
       expect(restore.getAttribute('aria-disabled')).toBe('true')
       fireEvent.click(restore)
       expect(post).not.toHaveBeenCalled()
 
       fireEvent.change(screen.getByLabelText('Your password'), { target: { value: 'hunter2' } })
-      fireEvent.click(screen.getByRole('button', { name: 'Restore' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Restore on ANN-DESKTOP' }))
       await waitFor(() => expect(post).toHaveBeenCalledWith(expect.stringMatching(/\/user\/me\/agents\/4\/commands$/),
         { kind: 'restore', backupId: 9, password: 'hunter2' }))
       expect(await screen.findByText(/Restore sent to ANN-DESKTOP/)).toBeTruthy()
-      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Save backups' })))
+      // Back to the row's own Restore… button: the opener (FE-19).
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: /Restore the backup from/ })))
       expect(screen.queryByLabelText('Your password')).toBeNull()
     })
 
@@ -195,10 +196,15 @@ describe('GameDetailModal save backups (AG-4)', () => {
       open({ installedOn: ['ANN-DESKTOP'] })
       fireEvent.click(await screen.findByRole('button', { name: /Restore the backup from/ }))
       await screen.findByText('A safety backup is taken first.')
-      fireEvent.change(screen.getByLabelText('Your password'), { target: { value: 'nope' } })
-      fireEvent.click(screen.getByRole('button', { name: 'Restore' }))
+      const field = screen.getByLabelText('Your password')
+      fireEvent.change(field, { target: { value: 'nope' } })
+      field.focus()
+      fireEvent.submit(field.closest('form'))   // Enter in the field
+      // Focus never drops to <body> while sending (the field goes readOnly, not disabled).
+      expect(document.activeElement).toBe(field)
       expect(await screen.findByText('Incorrect password')).toBeTruthy()
-      expect(screen.getByLabelText('Your password').value).toBe('')
+      expect(field.value).toBe('')
+      expect(document.activeElement).toBe(field)
     })
 
     it('with every computer offline nothing can be sent, and it says why', async () => {
@@ -208,7 +214,9 @@ describe('GameDetailModal save backups (AG-4)', () => {
       fireEvent.click(await screen.findByRole('button', { name: /Restore the backup from/ }))
       expect(await screen.findByText(/None of your computers is online/)).toBeTruthy()
       expect(get.mock.calls.some(([u]) => /restore-summary/.test(u))).toBe(false)
-      expect(screen.getByRole('button', { name: 'Restore' }).getAttribute('aria-disabled')).toBe('true')
+      // Nothing can be sent, so nothing asks for a password.
+      expect(screen.queryByLabelText('Your password')).toBeNull()
+      expect(screen.queryByRole('button', { name: /^Restore on/ })).toBeNull()
     })
 
     it('Cancel closes the panel and returns focus to the section heading', async () => {
@@ -219,8 +227,37 @@ describe('GameDetailModal save backups (AG-4)', () => {
       await screen.findByText('A safety backup is taken first.')
       fireEvent.click(within(screen.getByRole('form', { name: 'Restore this backup?' })).getByRole('button', { name: 'Cancel' }))
       expect(screen.queryByRole('heading', { name: 'Restore this backup?' })).toBeNull()
-      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Save backups' })))
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: /Restore the backup from/ })))
       expect(post).not.toHaveBeenCalled()
+    })
+
+    it('Escape cancels the panel only, never the whole dialog', async () => {
+      routes()
+      const onClose = vi.fn()
+      open({ installedOn: ['ANN-DESKTOP'], onClose })
+      fireEvent.click(await screen.findByRole('button', { name: /Restore the backup from/ }))
+      await screen.findByText('A safety backup is taken first.')
+      fireEvent.keyDown(screen.getByLabelText('Your password'), { key: 'Escape' })
+      expect(screen.queryByRole('heading', { name: 'Restore this backup?' })).toBeNull()
+      expect(onClose).not.toHaveBeenCalled()
+    })
+
+    it('with the game installed on no online computer, nothing is pre-selected', async () => {
+      const get = routes()
+      open({ installedOn: ['LAPTOP'] })
+      fireEvent.click(await screen.findByRole('button', { name: /Restore the backup from/ }))
+      expect(await screen.findByText('Choose the computer to restore on.')).toBeTruthy()
+      expect(screen.getAllByRole('radio').some((r) => r.checked)).toBe(false)
+      expect(get.mock.calls.some(([u]) => /restore-summary/.test(u))).toBe(false)
+    })
+
+    it('a failed summary can be retried in place', async () => {
+      let calls = 0
+      routes({ summary: () => (++calls === 1 ? Promise.reject(new Error('down')) : Promise.resolve({ data: SUMMARY })) })
+      open({ installedOn: ['ANN-DESKTOP'] })
+      fireEvent.click(await screen.findByRole('button', { name: /Restore the backup from/ }))
+      fireEvent.click(await screen.findByRole('button', { name: 'Try again' }))
+      expect(await screen.findByText('A safety backup is taken first.')).toBeTruthy()
     })
   })
 
