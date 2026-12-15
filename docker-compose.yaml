@@ -245,6 +245,9 @@ services:
       # mount, not a file mount, so the atomic rename of a new publish is seen at once.
       # Missing until the first publish (Docker then creates it empty, and the URL is a 404).
       - /home/docker/gametracker/apk:/usr/share/nginx/apk:ro
+      # AG-6 part 2: the Windows agent's installer and its version JSON, served at
+      # /download/gametracker-agent.{exe,json}. Written only by agent.yml's publish-agent job.
+      - /home/docker/gametracker/agent-download:/usr/share/nginx/agent:ro
     security_opt:
       - no-new-privileges:true
     read_only: true

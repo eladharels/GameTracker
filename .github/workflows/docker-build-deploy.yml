@@ -895,6 +895,12 @@ jobs:
           mkdir "${SMOKE_DATA_DIR}/apk"
           printf 'PK smoke-test stand-in, not an APK\n' > "${SMOKE_DATA_DIR}/apk/gametracker.apk"
           chmod 755 "${SMOKE_DATA_DIR}/apk" && chmod 644 "${SMOKE_DATA_DIR}/apk/gametracker.apk"
+          # AG-6 part 2: stand-ins for the Windows agent's installer and its version JSON.
+          mkdir "${SMOKE_DATA_DIR}/agent-download"
+          printf 'MZ smoke-test stand-in, not an installer\n' > "${SMOKE_DATA_DIR}/agent-download/gametracker-agent.exe"
+          printf '{"version":"0.2.1","sha256":"%s"}\n' "$(printf 'MZ smoke-test stand-in, not an installer\n' | sha256sum | cut -d' ' -f1)" \
+            > "${SMOKE_DATA_DIR}/agent-download/gametracker-agent.json"
+          chmod 755 "${SMOKE_DATA_DIR}/agent-download" && chmod 644 "${SMOKE_DATA_DIR}/agent-download/"*
           # AG-2b part 2: the save-backup volume. The chown -R below hands it to 1000.
           mkdir "${SMOKE_DATA_DIR}/saves"
           # mktemp -d creates the directory 0700, owned by the runner. It holds only dummy
@@ -1078,6 +1084,34 @@ jobs:
           done
           rm -f "${HDRS}" "${BODY}"
           echo "[smoke] APK download check PASSED"
+
+      # AG-6 part 2: the Windows agent's installer and version JSON, the same way: exact
+      # URLs, the file's own bytes, the installer as a download, the JSON as JSON.
+      - name: Verify the Windows agent download
+        run: |
+          set -euo pipefail
+          BASE="http://localhost:${{ env.FRONTEND_TEST_PORT }}"
+          HDRS="${SMOKE_TMP}/smoke-agent.headers"; BODY="${SMOKE_TMP}/smoke-agent.body"
+          for q in "" "?v=smoke"; do
+            STATUS=$(curl -s -D "${HDRS}" -o "${BODY}" -w "%{http_code}" "${BASE}/download/gametracker-agent.exe${q}")
+            [ "${STATUS}" -eq 200 ] || { echo "[smoke] ERROR: /download/gametracker-agent.exe${q} answered ${STATUS}"; exit 1; }
+            printf 'MZ smoke-test stand-in, not an installer\n' | cmp - "${BODY}" || { echo "[smoke] ERROR: served installer bytes differ"; exit 1; }
+            grep -qi '^content-type: application/vnd.microsoft.portable-executable' "${HDRS}" || { echo "[smoke] ERROR: wrong installer Content-Type"; cat "${HDRS}"; exit 1; }
+            grep -qi '^content-disposition: attachment; filename="gametracker-agent.exe"' "${HDRS}" || { echo "[smoke] ERROR: installer not served as a download"; cat "${HDRS}"; exit 1; }
+            grep -qi '^x-content-type-options: nosniff' "${HDRS}" || { echo "[smoke] ERROR: nosniff missing"; exit 1; }
+          done
+          STATUS=$(curl -s -D "${HDRS}" -o "${BODY}" -w "%{http_code}" "${BASE}/download/gametracker-agent.json")
+          [ "${STATUS}" -eq 200 ] || { echo "[smoke] ERROR: /download/gametracker-agent.json answered ${STATUS}"; exit 1; }
+          grep -qi '^content-type: application/json' "${HDRS}" || { echo "[smoke] ERROR: the version JSON is not JSON"; cat "${HDRS}"; exit 1; }
+          grep -qi '^cache-control: no-cache' "${HDRS}" || { echo "[smoke] ERROR: the version JSON may be cached"; exit 1; }
+          ! grep -qi '^content-disposition' "${HDRS}" || { echo "[smoke] ERROR: the version JSON is served as a download"; exit 1; }
+          grep -q '"version":"0.2.1"' "${BODY}" || { echo "[smoke] ERROR: the version JSON is not the published one"; exit 1; }
+          for p in /download/gametracker-agent /download/gametracker-agent.zip /download/agent/gametracker-agent.exe; do
+            S=$(curl -o /dev/null -s -w "%{http_code}" "${BASE}${p}")
+            [ "${S}" -eq 404 ] || { echo "[smoke] ERROR: ${p} answered ${S}, expected 404"; exit 1; }
+          done
+          rm -f "${HDRS}" "${BODY}"
+          echo "[smoke] Windows agent download check PASSED"
 
       # Status history, against the real Postgres, inside the real backend container.
       #

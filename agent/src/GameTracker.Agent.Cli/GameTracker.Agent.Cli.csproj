@@ -7,6 +7,16 @@
     <AssemblyName>gt-agent</AssemblyName>
     <RootNamespace>GameTracker.Agent.Cli</RootNamespace>
   </PropertyGroup>
+  <!-- The installer's payload (AG-6 part 2): agent.yml publishes the window and gt-agent with
+       -p:AgentPublish=true into ONE self-contained folder, so the PC needs no .NET. The RID is
+       set here and not with -r, which would flow into Core's restore and break locked mode. -->
+  <PropertyGroup>
+    <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(AgentPublish)' == 'true'">
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+  </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\GameTracker.Agent.Core\GameTracker.Agent.Core.csproj" />
   </ItemGroup>

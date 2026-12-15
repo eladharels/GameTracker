@@ -7299,7 +7299,7 @@ p.computer-muted { margin: 0; }
   :is(.status-btn, .add-btn, .user-form button, .user-table button, .test-notification-btn,
       .save-settings-btn, .calendar-nav-btn, .back-btn, .pagination-btn):active:not(:disabled) { transform: none; }
 }
-.computer-section h3:focus-visible, .computer-title h2:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; border-radius: 4px; }
+.computer-section h3:focus-visible, .computer-title h2:focus-visible, .agent-download-title:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; border-radius: 4px; }
 
 /* ==========================================================================
    AG-6: an account's save-backup quota (User Management). Inside the shared
@@ -7320,3 +7320,26 @@ p.computer-muted { margin: 0; }
   .quota-actions > * { flex: 1 1 100%; }
   .quota-default-btn { margin-right: 0; }
 }
+
+/* Computers -> Download the Windows agent (AG-6 part 2). The card is the storage meter's;
+   the status line, button and note are My Account's Android App styles. */
+.agent-download { gap: 0.8rem; }
+.agent-download-head { display: flex; align-items: flex-start; gap: 0.9rem; }
+.agent-download-icon { font-size: 1.5rem; color: var(--color-fg-muted); margin-top: 0.15rem; flex: none; }
+.agent-download-title { margin: 0; font-size: 1.05rem; color: var(--color-fg); }
+.agent-download-desc { margin: 0.25rem 0 0; color: var(--color-fg-muted); font-size: 0.88rem; line-height: 1.5; }
+.agent-download .mobile-app-note strong { color: var(--color-fg); }
+.computer-pill--update {
+  /* Text in the foreground colour: the accent on its own tint fails AA for Violet and Blue. */
+  color: var(--color-fg);
+  text-decoration: none;
+  /* A link now: at least the WCAG 2.2 24px target. */
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding-block: 0.35rem;
+  border-color: color-mix(in srgb, var(--color-accent) 55%, transparent);
+  background: color-mix(in srgb, var(--color-accent) 10%, transparent);
+}
+.computer-pill--update:hover { background: color-mix(in srgb, var(--color-accent) 22%, transparent); }
+.computer-pill--update:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }

@@ -258,13 +258,17 @@ requests, or a private repository.
    sudo ./svc.sh uninstall
    sudo chown -R gha-runner:gha-runner /srv/actions-runner
    ```
-4. **The one host path a job writes to** outside its workspace: the published APK directory
-   (MOB-40). Give it to the runner and keep it world-readable, because nginx reads it
-   read-only:
+4. **The two host paths a job writes to** outside its workspace: the published APK directory
+   (MOB-40) and the Windows agent's installer directory (AG-6 part 2, written by
+   `agent.yml`'s `publish-agent`). Give both to the runner and keep them world-readable,
+   because nginx reads them read-only:
    ```bash
    sudo chown gha-runner:gha-runner /home/docker/gametracker/apk
    sudo chmod 755 /home/docker/gametracker/apk
    sudo chown gha-runner:gha-runner /home/docker/gametracker/apk/gametracker.apk 2>/dev/null || true
+   sudo mkdir -p /home/docker/gametracker/agent-download
+   sudo chown -R gha-runner:gha-runner /home/docker/gametracker/agent-download
+   sudo chmod 755 /home/docker/gametracker/agent-download
    ```
    Nothing else needs to change. Deploy only runs `docker compose`: the daemon reads the
    bind mounts in `/home/docker/gametracker/data`, the runner does not. The data directory
@@ -276,11 +280,13 @@ requests, or a private repository.
    ps -o user= -p "$(pgrep -f Runner.Listener)"     # must print gha-runner
    ```
 6. **Verify:** re-run the latest `main` workflow and the Android one, from GitHub ->
-   Actions -> Re-run all jobs. Then check four things:
+   Actions -> Re-run all jobs. Then check these:
    - every job is green;
    - the Android job's "Sign and publish" step logs `[android] published`;
    - `/download/gametracker.apk` still downloads;
-   - `ls -l /home/docker/gametracker/apk` shows `gha-runner`.
+   - `ls -l /home/docker/gametracker/apk` shows `gha-runner`;
+   - after the next agent change on `main`, the Windows agent job's "Check and publish the
+     installer" step logs `[agent] published`.
 7. **Optional clean-up**, once a week of runs is green:
    - Delete the old root-installed `/usr/local/bin/gitleaks` and `/usr/local/bin/trivy`.
      Nothing uses them now: the jobs put their own verified copies first on PATH.
@@ -292,6 +298,27 @@ requests, or a private repository.
 as `$SUDO_USER`, which under `sudo` is YOUR account, not root.
 
 Record the date under MOB-38 in `mobile/ROADMAP.md` when done.
+
+---
+
+## AG-6 part 2: when the Windows agent download stops updating
+
+`agent.yml`'s `publish-agent` writes `/home/docker/gametracker/agent-download/`. It publishes
+only from a push to `main` whose commit is still `main`'s head, and only a version not lower
+than the one published. Two ways it stalls, neither of which breaks anything already served:
+
+1. **The run number was reset** (the workflow file renamed or re-created, so `run_number`
+   starts again at 1): the job FAILS with "already published, newer than ...". Delete
+   `/home/docker/gametracker/agent-download/gametracker-agent.json` on the host and re-run the
+   failed run. Agents on the old, higher version will not offer the new one as an update;
+   see `agent/README.md` "Version recovery".
+2. **A later merge did not touch the agent** (`agent.yml` is path-filtered, so it does not
+   run), or ran first: the last agent change's run sees that its commit is no longer `main`'s
+   head and publishes nothing (a notice, not a failure). The download stays at the previous
+   version. Recovery: push any change under `agent/` (or to `agent.yml`) to `main`; its run
+   publishes from the new head. Re-running the old run does not help, for the same reason.
+
+Check what is published with `cat /home/docker/gametracker/agent-download/gametracker-agent.json`.
 
 ---
 

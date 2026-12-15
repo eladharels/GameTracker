@@ -134,10 +134,10 @@ the Android app not involved.
 
 - Built on **GitHub-hosted Windows runners**, never the production host. Published like the APK,
   at `/download/gametracker-agent.exe`.
-- **Updates are signed** (R6): a hash served by our own server cannot protect against that
-  server being compromised.
-- Code signing for SmartScreen is an owner decision (Azure Trusted Signing, about $10 a month);
-  unsigned, Windows SmartScreen warns on first run. R6's update signature is needed either way.
+- ~~**Updates are signed** (R6)~~ **Superseded by the owner's decision (AG-6 part 2, Option B):**
+  an installer, NO auto-update, no signing key and no paid code signing. SmartScreen's "More
+  info, Run anyway" once per new file is accepted. See "As built: AG-6 part 2" for why the
+  integrity that remains still holds, and the residual risk.
 
 ---
 
@@ -219,7 +219,10 @@ library access: **a rollback would be a privilege escalation.**
   checked again, links resolved, right before `restore --force`. That narrows the gap to the
   moment between that check and Ludusavi's write; it does not close it (see "As built").
 
-**R6 — Signed updates (blocking before AG-6, recorded now).**
+**R6 — Signed updates (blocking before AG-6, recorded now).** **SUPERSEDED (AG-6 part 2):**
+the owner chose Option B, an installer with no auto-update and no signing of any kind (the
+server is on their own network, and "not paying a dime"). What R6 asked for and what replaced
+it is in "As built: AG-6 part 2". The second and third bullets below were kept and built.
 - The installer and auto-update check a signature against a key built into the agent:
   Authenticode with a pinned publisher, or an Ed25519 key held in a GitHub-hosted environment.
   Downgrades are refused.
@@ -471,4 +474,101 @@ Every phase: CISO and Architect review; UI/UX for the web app and the agent wind
   game skipped with after-exit off, a game closed, one closed while offline). `agent.yml` turns
   them off for the existing steps, then runs a real scheduled pass (backdating the upgrade
   seed) and a restart that must not repeat it.
+
+## As built: AG-6 part 2 (the installer, Option B)
+
+The owner's decision, replacing R6: **an installer and NO auto-update.** No Ed25519 key, no
+Authenticode certificate, no paid code signing. The internal network is the deployment; a
+SmartScreen "More info, Run anyway" for each new download is accepted.
+
+- **The installer** (`src/GameTracker.Agent.Setup`, `GameTrackerAgentSetup.exe`, served as
+  `/download/gametracker-agent.exe`). One self-contained, single-file exe with the payload
+  embedded: the window and `gt-agent`, both self-contained (no .NET install on the PC), and
+  the pinned `ludusavi.exe`. No WiX or other installer toolkit: its newer releases carry a
+  maintenance fee, and the install is three renames and a registry key.
+  - **Per user, no administrator** (`asInvoker`): the program in
+    `%LOCALAPPDATA%\Programs\GameTracker Agent`, a Start Menu shortcut, and an "Installed apps"
+    entry under HKCU whose Uninstall runs `GameTrackerAgent.exe --uninstall`.
+  - **The data folder is never written**: `%LOCALAPPDATA%\GameTracker Agent` (pairing, token,
+    settings, log) is a separate folder, so an upgrade keeps everything. Uninstall removes it
+    only when asked (`--remove-data`, or "Yes" to the question).
+  - **Never under a running agent**: if an agent holds the data folder (`AgentLock`) or any
+    program from the install folder runs, it refuses and asks the person to quit the agent
+    (tray, Quit). It never kills it.
+  - **Never a downgrade**: a version older than the installed one is refused; the same version
+    again is a repair. Versions are `0.2.<agent.yml run number>`.
+  - **The payload is checked whole before it replaces anything**: every entry inside the
+    folder (no rooted path, drive, `..` or `.`), at most 5000 entries and 1 GiB COUNTED while
+    unpacking, the three programs present, `ludusavi.exe` equal to the pin the setup was
+    built with, and `version.txt` equal to the setup's own version (CI writes it from the same
+    run number as every `-p:AgentBuildNumber`, pinned in `test/runtime.test.js`), so a setup
+    cannot carry another build's programs. The swap is two renames in one parent; a failure
+    puts the old folder back, and if THAT fails the error says so, names where the previous
+    version is kept, and carries the original error. An install interrupted between the two
+    renames leaves only the `.old-*` copy: the next run moves it back before it tidies up,
+    never deletes it.
+  - **Versions are exactly three-part** (`0.2.<run number>`). The agent
+    (`UpdateCheck.IsThreePart`), the web page (`agentDownload.js`) and the publish job's regex
+    all refuse anything else, so their three comparisons (C#, JS, `sort -V`) cannot disagree
+    about `0.2` against `0.2.0`.
+  - Rules in `Install/Installer.cs` over `IInstallSystem`, unit-tested on Linux; the real
+    Windows half (`WindowsInstallSystem`) is driven end to end by agent.yml: install, the
+    INSTALLED window's `--self-test`, an upgrade from 0.2.0 that keeps `settings.json` byte for
+    byte, a downgrade (exit 10), a running agent (exit 11, for install and uninstall), a repair,
+    uninstall keeping the data, and uninstall with `--remove-data`.
+- **Publishing** (like the APK, MOB-40, and REV-11's split), three jobs:
+  - `build-installer` (GitHub-hosted) builds it and outputs its SHA-256. It runs NO npm, node,
+    backend or Postgres (CISO review): the end-to-end job runs `npm ci` and leaves the backend
+    running, and a compromised backend dependency there could otherwise rewrite the payload
+    before it is hashed. **The installer's trust base is the .NET SDK, the locked NuGet
+    packages and the Ludusavi pin, nothing else.** Ludusavi is hash-checked there, never run.
+  - `windows-agent` downloads that file, checks it against `build-installer`'s hash, and tests
+    it (below) before it starts its own backend.
+  - `publish-agent`, the one self-hosted job, `needs:` both, downloads the file, RECOMPUTES the
+    hash against `build-installer`'s output, publishes only main's head, FAILS on a version
+    lower than the published one (a reset run number is a fault, not a skip; recovery in
+    `agent/README.md`), renames the file and then a `{version, sha256}` JSON it writes itself
+    into `/home/docker/gametracker/agent-download`, and removes anything else there. It runs in
+    its own never-cancelled concurrency group, and main's runs queue rather than cancel, so a
+    cancel cannot land between the two renames. It never runs the file.
+  - The JSON's `sha256` is **informational**: the agent and the web page read only `version`.
+    It is served by the same server as the file, so it proves nothing a download does not
+    (below); it is there for a person who wants to compare by hand
+    (`Get-FileHash gametracker-agent.exe`). It is deliberately not shown on the Computers page,
+    where it would read as a check it is not. The frontend mounts that directory read-only; nginx serves exactly the two names.
+- **The update notice**: the window (on its 30 s tick, asking the server at most every 6 hours)
+  and `gt-agent status` (every time) read `/download/gametracker-agent.json` from the paired
+  server, through the agent's one HttpClient (https or loopback, no redirects), without a
+  token. A newer version shows "Version X is available. Download the installer and run it; your
+  pairing and settings are kept." with a Download button that OPENS THE BROWSER at the installer (`?v=<version>`, so a
+  browser's cached older copy is not what downloads). The agent never downloads, saves or
+  runs an installer. The Computers page offers the same download and marks a computer whose
+  agent is older than the published one.
+
+**Why integrity still holds, and what does not.**
+- The file a person downloads is the one CI built and tested: built on GitHub's runner from
+  the commit at main's head, its hash recomputed on the host before publishing, and the
+  publish job runs nothing it downloads. A pull request cannot publish (push-to-main only,
+  pinned in `test/runtime.test.js`).
+- Inside the installer, `ludusavi.exe` is checked against the pin compiled into it; the
+  installed agent checks it again on every run, as before.
+- Nothing is automatic: a newer version only changes words in a window. A person decides to
+  download and run it, as with any program.
+- **Residual risk, accepted by the owner:** the server is the root of trust. Anyone who
+  controls the GameTracker server can serve a malicious installer, and the notice would point
+  a person at it. The agent itself refuses plain HTTP to anything but loopback, so its notice
+  cannot be forged on the wire; but on an install run with `SESSION_COOKIE_INSECURE=1` (plain
+  HTTP on a LAN) the WEB page, and so the download a person clicks, is http, and anyone on
+  that path can swap the file.
+  A signature would have detected that; a hash served by the same server cannot. SmartScreen
+  warns on every unsigned file alike, so it does not tell a good one from a bad one either.
+  Mitigations that remain: the notice never runs anything, the server's own hardening, and
+  HTTPS in front of the server. Revisit (R6) if the server is ever exposed beyond the owner's
+  network or used by others.
+- **Residual risk: DLL search-order planting.** The setup is a single-file .NET app and is
+  usually run from Downloads, where a browser may have saved other files. A DLL planted there
+  under a name Windows looks up beside the program could load into the setup. .NET's
+  single-file host loads its own runtime from inside the bundle, which narrows this to the few
+  system DLLs Windows resolves early; it is not eliminated, and signing would not change it.
+  Mitigation: run the installer from a folder holding only it, as with any unsigned download.
 

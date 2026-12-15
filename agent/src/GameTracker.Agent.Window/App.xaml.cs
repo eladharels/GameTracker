@@ -34,6 +34,11 @@ internal sealed partial class App : Application, IDisposable
             Shutdown(SelfTest.Run(this, new System.IO.DirectoryInfo(args.SelfTest)));
             return;
         }
+        if (args.Uninstall)
+        {
+            Shutdown(Uninstall(args));
+            return;
+        }
 
         var files = new AgentFiles(args.DataDir ?? AgentFiles.DefaultRoot());
         var signalName = ShowSignalName(files.Root);
@@ -129,6 +134,42 @@ internal sealed partial class App : Application, IDisposable
     }
 
     private void Reveal() => _window?.Reveal();
+
+    /// <summary>Windows' "Uninstall" (AG-6 part 2). Refuses while the agent runs (it holds its
+    /// data folder); removes the program folder, the shortcut, start-with-Windows and the
+    /// uninstall entry; the data folder (pairing, settings, logs) only when asked. Exit 0 done,
+    /// 1 failed, 11 the agent is running, 13 cancelled.</summary>
+    private static int Uninstall(HostArgs args)
+    {
+        const string title = "Uninstall GameTracker Agent";
+        var quiet = args.Quiet;
+        if (!quiet && MessageBox.Show(StatusText.UninstallConfirm, title, MessageBoxButton.OKCancel, MessageBoxImage.Question,
+                MessageBoxResult.Cancel) != MessageBoxResult.OK)
+        {
+            return 13;
+        }
+        var removeData = args.RemoveData || (!quiet && MessageBox.Show(StatusText.UninstallDataQuestion, title, MessageBoxButton.YesNo,
+            MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes);
+        var dataRoot = args.DataDir ?? AgentFiles.DefaultRoot();
+        try
+        {
+            var outcome = GameTracker.Agent.Install.Installer.Uninstall(GameTracker.Agent.Install.InstallLayout.Default(),
+                new GameTracker.Agent.Install.WindowsInstallSystem(dataRoot), removeData ? dataRoot : null);
+            if (outcome == GameTracker.Agent.Install.UninstallOutcome.AgentRunning)
+            {
+                if (!quiet) MessageBox.Show(StatusText.UninstallRunning, title, MessageBoxButton.OK, MessageBoxImage.Warning);
+                return 11;
+            }
+            if (!quiet) MessageBox.Show(StatusText.UninstallDone, title, MessageBoxButton.OK, MessageBoxImage.Information);
+            return 0;
+        }
+        catch (Exception e) when (e is System.IO.IOException or UnauthorizedAccessException or InvalidOperationException
+            or System.Runtime.InteropServices.COMException)
+        {
+            if (!quiet) MessageBox.Show(StatusText.UninstallFailed(e.Message), title, MessageBoxButton.OK, MessageBoxImage.Error);
+            return 1;
+        }
+    }
 
     /// <summary>The window's lock was taken a moment before its show signal exists: a second
     /// launch in that gap retries briefly rather than read "another agent is running"
@@ -238,6 +279,18 @@ internal sealed partial class App : Application, IDisposable
                 FileName = folder.EndsWith(System.IO.Path.DirectorySeparatorChar) ? folder : folder + System.IO.Path.DirectorySeparatorChar,
                 UseShellExecute = true,
                 Verb = "open",
+            });
+        }
+
+        /// <summary>The browser, at the paired server's installer (AG-6 part 2). http(s) only:
+        /// the shell runs whatever a URI names, and this one is only ever a web page.</summary>
+        public void OpenUrl(Uri url)
+        {
+            if (url.Scheme != Uri.UriSchemeHttps && url.Scheme != Uri.UriSchemeHttp) return;
+            using var _ = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = url.AbsoluteUri,
+                UseShellExecute = true,
             });
         }
 

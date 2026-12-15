@@ -14,7 +14,11 @@
          and CI restores in locked mode, so a changed or substituted package fails the build. -->
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <RestoreLockedMode Condition="'$(CI)' == 'true'">true</RestoreLockedMode>
-    <Version>0.1.0</Version>
+    <!-- 0.2.<n>: agent.yml passes -p:AgentBuildNumber=<its run number> for the installer it
+         publishes, so every published build is a higher version than the last (the publish
+         refuses a lower one, and so does the installer). A local build is 0.2.0. -->
+    <AgentBuildNumber Condition="'$(AgentBuildNumber)' == ''">0</AgentBuildNumber>
+    <Version>0.2.$(AgentBuildNumber)</Version>
     <Company>GameTracker</Company>
     <Product>GameTracker Agent</Product>
   </PropertyGroup>

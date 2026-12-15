@@ -49,12 +49,13 @@ Severity: **P0** means fix first. After that, sections are ordered by impact.
 | FE — Frontend | 24 | 24 |
 | UP — Tidying & upkeep | 26 | 25 |
 | REV — Review, 2026-12 | 14 | 14 |
-| AG — Game-save agent | 7 | 4 |
-| **Total** | **110** | **105** |
+| AG — Game-save agent | 7 | 6 |
+| **Total** | **110** | **107** |
 
-AG-2b and AG-3 are built, shipped and deployed (PRs #36 to #40), and stay open only for the
-follow-ups listed under them. AG-5 (restore) is built and deployed; AG-6 part 1 (retention,
-quota, scheduled and after-exit backups) is built, part 2 (installer, signed updates) not started.
+AG-2b and AG-3 are built, shipped and deployed (PRs #36 to #40). AG-2b is closed; AG-3 stays
+open only for its one follow-up, pinning the .NET SDK CI builds with. AG-5 (restore) is built and deployed; AG-6 part 1 (retention,
+quota, scheduled and after-exit backups) and part 2 (the installer, Option B: no auto-update,
+no signing) are built.
 
 ---
 
@@ -2846,7 +2847,8 @@ in the plan.
     Put `LudusaviRunner` behind an interface and stub it (part 2's tests want that too), or
     add a `.cmd` stand-in.
     Done: `ILudusavi`, stubbed in the tests; nothing returns early on Windows any more.
-  - [ ] The installer (AG-6): self-contained single file, code-signed (R6).
+  - [x] The installer (AG-6 part 2): self-contained single file. NOT code-signed: the owner's
+    Option B (no signing, no auto-update) superseded R6.
 - [x] **Part 2: the WPF window and tray** (PR #40). `GameTrackerAgent.exe`, a second host over
   the same `AgentRuntime`/`AgentService`/`AgentSetup`: the top bar (state, its fix, server,
   account, heartbeat, versions), Overview, Games (search, status, Back up now), Activity,
@@ -3033,7 +3035,7 @@ The original notes:
     it with restore's other residual risks.
   - The content audit of the pinned manifest runs on EVERY move of the pin, not once.
 
-### [ ] AG-6 Automation: schedules, retention, quota, installer, auto-update
+### [x] AG-6 Automation: schedules, retention, quota, installer (no auto-update, Option B)
 
 **Part 1: server and web (built).**
 - **Retention.** Each computer keeps its newest 10 unpinned backups of a game.
@@ -3072,11 +3074,22 @@ after-exit backups, both settings in the window and the CLI. See agent/PLAN.md "
 AG-6 part 1".
 - [x] Follow-up (Architect N6), done: `Automation/BackupAutomation.cs` over a narrow `IAutomationHost`; AgentService keeps the gate, the loop, the commands and the one backup loop. Was: split the automation orchestration (the passes, the schedule and process bookkeeping, the backoff) out of `AgentService` into its own class.
 - [x] Follow-up (CISO, c07b23d note 1), done agent-side, no server change: a cut-short scheduled pass resumes from the game it stopped on (in memory per period and schedule; a restart starts over). Was: an account with >500 backups AND well over ~120 games whose last backup is older than the newest 500 can spend `saveTransferLimit` on per-game list checks every pass, so games late in the list are never reached. Fix: a server check taking several backup ids at once, or resume a cut-short pass from the game it stopped on.
+- [ ] Follow-up (manifest pin): the agent downloads the pinned manifest from raw.githubusercontent.com at a commit upstream no longer references (the `data` branch is squashed on every update). GitHub still serves it, but nothing guarantees that forever; if it stops, scans and backups fail. Fix: ship the verified manifest inside the installer's payload (about 2.4 MB compressed) and download only when a newer pin is wanted.
 
-**Part 2: not started.** A self-contained installer, and signed auto-update (R6).
-- **Needs the owner:** an Ed25519 signing key held as a secret of a GitHub-hosted
-  environment, or an Authenticode certificate. Code signing for SmartScreen (about $10 a
-  month) is a separate decision.
+**Part 2: built, as the owner's Option B** (an installer and NO auto-update; no signing key
+and no paid code signing, so R6 is superseded; SmartScreen's "Run anyway" once is accepted).
+See agent/PLAN.md "As built: AG-6 part 2".
+- `GameTrackerAgentSetup.exe`: per user, no administrator, self-contained, Start Menu
+  shortcut, HKCU uninstall entry; the data folder (pairing, settings) is never touched by an
+  upgrade and removed by uninstall only when asked; a downgrade or a running agent is refused.
+- Built and tested on GitHub-hosted Windows (install, the installed window's self-test,
+  upgrade keeping the data, downgrade and running-agent refusals, uninstall). On main,
+  `publish-agent` (self-hosted, push only) recomputes the hash and publishes it with a
+  `{version, sha256}` JSON at `/download/gametracker-agent.{exe,json}`; never executed there.
+- The window and `gt-agent status` say when a newer version is published, with a button that
+  opens the browser; the Computers page has the download and a per-computer "Update available".
+- Residual (owner-accepted): the server is the root of trust; a compromised server could serve
+  a malicious installer that nothing would detect.
 
 ## Suggested order of work
 

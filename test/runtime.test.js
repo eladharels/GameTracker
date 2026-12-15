@@ -391,9 +391,14 @@ check('the Windows agent workflow is GitHub-hosted and checks the Ludusavi pins 
   assert.deepStrictEqual(wf.permissions, { contents: 'read' }, `${f} asks for more than read access`);
   const text = fs.readFileSync(path.join(WORKFLOW_DIR, f), 'utf8');
   assert.ok(!/secrets\.|git push|environment:/.test(text), `${f} can reach a secret or push`);
+  // Every job is GitHub-hosted Windows, but ONE: publish-agent (AG-6 part 2), which copies the
+  // tested installer onto this host. It checks out nothing and runs nothing it downloads, and
+  // it runs only on a push to main after windows-agent (its own check is below).
   for (const [name, job] of Object.entries(wf.jobs)) {
+    if (name === 'publish-agent') continue;
     assert.strictEqual(job['runs-on'], 'windows-latest', `${f} / ${name} does not run on GitHub-hosted Windows`);
   }
+  assert.deepStrictEqual(Object.keys(wf.jobs), ['build-installer', 'windows-agent', 'publish-agent'], `${f} has a job other than build-installer, windows-agent and publish-agent`);
   const pin = JSON.parse(fs.readFileSync(path.join(ROOT, 'agent/ludusavi.json'), 'utf8'));
   // Not the all-zero placeholder an upgrade uses on its branch: that must never merge
   // (CISO review, AG-3 part 1). The agent refuses it too (LudusaviPin.IsSha256).
@@ -401,7 +406,9 @@ check('the Windows agent workflow is GitHub-hosted and checks the Ludusavi pins 
     assert.ok(/^[0-9a-f]{64}$/.test(pin[k]) && /[1-9a-f]/.test(pin[k]), `agent/ludusavi.json ${k} is not a real SHA-256`);
   }
   const job = wf.jobs['windows-agent'];
-  assert.strictEqual(job.env.LUDUSAVI_ZIP_SHA256, pin.zipSha256, `${f}'s LUDUSAVI_ZIP_SHA256 is not agent/ludusavi.json's zipSha256`);
+  for (const name of ['windows-agent', 'build-installer']) {
+    assert.strictEqual(wf.jobs[name].env.LUDUSAVI_ZIP_SHA256, pin.zipSha256, `${f} / ${name}'s LUDUSAVI_ZIP_SHA256 is not agent/ludusavi.json's zipSha256`);
+  }
   const run = job.steps.map(stepRun).join('\n');
   assert.ok(/exeSha256/.test(run) && /ludusavi\.exe does not match/.test(run), `${f} does not check the exe against its pin`);
   // The manifest (CISO, before AG-5): one commit of the official repository and the file's
@@ -423,6 +430,11 @@ check('the Windows agent workflow is GitHub-hosted and checks the Ludusavi pins 
   const ancestor = run.indexOf('merge-base --is-ancestor "${COMMIT}" FETCH_HEAD');
   assert.ok(ancestor >= 0 && /fetch -q --filter=\S+ https:\/\/github\.com\/mtkennerly\/ludusavi-manifest\.git data\b/.test(run),
     `${f} does not check that the manifest commit is on ludusavi-manifest's data branch`);
+  // Upstream squashes the data branch on every update, so the ancestry check runs when the
+  // pin CHANGES and is skipped only for a pin equal to the base commit's (no base = checked).
+  const skip = run.indexOf('if [ -n "${PINNED_BEFORE}" ] && [ "${PINNED_BEFORE}" = "${COMMIT}" ]; then');
+  assert.ok(skip >= 0 && skip < ancestor && /BASE_SHA: \$\{\{ github\.event\.pull_request\.base\.sha \|\| github\.event\.before \}\}/.test(text),
+    `${f} skips the manifest ancestry check other than for an unchanged pin`);
   const download = run.indexOf('-o "${M}/manifest.yaml" "${URL}"');
   assert.ok(download > ancestor, `${f} downloads the manifest before checking its commit`);
   // The manifest's curls follow no redirect and speak only https (CISO N8).
@@ -746,9 +758,11 @@ check('android.yml publishes exactly one signed APK, from main only, served at /
   // Served: the production frontend mounts THAT directory read-only, the smoke stack mounts the
   // same container path, and nginx serves exactly that one name there and 404s the rest.
   const prod = yaml.load(fs.readFileSync(path.join(ROOT, 'docker-compose.yaml'), 'utf8')).services.frontend.volumes || [];
-  assert.deepStrictEqual(prod, [`${dir}:/usr/share/nginx/apk:ro`], 'the production frontend does not mount the APK directory read-only (and nothing else)');
+  // Exactly two read-only directories: this one and the Windows agent's (AG-6 part 2, pinned below).
+  assert.deepStrictEqual(prod, [`${dir}:/usr/share/nginx/apk:ro`, '/home/docker/gametracker/agent-download:/usr/share/nginx/agent:ro'],
+    'the production frontend does not mount the APK directory read-only (and only the two download directories)');
   const test = yaml.load(fs.readFileSync(path.join(ROOT, 'docker-compose.test.yml'), 'utf8')).services.frontend.volumes || [];
-  assert.ok(test.length === 1 && /\/apk:\/usr\/share\/nginx\/apk:ro$/.test(test[0]), 'the smoke stack does not mount the APK like production');
+  assert.ok(test.length === 2 && /\/apk:\/usr\/share\/nginx\/apk:ro$/.test(test[0]), 'the smoke stack does not mount the APK like production');
   const nginx = fs.readFileSync(path.join(ROOT, 'frontend/nginx.conf'), 'utf8').replace(/^\s*#.*$/gm, '');
   const loc = new RegExp(`location = /download/${name.replace('.', '\\.')} \\{([\\s\\S]*?)\\n  \\}`).exec(nginx);
   assert.ok(loc, 'nginx has no exact location for the APK');
@@ -761,6 +775,114 @@ check('android.yml publishes exactly one signed APK, from main only, served at /
   assert.ok(!/Content-Disposition[^;\n]*;[^\n]*\balways;/.test(loc[1]), 'Content-Disposition is sent on the 404 too (`always`)');
   const smoke = loadWorkflow('docker-build-deploy.yml').jobs['smoke-test'].steps.map(stepRun).join('\n');
   assert.ok(/\/download\/gametracker\.apk/.test(smoke), 'the smoke test does not fetch the APK URL');
+});
+
+// AG-6 part 2 (the owner's Option B): the Windows installer is built and tested on GitHub's
+// Windows runner and copied onto this host by ONE self-hosted job, like the APK (MOB-40). Each
+// property below fails silently: a PR that publishes, a host that runs the file, a JSON the
+// artifact wrote, a re-run that publishes an older build over a newer one.
+check('agent.yml publishes exactly one tested installer, from main only, never run on this host', () => {
+  const yaml = require('js-yaml');
+  const wf = loadWorkflow('agent.yml');
+  const build = wf.jobs['build-installer'];
+  const tested = wf.jobs['windows-agent'];
+  const pub = wf.jobs['publish-agent'];
+  assert.ok(pub && build, 'agent.yml has no publish-agent or build-installer job');
+  assert.strictEqual(pub.if, "github.event_name == 'push' && github.ref == 'refs/heads/main'", 'the installer can be published by a pull request');
+  assert.deepStrictEqual(pub.needs, ['build-installer', 'windows-agent'], 'the installer can be published before it was built and tested');
+  // A cancel between the installer's rename and the JSON's would leave them disagreeing (CISO).
+  assert.deepStrictEqual(pub.concurrency, { group: 'agent-publish', 'cancel-in-progress': false }, 'publish-agent can be cancelled mid-publish');
+  assert.strictEqual(wf.concurrency['cancel-in-progress'], "${{ github.event_name == 'pull_request' }}", 'a newer main run can cancel a publishing one');
+  assert.strictEqual(pub['runs-on'], 'self-hosted');
+  const { AGENT_PUBLISH_DIR: dir, AGENT_EXE_NAME: exe, AGENT_JSON_NAME: json } = pub.env;
+  assert.strictEqual(dir, '/home/docker/gametracker/agent-download', 'AGENT_PUBLISH_DIR changed');
+  assert.ok(exe === 'gametracker-agent.exe' && json === 'gametracker-agent.json', 'AGENT_EXE_NAME / AGENT_JSON_NAME changed');
+  // The hash and version come from build-installer, the job with no npm and no backend
+  // (CISO): windows-agent runs `npm ci` and the backend, and could rewrite the file there.
+  assert.strictEqual(pub.env.AGENT_SHA256, '${{ needs.build-installer.outputs.sha256 }}', 'the hash does not come from build-installer');
+  assert.strictEqual(pub.env.AGENT_VERSION, '${{ needs.build-installer.outputs.version }}', 'the version does not come from build-installer');
+  assert.ok(!tested.outputs, 'windows-agent hands something to publish-agent');
+  // Nothing of the repository, and nothing it downloaded, runs here.
+  const uses = pub.steps.filter((st) => st.uses).map((st) => st.uses.split('@')[0]);
+  assert.deepStrictEqual(uses, ['actions/download-artifact'], 'publish-agent uses an action other than download-artifact (a checkout runs repo code here)');
+  const r = pub.steps.map(stepRun).join('\n');
+  assert.ok(!/chmod \+x|wine|docker run|\$\{IN\}"?\s*(--|$)|\bnode\b|\bnpm\b/m.test(r), 'publish-agent may execute the installer or repository code');
+  // Recomputed against the job output, then only main's head, never a lower version.
+  const check = r.indexOf('echo "${AGENT_SHA256}  ${IN}" | sha256sum -c -');
+  const lsr = r.indexOf('git ls-remote'), mvAt = r.indexOf('mv -f -T');
+  assert.ok(check >= 0 && check < mvAt, 'the installer is published without recomputing its hash');
+  assert.ok(lsr >= 0 && lsr < mvAt && /"\$\{HEAD_SHA\}" != "\$\{GITHUB_SHA\}"/.test(r), 'a re-run of an old commit can publish');
+  assert.ok(/sort -V/.test(r) && r.indexOf('sort -V') < mvAt, 'an older installer can be published over a newer one');
+  // ...and an older version at main's head FAILS (Architect): a reset run number is a fault.
+  assert.ok(/sort -V[^\n]*\n(?:[^\n]*\n){0,2}?\s*echo "::error::[^\n]*\n\s*exit 1\n/.test(r), 'an older version at main\'s head does not fail the publish');
+  assert.ok(r.includes("grep -Eq '^[0-9]{1,9}\\.[0-9]{1,9}\\.[0-9]{1,9}$'"), 'the published version is not checked to be exactly three-part');
+  assert.ok(!/\|\s*head\b/.test(r), 'a pipeline in the publish step ends early with head (SIGPIPE under pipefail)');
+  assert.ok(/\[ ! -L "\$\{AGENT_PUBLISH_DIR\}" \]/.test(r), 'the publish directory may be a symlink');
+  // The JSON is written by the host from the checked values; the installer lands before it.
+  assert.ok(/printf '\{"version":"%s","sha256":"%s"\}\\n' "\$\{AGENT_VERSION\}" "\$\{AGENT_SHA256\}"/.test(r), 'the version JSON is not written from the checked values');
+  const mvExe = r.indexOf('mv -f -T "${INCOMING}" "${AGENT_PUBLISH_DIR}/${AGENT_EXE_NAME}"');
+  const mvJson = r.indexOf('mv -f -T "${INCOMING_JSON}" "${PUBLISHED_JSON}"');
+  const prune = r.indexOf('find "${AGENT_PUBLISH_DIR}" -mindepth 1 -maxdepth 1 ! -name "${AGENT_EXE_NAME}" ! -name "${AGENT_JSON_NAME}" -exec rm -rf {} +');
+  assert.ok(mvExe >= 0 && mvJson > mvExe && prune > mvJson, 'the installer and its JSON are not published as two atomic renames, installer first, then pruned');
+  // build-installer: nothing but the .NET SDK, locked packages and the Ludusavi pin. No npm,
+  // no node, no backend; its only actions are checkout and upload-artifact (CISO).
+  const b = build.steps.map(stepRun).join('\n');
+  assert.ok(!/\bnpm\b|\bnode\b|index\.js|postgres|psql/i.test(b), 'build-installer runs npm, node, the backend or Postgres');
+  assert.deepStrictEqual([...new Set(build.steps.filter((st) => st.uses).map((st) => st.uses.split('@')[0]))],
+    ['actions/checkout', 'actions/upload-artifact'], 'build-installer uses an action other than checkout and upload-artifact');
+  assert.strictEqual(build['runs-on'], 'windows-latest');
+  assert.ok(/ludusavi\.exe does not match agent\/ludusavi\.json exeSha256/.test(b), 'build-installer does not check ludusavi.exe against its pin');
+  assert.ok(!/\$\{LUDUSAVI_EXE\}"?\s+(--|[a-z])/m.test(b), 'build-installer runs Ludusavi');
+  // ONE build number for every part, and the payload's version.txt from the same number,
+  // which the setup checks against its own version (Architect).
+  const numbered = b.match(/dotnet publish src\/GameTracker\.Agent\.(Cli|Window|Setup)\b[^\n]*-p:AgentBuildNumber="\$\{GITHUB_RUN_NUMBER\}"/g) || [];
+  assert.deepStrictEqual(numbered.map((l) => /Agent\.(\w+)/.exec(l)[1]), ['Cli', 'Window', 'Setup'], 'the payload and the setup are not built with the same build number');
+  assert.ok(/printf '0\.2\.%s\\n' "\$\{GITHUB_RUN_NUMBER\}" > "\$\{I\}\/payload\/version\.txt"/.test(b), 'version.txt is not written from the build number');
+  assert.ok(b.indexOf("printf '0.2.%s") < b.indexOf('zipdir "${I}/payload.zip"'), 'version.txt is written after the payload is zipped');
+  // Tested on Windows BEFORE it is handed over: the downloaded file checked against the hash,
+  // then installed, the installed window self-tested, an upgrade keeping the data, a
+  // downgrade and a running agent refused, uninstalled -- before the backend starts.
+  assert.strictEqual(tested.needs, 'build-installer', 'windows-agent does not test build-installer\'s file');
+  const t = tested.steps.map(stepRun).join('\n');
+  const verify = t.indexOf('echo "${EXPECTED}  ${I}/gametracker-agent.exe" | sha256sum -c -');
+  const installAt = tested.steps.findIndex((st) => st.name === 'Install, upgrade, refuse, uninstall');
+  const e2eAt = tested.steps.findIndex((st) => /^End-to-end/.test(st.name || ''));
+  assert.ok(verify >= 0 && verify < t.indexOf('setup "${NEW}"'), 'windows-agent installs a file it did not check against build-installer\'s hash');
+  assert.ok(installAt >= 0 && e2eAt > installAt, 'the installer is tested after the backend has started on the runner');
+  for (const [what, re] of [
+    ['an upgrade keeps the data folder', /test "\$\(sha256sum < "\$\{DATA\}\/settings\.json"\)" = "\$\{BEFORE\}"/],
+    ['the installed window is self-tested', /"\$\{INST\}\/GameTrackerAgent\.exe" --self-test/],
+    ['a downgrade is refused', /test "\$\(setup "\$\{OLD\}"\)" = "10"/],
+    ['a running agent is refused', /test "\$\{CODE\}" = "11"/],
+    ['uninstall removes the program', /gone "\$\{INST\}"/],
+    ['uninstall keeps the data', /test -f "\$\{DATA\}\/settings\.json" && test -f "\$\{DATA\}\/upgrade-marker\.txt"/],
+  ]) assert.ok(re.test(t), `agent.yml does not check that ${what}`);
+  const hash = build.steps.find((st) => st.id === 'hash');
+  assert.ok(hash && build.outputs.sha256 === '${{ steps.hash.outputs.sha256 }}', 'build-installer does not hand over the hash it computed');
+  assert.ok(build.steps.some((st) => String(st.uses || '').startsWith('actions/upload-artifact@') && st.with.name === 'gametracker-agent-installer'),
+    'build-installer does not upload the installer');
+  // Served: read-only in both stacks, exact nginx locations, smoke-tested.
+  const prod = yaml.load(fs.readFileSync(path.join(ROOT, 'docker-compose.yaml'), 'utf8')).services.frontend.volumes || [];
+  assert.ok(prod.includes(`${dir}:/usr/share/nginx/agent:ro`), 'the production frontend does not mount the agent directory read-only');
+  const test = yaml.load(fs.readFileSync(path.join(ROOT, 'docker-compose.test.yml'), 'utf8')).services.frontend.volumes || [];
+  assert.ok(test.some((v) => /\/agent-download:\/usr\/share\/nginx\/agent:ro$/.test(v)), 'the smoke stack does not mount the agent directory like production');
+  const nginx = fs.readFileSync(path.join(ROOT, 'frontend/nginx.conf'), 'utf8').replace(/^\s*#.*$/gm, '');
+  for (const [name, type, download] of [[exe, 'application/vnd.microsoft.portable-executable', true], [json, 'application/json', false]]) {
+    const loc = new RegExp(`location = /download/${name.replace('.', '\\.')} \\{([\\s\\S]*?)\\n  \\}`).exec(nginx);
+    assert.ok(loc, `nginx has no exact location for ${name}`);
+    assert.ok(loc[1].includes(`alias /usr/share/nginx/agent/${name};`), `nginx serves some other file at /download/${name}`);
+    for (const h of [type, 'nosniff', "default-src 'none'", 'X-Frame-Options', 'Permissions-Policy', 'no-cache']) {
+      assert.ok(loc[1].includes(h), `/download/${name} lost ${h}`);
+    }
+    assert.strictEqual(loc[1].includes('Content-Disposition'), download, `/download/${name}: Content-Disposition is ${download ? 'missing' : 'present'}`);
+    assert.ok(!/Content-Disposition[^;\n]*;[^\n]*\balways;/.test(loc[1]), `/download/${name}: Content-Disposition is sent on the 404 too`);
+  }
+  const smoke = loadWorkflow('docker-build-deploy.yml').jobs['smoke-test'].steps.map(stepRun).join('\n');
+  assert.ok(/\/download\/gametracker-agent\.exe/.test(smoke) && /\/download\/gametracker-agent\.json/.test(smoke), 'the smoke test does not fetch the agent URLs');
+  // The agent reads the SAME two names (UpdateCheck.cs), and never runs an installer.
+  const uc = fs.readFileSync(path.join(ROOT, 'agent/src/GameTracker.Agent.Core/Updates/UpdateCheck.cs'), 'utf8');
+  assert.ok(uc.includes(`"download/${json}"`) && uc.includes(`"download/${exe}"`), 'UpdateCheck.cs reads other names than the ones published');
+  assert.ok(!/Process\.Start|File\.Write|WriteAllBytes/.test(uc), 'the update check may save or run a file');
 });
 
 // The Android app's critical security fixes (mobile/ROADMAP.md MOB-1, MOB-2, MOB-4), pinned

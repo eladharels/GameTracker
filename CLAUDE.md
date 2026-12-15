@@ -39,9 +39,11 @@ GameTracker is a self-hosted, multi-user **game library management web applicati
 ### Windows agent (`agent/`, ROADMAP AG-3)
 - **.NET 10** (LTS, supported to 2028-11-14), C#. .NET 8 was NOT used: its support ended on
   2026-11-10. Retarget before 2028-11, as `MIN_SUPPORTED_MAJOR` is for Node
-- Core library + two hosts over the SAME `AgentRuntime`/`AgentService`/`AgentSetup` (never a
-  second copy of their rules): the `gt-agent` CLI and `GameTrackerAgent.exe`, the WPF window +
-  tray (AG-3 part 2). The window's words are `Presentation/StatusText.cs` and its colours
+- Core library + three hosts over the SAME `AgentRuntime`/`AgentService`/`AgentSetup` and
+  `Install/` (never a second copy of their rules): the `gt-agent` CLI; `GameTrackerAgent.exe`,
+  the WPF window + tray (AG-3 part 2), which also hosts `--uninstall`; and
+  `GameTrackerAgentSetup.exe`, the installer (AG-6 part 2), a thin host over `Core/Install`.
+  No auto-update: the agent only SAYS a newer installer exists and opens the browser. The window's words are `Presentation/StatusText.cs` and its colours
   `Presentation/Palette.cs` in Core, unit-tested on Linux (WCAG contrast for every accent);
   the WPF project only renders, and `Theme.cs` emits Palette's values, never its own copies.
   The six accents equal the web's `ACCENT_PRESETS` (runtime.test.js). One agent per data
@@ -66,6 +68,18 @@ GameTracker is a self-hosted, multi-user **game library management web applicati
   `apksigner` alone; `aapt2`/`zipalign` parse build output in a container WITHOUT the key.
   Not gated on this pipeline's checks (one runner; recorded in MOB-40). Signing key setup:
   `OPERATOR_RUNBOOK.md`
+- **Windows agent installer** (AG-6 part 2, the owner's Option B: an installer, NO auto-update,
+  no signing): `https://<host>/download/gametracker-agent.exe` plus
+  `/download/gametracker-agent.json` (`{version, sha256}`), public. Both in
+  `/home/docker/gametracker/agent-download/`, written only by `agent.yml`'s `publish-agent`
+  (the one self-hosted job there: push to main only, `needs:` `build-installer` and the Windows
+  test job, recomputes the hash `build-installer` output, main's head only, a lower version
+  FAILS, atomic renames in its own never-cancelled concurrency group, everything else deleted;
+  it NEVER executes the file). The installer is built in `build-installer`, a job with no
+  npm, no backend and no Postgres: its trust base is the .NET SDK, the locked NuGet packages
+  and the Ludusavi pin. The agent reads the JSON only to SAY a newer version exists.
+- **The frontend has TWO read-only directory mounts**, the APK's and the agent installer's,
+  and nothing else (`test/runtime.test.js` pins the exact list in both compose files)
 - **Persistent volumes**: `gametracker-pgdata` (named volume, Postgres data), settings.json, sent_notifications.json
   (**obsolete** since migration 006 moved the reminder log into Postgres; still mounted for one release so a
   rollback to the previous image finds it — remove the mount in the release after)
@@ -353,7 +367,10 @@ GameTracker/
 │   │                               #   AND the Windows agent: agent.yml GitHub-hosted with its
 │   │                               #   pins (Ludusavi zip/exe, the manifest and its ancestor
 │   │                               #   check), the .NET floor, and the window's six accents
-│   │                               #   equal to App.jsx's ACCENT_PRESETS
+│   │                               #   equal to App.jsx's ACCENT_PRESETS; and its ONE
+│   │                               #   self-hosted job, publish-agent (AG-6 part 2), pinned
+│   │                               #   like the APK's publish, taking its hash from
+│   │                               #   build-installer (no npm/node there, pinned too)
 │   ├── api-surface.test.js         # Enforced route + authorization inventory. Walks the LIVE
 │   │                               #   Express router and asserts every route's auth tier.
 │   │                               #   Adding a route without recording its tier FAILS CI
@@ -465,8 +482,9 @@ GameTracker/
 │                                   #   android.yml's packages) and prints it to
 │                                   #   the log. Commits nothing; a person reviews and pushes. Never
 │                                   #   the production host (runtime.test.js)
-│   └── agent.yml                   # The Windows agent: GitHub-hosted windows-latest ONLY, never
-│                                   #   the production host (it downloads and RUNS Ludusavi).
+│   └── agent.yml                   # The Windows agent: GitHub-hosted windows-latest, never
+│                                   #   the production host (it downloads and RUNS Ludusavi),
+│                                   #   EXCEPT publish-agent (below), which runs nothing.
 │                                   #   Read-only, no secrets, never a deploy dependency. Builds
 │                                   #   and unit-tests agent/, self-tests the window, checks the Ludusavi zip pin (and
 │                                   #   GitHub's own asset digest) BEFORE extracting and the exe
@@ -482,7 +500,15 @@ GameTracker/
 │                                   #   The pin step also runs the manifest AUDIT on the verified
 │                                   #   file: a report, not a gate (the agent's drop enforces).
 │                                   #   The manifest pin: commit on the official `data` branch
-│                                   #   (checked first), then the hash; no redirects, https only
+│                                   #   (checked first), then the hash; no redirects, https only.
+│                                   #   AG-6 part 2: `build-installer` (NO npm, node, backend or
+│                                   #   Postgres) builds the INSTALLER and outputs its hash;
+│                                   #   windows-agent checks the downloaded file against it, installs
+│                                   #   it, self-tests the installed window, upgrades over it (the
+│                                   #   data folder must survive), refuses a downgrade (exit 10) and
+│                                   #   a running agent (11), uninstalls -- before its backend
+│                                   #   starts. publish-agent (self-hosted, push only) recomputes
+│                                   #   build-installer's hash and publishes it, never runs it
 ├── .github/scripts/
 │   └── wait-stack-healthy.sh       # The deploy's AND the rollback's health gate: every
 │                                   #   compose service healthy, then / and /api/health
@@ -561,7 +587,8 @@ GameTracker/
 │   │   │   ├── LibraryPage.jsx         #   the library; LibraryPage.test.jsx pins FE-1/5/6/23/24
 │   │   │   ├── CalendarPage.jsx        #   release calendar
 │   │   │   ├── AccountPage.jsx         #   My Account: channels, reminders, API tokens
-│   │   │   └── ComputersPage.jsx       #   paired computers, their games, requests (AG-4)
+│   │   │   └── ComputersPage.jsx       #   paired computers, their games, requests (AG-4); the
+│   │   │                               #   installer download and "Update available" (AG-6 part 2)
 │   │   ├── agentText.js            # The Computers page's words: sizes, "ago", request states
 │   │   ├── RestorePanel.jsx        # AG-5: the inline "restore this backup?" in the game dialog.
 │   │   │                           #   The server's restore-summary is the ONLY confirmation (R9)
@@ -588,6 +615,10 @@ GameTracker/
 │   │   │                           #   MOB-46): Cloudflare rewrites the APK's no-cache to a
 │   │   │                           #   4-hour browser cache, which served phones OLD builds
 │   │   ├── apkLink.js              # APK_PATH and the ?v=<ETag> download address (MOB-46)
+│   │   ├── AgentDownloadSection.jsx # Computers -> "Download the Windows agent" (AG-6 part 2):
+│   │   │                           #   MobileAppSection's HEAD check and ?v=<ETag> link, the
+│   │   │                           #   SmartScreen line, and the published version for each
+│   │   │                           #   computer's "Update available" (agentDownload.js)
 │   │   ├── main.jsx                # React entry point
 │   │   ├── index.css               # Reset + document-level defaults (App.css is the theme)
 │   │   ├── contexts/
@@ -655,7 +686,16 @@ GameTracker/
 │   ├── src/GameTracker.Agent.Cli   # gt-agent: a thin host. Exit 0 ok, 1 failed, 2 usage, 3 not paired
 │   ├── src/GameTracker.Agent.Window # GameTrackerAgent.exe: WPF window + tray over AgentRuntime.
 │   │                               #   --self-test renders it over sample data and fails on any
-│   │                               #   binding error (agent.yml prints the screens as PNGs)
+│   │                               #   binding error (agent.yml prints the screens as PNGs).
+│   │                               #   --uninstall [--quiet] [--remove-data]: Windows' uninstaller
+│   ├── src/GameTracker.Agent.Setup # AG-6 part 2: GameTrackerAgentSetup.exe, the installer (a
+│   │                               #   thin host over Core/Install). Per user, no admin, payload
+│   │                               #   embedded (self-contained window + CLI + pinned Ludusavi,
+│   │                               #   re-checked against the pin). Never a downgrade, never under
+│   │                               #   a running agent, never writes the data folder. Core/Updates
+│   │                               #   reads /download/gametracker-agent.json and only SAYS a newer
+│   │                               #   version exists (window banner, gt-agent status); the button
+│   │                               #   opens the browser. The agent never downloads or runs one
 │   ├── tests/                      # xunit: no network, registry or Ludusavi. `cd agent && dotnet test`
 │   ├── ludusavi.json               # THE Ludusavi pin (version, URL, zip + exe SHA-256). The
 │   │                               #   all-zero placeholder is refused by the agent and the tests
@@ -1535,6 +1575,12 @@ cleanup-pr-images  (needs: build-images + the 3 Trivy jobs + smoke-test + deploy
 
 > **The Windows agent job (`agent.yml`) is the one workflow that runs a third-party binary on
 > purpose (Ludusavi), so it runs on GitHub-hosted `windows-latest` and NEVER on this host.**
+> **The one exception is `publish-agent` (AG-6 part 2)**, a second job that runs here only on
+> a push to main, after `build-installer` built the installer and `windows-agent` tested it:
+> no checkout, only `download-artifact`, the hash recomputed against `build-installer`'s
+> output (never `windows-agent`'s: that job runs `npm ci` and the backend), main's head only,
+> a lower version fails, its own non-cancelling concurrency group, and it never executes the
+> file (`runtime.test.js` pins each of these, and that `build-installer` has no npm or node).
 > `test/runtime.test.js` pins that, plus `permissions: contents: read`, no `secrets.`, and its
 > `LUDUSAVI_ZIP_SHA256` equal to `agent/ludusavi.json` (neither may be the zero placeholder),
 > the manifest pin's commit checked to be on `mtkennerly/ludusavi-manifest`'s `data` branch
@@ -1621,7 +1667,7 @@ cleanup-pr-images  (needs: build-images + the 3 Trivy jobs + smoke-test + deploy
 | Vite build | `frontend-quality` | Build failure |
 | `npm test` | `frontend-quality` | Any failed assertion in `test/helpers.test.js`, `test/runtime.test.js`, `test/api-surface.test.js`, `test/api-contract.test.js` or `test/openapi.test.js` |
 | ESLint (backend) | `frontend-quality` | Any error from `eslint.config.mjs`. **`no-undef` is the one that earns its keep**: a refactor deleted two `const` declarations whose every reference sat inside a try/catch, and the DRM cache silently stopped working for a whole deploy cycle |
-| Smoke test | `smoke-test` | Backend health ≠ 200, frontend ≠ 200, the MCP `initialize` handshake not returning a RESULT, an unauthenticated `/api/user/:u/stats` answering anything but 401, any of the ten `test/integration/` suites failing against the real Postgres, or the end-to-end check with a REAL library-scoped PAT minted in the stack (v2 401/read/write, MCP `whoami` through to the backend) failing (UP-7), or `/download/gametracker.apk` not served as that exact file with its download headers while other `/download/` paths are not 404 (MOB-40). Scratch files live in a per-run `mktemp -d` (`SMOKE_TMP`), never a fixed `/tmp` path on this production host |
+| Smoke test | `smoke-test` | Backend health ≠ 200, frontend ≠ 200, the MCP `initialize` handshake not returning a RESULT, an unauthenticated `/api/user/:u/stats` answering anything but 401, any of the ten `test/integration/` suites failing against the real Postgres, or the end-to-end check with a REAL library-scoped PAT minted in the stack (v2 401/read/write, MCP `whoami` through to the backend) failing (UP-7), or `/download/gametracker.apk` not served as that exact file with its download headers while other `/download/` paths are not 404 (MOB-40), or `/download/gametracker-agent.exe` (a download) and `/download/gametracker-agent.json` (JSON, not a download) not served the same way (AG-6 part 2). Scratch files live in a per-run `mktemp -d` (`SMOKE_TMP`), never a fixed `/tmp` path on this production host |
 | `npm test` (MCP) | `frontend-quality` | Any failed assertion in `mcp/test/tools.test.js` — the tool inventory is pinned there like the route tiers are |
 | `npm test` (frontend) | `frontend-quality` | Any failed component test in `frontend/src/*.test.jsx` (Vitest + jsdom): the detail dialog's focus handling, the login page's errors and session notice, stale search responses (FE-2), the library's crack checks, status rollback and card accessibility (FE-1/5/6), keyboard backlog reordering and whole-backlog positions (FE-23/24), the undo window and refetch races (REV-5), the shared library's stale answers (REV-6), and a page whose code fails to load or blocked storage never blanking the app (REV-4/6) |
 
@@ -1630,7 +1676,7 @@ cleanup-pr-images  (needs: build-images + the 3 Trivy jobs + smoke-test + deploy
 | Component | Hardening |
 |---|---|
 | Backend | `no-new-privileges:true`, runs as `node` user (UID 1000) |
-| Frontend | `no-new-privileges:true`, `read_only: true`, tmpfs for `/tmp`, `/var/cache/nginx`, `/var/run`, runs as `nginx` user via `nginxinc/nginx-unprivileged:alpine`. Its ONE volume is the APK directory, read-only (MOB-40) |
+| Frontend | `no-new-privileges:true`, `read_only: true`, tmpfs for `/tmp`, `/var/cache/nginx`, `/var/run`, runs as `nginx` user via `nginxinc/nginx-unprivileged:alpine`. Its TWO volumes are the APK directory (MOB-40) and the Windows agent installer directory (AG-6 part 2), both read-only |
 | MCP | `no-new-privileges:true`, `read_only: true`, tmpfs for `/tmp`, runs as `node` user. No volumes, no database, no secrets — it needs none of them |
 | Backend read_only | **Enabled.** SQLite's need for a writable `/app/` was the only blocker. Bind-mounted files (`settings.json`, `sent_notifications.json`) stay writable under `read_only`; the ephemeral CrackWatch and system-status caches live on a tmpfs at `/app/cache` via `CACHE_DIR` |
 | Database | `postgres-gametracker` (postgres:16-alpine). Port **not published**; backend gated on `condition: service_healthy`. Named volume `gametracker-pgdata` |

@@ -15,6 +15,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "GameTracker.Agent.Tests", "
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "GameTracker.Agent.Window", "src\GameTracker.Agent.Window\GameTracker.Agent.Window.csproj", "{FB09FC6C-BAFD-4EFB-AB06-2F93D6C3629D}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "GameTracker.Agent.Setup", "src\GameTracker.Agent.Setup\GameTracker.Agent.Setup.csproj", "{06931B31-BCF2-44A8-9860-8266F9B5C805}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -73,6 +75,18 @@ Global
 		{FB09FC6C-BAFD-4EFB-AB06-2F93D6C3629D}.Release|x64.Build.0 = Release|Any CPU
 		{FB09FC6C-BAFD-4EFB-AB06-2F93D6C3629D}.Release|x86.ActiveCfg = Release|Any CPU
 		{FB09FC6C-BAFD-4EFB-AB06-2F93D6C3629D}.Release|x86.Build.0 = Release|Any CPU
+		{06931B31-BCF2-44A8-9860-8266F9B5C805}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{06931B31-BCF2-44A8-9860-8266F9B5C805}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{06931B31-BCF2-44A8-9860-8266F9B5C805}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{06931B31-BCF2-44A8-9860-8266F9B5C805}.Debug|x64.Build.0 = Debug|Any CPU
+		{06931B31-BCF2-44A8-9860-8266F9B5C805}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{06931B31-BCF2-44A8-9860-8266F9B5C805}.Debug|x86.Build.0 = Debug|Any CPU
+		{06931B31-BCF2-44A8-9860-8266F9B5C805}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{06931B31-BCF2-44A8-9860-8266F9B5C805}.Release|Any CPU.Build.0 = Release|Any CPU
+		{06931B31-BCF2-44A8-9860-8266F9B5C805}.Release|x64.ActiveCfg = Release|Any CPU
+		{06931B31-BCF2-44A8-9860-8266F9B5C805}.Release|x64.Build.0 = Release|Any CPU
+		{06931B31-BCF2-44A8-9860-8266F9B5C805}.Release|x86.ActiveCfg = Release|Any CPU
+		{06931B31-BCF2-44A8-9860-8266F9B5C805}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -82,5 +96,6 @@ Global
 		{21688F8D-6679-4DD4-8B2E-C0A70AA506F4} = {922CF41D-F426-408F-9161-7570C71549C8}
 		{159D9C18-83DC-44A0-B125-5FDC280F5A49} = {95E1E055-7A95-4092-B38F-32016528D34E}
 		{FB09FC6C-BAFD-4EFB-AB06-2F93D6C3629D} = {922CF41D-F426-408F-9161-7570C71549C8}
+		{06931B31-BCF2-44A8-9860-8266F9B5C805} = {922CF41D-F426-408F-9161-7570C71549C8}
 	EndGlobalSection
 EndGlobal

@@ -37,7 +37,12 @@ function serve(overrides = {}) {
   })
 }
 
-beforeEach(() => { vi.spyOn(api, 'post').mockResolvedValue({ data: {} }); vi.spyOn(api, 'delete').mockResolvedValue({}) })
+beforeEach(() => {
+  vi.spyOn(api, 'post').mockResolvedValue({ data: {} })
+  vi.spyOn(api, 'delete').mockResolvedValue({})
+  // The installer download (AG-6 part 2): not published unless a test says so.
+  vi.spyOn(api, 'head').mockRejectedValue({ response: { status: 404 } })
+})
 afterEach(() => { cleanup(); vi.restoreAllMocks() })
 
 const card = async (name) => (await screen.findByRole('heading', { name })).closest('li')
@@ -176,4 +181,57 @@ it('a restore the computer has started offers no Cancel and says why (AG-5)', as
   const laptop = within(await card('OLD-LAPTOP'))
   expect(laptop.getByText('Running on the computer')).toBeTruthy()
   expect(laptop.getAllByRole('button', { name: /^Cancel:/ })).toHaveLength(1)
+})
+
+// AG-6 part 2: the Windows agent's installer, offered only when the server has one, linked
+// by its ETag (MOB-46), with the one SmartScreen line; and a computer whose agent is older
+// than the published one says so.
+it('offers the Windows installer when it is published, and marks a computer whose agent is older', async () => {
+  serve({ '/download/gametracker-agent.json': { version: '0.2.57', sha256: 'a'.repeat(64) } })
+  const head = vi.spyOn(api, 'head').mockResolvedValue({ status: 200, headers: { etag: '"65f0-6b0bdb7a"' } })
+  render(<ComputersPage />)
+  const link = await screen.findByRole('link', { name: /Download for Windows/ })
+  expect(link.getAttribute('href')).toBe('/download/gametracker-agent.exe?v=65f0-6b0bdb7a')
+  expect(link.getAttribute('download')).toBe('gametracker-agent.exe')
+  expect(head).toHaveBeenCalledWith('/download/gametracker-agent.exe', { headers: { 'Cache-Control': 'no-cache' } })
+  expect(api.get).toHaveBeenCalledWith('/download/gametracker-agent.json', { headers: { 'Cache-Control': 'no-cache' } })
+  expect(await screen.findByText('GameTracker Agent 0.2.57 is available.')).toBeTruthy()
+  expect(screen.getByText(/More info/).closest('p').textContent).toMatch(/SmartScreen.*More info.*Run anyway/)
+  // ANN-DESKTOP runs 0.1.0: older. OLD-LAPTOP reported no version: never "out of date".
+  // The pill is a link to the download card, which sits BELOW the list once a computer is
+  // paired, and following it moves focus there (UI/UX).
+  const pill = within(await card('ANN-DESKTOP')).getByRole('link', { name: 'Update available: 0.2.57 — download below' })
+  expect(pill.getAttribute('href')).toBe('#agent-download-title')
+  expect(within(await card('OLD-LAPTOP')).queryByText(/Update available/)).toBeNull()
+  const heading = screen.getByRole('heading', { name: 'Download the Windows agent' })
+  const list = document.querySelector('.computer-list')
+  expect(list.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  fireEvent.click(pill)
+  expect(document.activeElement).toBe(heading)
+})
+
+it('puts the download card first while no computer is paired', async () => {
+  serve({ '/user/me/agents': { agents: [] } })
+  render(<ComputersPage />)
+  const heading = await screen.findByRole('heading', { name: 'Download the Windows agent' })
+  const empty = screen.getByRole('heading', { name: 'No computers paired yet' })
+  expect(heading.compareDocumentPosition(empty) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+})
+
+it('says the installer is not published yet on a 404, and offers no download', async () => {
+  serve()
+  render(<ComputersPage />)
+  expect(await screen.findByText(/Windows agent hasn.t been published on this server yet/)).toBeTruthy()
+  expect(screen.queryByRole('link', { name: /Download for Windows/ })).toBeNull()
+  expect(within(await card('ANN-DESKTOP')).queryByText(/Update available/)).toBeNull()
+})
+
+it('does not claim "not published" when the installer check itself failed', async () => {
+  serve()
+  vi.spyOn(api, 'head').mockRejectedValue(new Error('Network Error'))
+  render(<ComputersPage />)
+  expect(await screen.findByText(/Couldn.t check whether the installer is available/)).toBeTruthy()
+  const fallback = screen.getByRole('link', { name: /Try the download anyway/ })
+  expect(fallback.getAttribute('href')).toMatch(/^\/download\/gametracker-agent\.exe\?v=\d+$/)
+  expect(fallback.hasAttribute('download')).toBe(false)
 })
