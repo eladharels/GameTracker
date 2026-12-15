@@ -621,6 +621,38 @@ async function notifyReleaseReminder(username, game, days) {
   }
 }
 
+// A restore of a game's saves was queued from the web app for one of the owner's computers
+// (ROADMAP AG-5, agent/PLAN.md R4). Nobody confirms it on the PC (R9), so this notice, on the
+// owner's own channels, is how a restore they did not ask for gets noticed. Every value in it
+// was stored by the server or validated on the way in; it names no path. NEVER REJECTS.
+// sanitizeText collapses control characters; a notice also must not carry bidi or zero-width
+// FORMAT characters, which can make "ANN-DESKTOP" read as another name in a mail client.
+const noFormat = (v, max) => sanitizeText(String(v ?? '').replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, ''), max);
+
+function remoteRestoreMessage({ gameName, computerName, backupCreatedAt, madeOn }) {
+  const game = noFormat(gameName, 120) || 'a game';
+  const pc = noFormat(computerName, 64) || 'a computer';
+  const when = backupCreatedAt ? ` from ${backupCreatedAt.slice(0, 16).replace('T', ' ')} UTC` : '';
+  const origin = madeOn ? `, made on ${noFormat(madeOn, 64)}` : '';
+  const text = `A restore of the "${game}" saves (the backup${when}${origin}) was requested for ${pc} `
+    + 'from the GameTracker web app. Its current saves are backed up first, then replaced. '
+    + 'If this was not you, change your password and unpair the computer in GameTracker.';
+  return { subject: `Save restore requested: ${game} on ${pc}`, title: 'Save restore requested', text };
+}
+
+async function notifyRemoteRestore(username, details) {
+  const name = username ? String(username).toLowerCase() : '';
+  try {
+    const { subject, title, text } = remoteRestoreMessage(details || {});
+    const results = await dispatchToUsername(name, { subject, text, title, message: text, coverUrl: null });
+    logOutcomes('Remote Restore', name, results);
+    return results;
+  } catch (err) {
+    console.error(`[Remote Restore] Could not dispatch for ${safeName(name)}:`, err.message);
+    return {};
+  }
+}
+
 // Did anything actually go out? The cron's retry decision depends on this, so it is
 // defined once rather than re-derived at each caller.
 const anyDelivered = (results) => Object.values(results || {}).some((r) => r.sent);
@@ -650,6 +682,6 @@ module.exports = {
   ALLOWED_IMAGE_HOSTS, METADATA_HOSTS,
   // recipients + fan-out
   NOTIFY_CODES, CHANNEL_COLUMNS, CHANNELS, CHANNEL_KEYS,
-  notifyLibraryEvent, notifyReleaseReminder, anyDelivered, libraryEventMessage,
+  notifyLibraryEvent, notifyReleaseReminder, notifyRemoteRestore, remoteRestoreMessage, anyDelivered, libraryEventMessage,
   channelsForUsername, channelsForId, resolveEmail, dispatch, dispatchToUsername,
 };

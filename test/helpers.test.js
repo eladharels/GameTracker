@@ -47,6 +47,21 @@ check('escapes * ( ) \\ and NUL', () => {
   assert.strictEqual(escapeLdapFilterValue('\\'), '\\5c');
   assert.strictEqual(escapeLdapFilterValue('a\0b'), 'a\\00b');
 });
+check('the remote-restore notice names game, computer and backup, and carries no control characters (AG-5, R4)', () => {
+  const { remoteRestoreMessage } = require('../services/notifications');
+  const m = remoteRestoreMessage({
+    gameName: 'Hollow\nKnight\u202e', computerName: 'ANN-DESKTOP\r\nBcc: x@y', backupCreatedAt: '2026-12-15T08:30:00.000Z', madeOn: 'LAPTOP',
+  });
+  for (const s of [m.subject, m.text, m.title]) assert.ok(!/[\u0000-\u001f\u007f-\u009f\u202a-\u202e]/.test(s), `control character in ${JSON.stringify(s)}`);
+  assert.match(m.text, /Hollow Knight/);
+  assert.match(m.text, /2026-12-15 08:30 UTC/);
+  assert.match(m.text, /made on LAPTOP/);
+  assert.match(m.text, /If this was not you/);
+  assert.match(m.subject, /^Save restore requested: Hollow Knight on ANN-DESKTOP/);
+  const bare = remoteRestoreMessage({});
+  assert.match(bare.text, /"a game"/);
+});
+
 check('backslash first — no double escaping', () => {
   // If * were escaped before \, the \ of \2a would itself be escaped to \5c2a.
   assert.strictEqual(escapeLdapFilterValue('\\*'), '\\5c\\2a');

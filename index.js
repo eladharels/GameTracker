@@ -2484,6 +2484,14 @@ v2Router.get('/agent/backups/:backupId/content', requireAgentScope, saveTransfer
     .catch((err) => v2.send(res, err, { log: '[v2] backup download failed:' }));
 });
 
+// POST /api/v2/agent/commands/:commandId/start — the computer asks to begin replacing files
+// (a restore, AG-5). After this the owner can no longer cancel; a 404 means stop.
+v2Router.post('/agent/commands/:commandId/start', requireAgentScope, agentReportLimit, (req, res) => {
+  commandsService.start(req.auth.tokenId, parseRouteId(req.params.commandId))
+    .then((command) => res.json(command))
+    .catch((err) => v2.send(res, err, { log: '[v2] command start failed:' }));
+});
+
 // POST /api/v2/agent/commands/:commandId/result — the computer reports how a command it
 // claimed ended. Once, from that computer only; a closed set of failure reasons.
 v2Router.post('/agent/commands/:commandId/result', requireAgentScope, agentReportLimit, (req, res) => {

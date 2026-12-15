@@ -1704,6 +1704,35 @@ paths:
         '503': { $ref: '#/components/responses/StorageUnavailable' }
         '429': { $ref: '#/components/responses/RateLimited' }
 
+  /agent/commands/{commandId}/start:
+    parameters:
+      - name: commandId
+        in: path
+        required: true
+        schema: { type: integer, minimum: 1 }
+    post:
+      tags: [agent]
+      operationId: startAgentCommand
+      x-implemented: true
+      x-required-scope: agent
+      summary: Begin the destructive part of a command
+      description: |
+        Asked right before a restore replaces any file. Granted once, to the computer that
+        claimed the command, while it is open: from then on the owner can no longer cancel
+        it. A command the owner cancelled, one past its 30 minutes and another computer's
+        are all `404`, and the computer then stops without changing anything. A retry of a
+        start that was already granted gets the same answer.
+      responses:
+        '200':
+          description: Granted; `startedAt` is set.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentCommandStatus' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+
   /agent/commands/{commandId}/result:
     parameters:
       - name: commandId
@@ -2727,6 +2756,10 @@ components:
           type: [string, 'null']
         createdAt: { type: string, format: date-time }
         claimedAt: { type: [string, 'null'], format: date-time }
+        startedAt:
+          description: When the computer began replacing anything (a restore). From then on it cannot be cancelled.
+          type: [string, 'null']
+          format: date-time
         finishedAt: { type: [string, 'null'], format: date-time }
       additionalProperties: false
 

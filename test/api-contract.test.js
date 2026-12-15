@@ -2096,7 +2096,7 @@ checkAsync('v2: an agent token passes no guard but its own, and others cannot pa
       }
     }
   }
-  assert.strictEqual(agentRoutes, 10, 'the agent route count changed');
+  assert.strictEqual(agentRoutes, 11, 'the agent route count changed');
   const authService = require('../services/auth');
   for (const scope of ['self', 'instance']) {
     assert.notStrictEqual(authService.scopeForJob({ scope }), 'agent');
@@ -2514,7 +2514,7 @@ checkAsync('POST /api/user/me/commands/:id/cancel: the SESSION\'s user, the comm
   try {
     const ok = await call('5');
     assert.strictEqual(ok.statusCode, 200);
-    assertKeys(ok.body, ['id', 'agentId', 'kind', 'backupId', 'gameKey', 'state', 'errorCode', 'createdAt', 'claimedAt', 'finishedAt'], 'cancelled command');
+    assertKeys(ok.body, ['id', 'agentId', 'kind', 'backupId', 'gameKey', 'state', 'errorCode', 'createdAt', 'claimedAt', 'startedAt', 'finishedAt'], 'cancelled command');
     const done = await call('6');
     assert.strictEqual(done.statusCode, 409);
     assertKeys(done.body, ['error'], 'cancel conflict');

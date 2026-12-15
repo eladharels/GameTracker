@@ -21,6 +21,7 @@
 // backup and computer this service will act on.
 
 const db = require('../db');
+const notifications = require('./notifications');
 const { serviceError, CODES } = require('./errors');
 const { ONLINE_WINDOW_MS } = require('./agent-presence');
 
@@ -67,6 +68,9 @@ function commandView(row, now = Date.now()) {
     errorCode,
     createdAt: iso(row.created_at),
     claimedAt: iso(row.claimed_at),
+    // Set when the computer began replacing anything (a restore, AG-5): from then on the
+    // command can no longer be cancelled from the web.
+    startedAt: iso(row.started_at),
     finishedAt: iso(row.finished_at),
   };
 }
@@ -136,10 +140,11 @@ async function create(userId, agentId, body, { passwordConfirmed = false } = {})
   const aId = positiveId(agentId);
   if (!aId) throw notFound('Computer');
 
-  return db.withTransaction(async (tx) => {
+  const queued = await db.withTransaction(async (tx) => {
     const q = (sql, p) => tx.query(sql, p);
     const agent = await ownedAgent(tx, userId, aId);
-    if (kind === 'restore') gameKey = (await ownedBackup(q, userId, backupId)).game_key;
+    const backup = kind === 'restore' ? await ownedBackup(q, userId, backupId) : null;
+    if (backup) gameKey = backup.game_key;
     if (!agent.online) {
       throw serviceError(CODES.CONFLICT, `${agent.name} is offline; a command can only be sent to a computer that is online`);
     }
@@ -156,7 +161,26 @@ async function create(userId, agentId, body, { passwordConfirmed = false } = {})
       `INSERT INTO agent_commands (user_id, agent_id, kind, backup_id, game_key, expires_at)
        VALUES (?, ?, ?, ?, ?, now() + (? * interval '1 millisecond')) RETURNING *`,
       [userId, aId, kind, backupId, gameKey, PENDING_TTL_MS]);
-    return commandView(inserted.rows[0]);
+    return { view: commandView(inserted.rows[0]), agentName: agent.name, backup };
+  });
+  // R4 (CISO): a restore is announced on the owner's own channels. With no confirmation on
+  // the PC (R9), this is how a restore queued with a stolen session and password is seen.
+  // AFTER the commit, and never awaited into the answer: a notice is a side effect and must
+  // not fail, or slow, the request it reports (notifications.dispatch never rejects).
+  if (kind === 'restore') {
+    void notifyRestoreQueued(userId, queued.agentName, queued.backup).catch(() => {});
+  }
+  return queued.view;
+}
+
+async function notifyRestoreQueued(userId, computerName, backup) {
+  const owner = await db.promises.get('SELECT username FROM users WHERE id = ?', [userId]);
+  if (!owner || !backup) return;
+  await notifications.notifyRemoteRestore(owner.username, {
+    gameName: backup.game_name,
+    computerName,
+    backupCreatedAt: iso(backup.created_at),
+    madeOn: backup.agent_name || null,
   });
 }
 
@@ -209,10 +233,11 @@ async function listForOwner(userId, { agentId } = {}) {
 
 // The owner withdraws an OPEN command (pending, or claimed and not timed out). This is how a
 // computer that claimed a command and never answered stops blocking new ones before its
-// 30 minutes are up. A claimed command may still be running on the computer: cancelling it
-// frees the queue and records the owner's decision, it cannot reach into the PC. The
-// computer's later report then finds nothing to update and gets NOT_FOUND, which the agent
-// reads as "cancelled on the web".
+// 30 minutes are up. A command the computer has STARTED (start() below, before a restore
+// replaces anything) cannot be cancelled: the restore is happening, and recording it as
+// cancelled would make the history untrue (Architect, PR #42). Otherwise the computer's
+// later start or report finds nothing to update and gets NOT_FOUND, which the agent reads as
+// "no longer open on the web" and, for a restore, stops before touching a file.
 async function cancel(userId, commandId) {
   const id = positiveId(commandId);
   if (!id) throw notFound('Command');
@@ -220,11 +245,14 @@ async function cancel(userId, commandId) {
     `UPDATE agent_commands SET state = 'failed', error_code = 'cancelled', finished_at = now()
       WHERE id = ? AND user_id = ?
         AND ((state = 'pending' AND expires_at > now())
-          OR (state = 'claimed' AND claimed_at > now() - (? * interval '1 millisecond')))
+          OR (state = 'claimed' AND started_at IS NULL AND claimed_at > now() - (? * interval '1 millisecond')))
       RETURNING *`, [id, userId, CLAIMED_TTL_MS]);
   if (row) return commandView(row);
-  const exists = await db.promises.get('SELECT 1 FROM agent_commands WHERE id = ? AND user_id = ?', [id, userId]);
+  const exists = await db.promises.get(
+    `SELECT (state = 'claimed' AND started_at IS NOT NULL AND claimed_at > now() - (? * interval '1 millisecond')) AS running
+       FROM agent_commands WHERE id = ? AND user_id = ?`, [CLAIMED_TTL_MS, id, userId]);
   if (!exists) throw notFound('Command');
+  if (exists.running) throw serviceError(CODES.CONFLICT, 'The computer has already started it; it can no longer be cancelled');
   throw serviceError(CODES.CONFLICT, 'That request has already finished');
 }
 
@@ -236,6 +264,25 @@ async function claimForAgent(agentId) {
       WHERE agent_id = ? AND state = 'pending' AND expires_at > now()
       RETURNING *`, [agentId]);
   return rows.sort((a, b) => Number(a.id) - Number(b.id)).map(agentView);
+}
+
+// The computer asks to begin the destructive part of a command it claimed (a restore, right
+// before it replaces any file; AG-5). Granted once, to THIS computer, for an open command:
+// after it, cancel() refuses. A command the owner cancelled, or one that timed out, is
+// NOT_FOUND -- the agent then stops without touching anything. A retry of a start that
+// already landed (its response was lost) gets the same answer again.
+async function start(tokenId, commandId) {
+  const id = positiveId(commandId);
+  if (!id) throw notFound('Command');
+  const row = await db.promises.get(
+    `UPDATE agent_commands c SET started_at = COALESCE(c.started_at, now())
+       FROM agents a
+      WHERE c.id = ? AND c.agent_id = a.id AND a.token_id = ?
+        AND c.state = 'claimed' AND c.claimed_at > now() - (? * interval '1 millisecond')
+      RETURNING c.*`,
+    [id, tokenId, CLAIMED_TTL_MS]);
+  if (!row) throw notFound('Command');
+  return commandView(row);
 }
 
 // The computer's report. Once, for a command THIS computer claimed and has not timed out.
@@ -275,5 +322,5 @@ async function reportResult(tokenId, commandId, body) {
 module.exports = {
   KINDS, PENDING_TTL_MS, CLAIMED_TTL_MS, ERROR_CODES, SERVER_ERROR_CODES, STATES,
   commandView, agentView,
-  parseCreate, create, restoreSummary, listForOwner, cancel, claimForAgent, reportResult,
+  parseCreate, create, restoreSummary, listForOwner, cancel, start, claimForAgent, reportResult,
 };

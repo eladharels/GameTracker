@@ -217,6 +217,45 @@ async function check(label, fn) { try { await fn(); ok(label); } catch (e) { fai
       await assert.rejects(commands.cancel(owner, 999999999), (e) => e.code === 'not_found');
     });
 
+    console.log('\nstarting (AG-5: the restore asks before it replaces anything):');
+    await check('a started command cannot be cancelled; a cancelled one cannot be started', async () => {
+      const notifications = require('../../services/notifications');
+      const sent = [];
+      const real = notifications.notifyRemoteRestore;
+      notifications.notifyRemoteRestore = async (username, details) => { sent.push({ username, details }); return {}; };
+      try {
+        const b = await backupOf(owner, 'steam:404');
+        const cmd = await restore(owner, pc.id, b);
+        await new Promise((r) => setImmediate(r));
+        await new Promise((r) => setTimeout(r, 50));
+        assert.strictEqual(sent.length, 1, 'a queued restore notifies the owner once');
+        assert.strictEqual(sent[0].username, 'cmdowner');
+        assert.strictEqual(sent[0].details.computerName, 'Gaming PC');
+        assert.strictEqual(sent[0].details.gameName, 'G');
+        // Not started before it is claimed, nor by another computer.
+        await assert.rejects(commands.start(pc.tokenId, cmd.id), (e) => e.code === 'not_found');
+        const [claimed] = (await agents.heartbeat(pc.tokenId, {})).commands;
+        assert.strictEqual(claimed.id, cmd.id);
+        await assert.rejects(commands.start(laptop.tokenId, cmd.id), (e) => e.code === 'not_found');
+        const started = await commands.start(pc.tokenId, cmd.id);
+        assert.ok(started.startedAt, 'startedAt is set');
+        const again = await commands.start(pc.tokenId, cmd.id);
+        assert.strictEqual(again.startedAt, started.startedAt, 'a retried start keeps the first time');
+        await assert.rejects(commands.cancel(owner, cmd.id), (e) => e.code === 'conflict' && /started/.test(e.message));
+        const done = await commands.reportResult(pc.tokenId, cmd.id, { state: 'succeeded' });
+        assert.strictEqual(done.state, 'succeeded');
+        // The other way round: cancelled first, then the computer's start is refused.
+        const rescan = await commands.create(owner, pc.id, { kind: 'rescan' });
+        await agents.heartbeat(pc.tokenId, {});
+        await commands.cancel(owner, rescan.id);
+        await assert.rejects(commands.start(pc.tokenId, rescan.id), (e) => e.code === 'not_found');
+        // A backup or rescan notifies nobody.
+        assert.strictEqual(sent.length, 1);
+      } finally {
+        notifications.notifyRemoteRestore = real;
+      }
+    });
+
     await check('the restore summary describes the same backup and computer, and owner-only', async () => {
       const s = await commands.restoreSummary(owner, pc.id, backup);
       assert.strictEqual(s.computer.name, 'Gaming PC');
