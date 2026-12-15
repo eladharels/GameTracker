@@ -204,7 +204,7 @@ internal static class SelfTest
         "Scan: 11 games, 8 with saves.",
         "Backed up Baldur's Gate 3 (658 MB).",
         "Backup of The Witcher 3: Wild Hunt failed: Ludusavi could not read some of this game's save files. Is the game running?",
-        "The web app asked for: backup steam:367520.",
+        "The web app asked for a backup of Hollow Knight.",
     ];
 
     private sealed class RefuseEverything : HttpMessageHandler

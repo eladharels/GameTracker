@@ -38,8 +38,14 @@ internal sealed partial class MainWindow : System.Windows.Window
         foreach (var block in Descendants(this).OfType<TextBlock>()
                      .Where(b => AutomationProperties.GetLiveSetting(b) != AutomationLiveSetting.Off))
         {
+            string? last = null;
             text.AddValueChanged(block, (_, _) =>
             {
+                // Nothing to say when an error clears. And "Backing up X… 61%, 62%, …" is one
+                // announcement, not one per percent: compare the text without its digits.
+                var now = new string(block.Text.Where(ch => !char.IsDigit(ch)).ToArray());
+                if (block.Text.Length == 0 || now == last) { last = block.Text.Length == 0 ? null : now; return; }
+                last = now;
                 if (!AutomationPeer.ListenerExists(AutomationEvents.LiveRegionChanged)) return;
                 var peer = UIElementAutomationPeer.FromElement(block) ?? UIElementAutomationPeer.CreatePeerForElement(block);
                 peer?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
