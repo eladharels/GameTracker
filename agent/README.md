@@ -7,8 +7,8 @@ really does.
 
 This is **AG-3**: the core library, a command-line host (`gt-agent`), and the window with its
 tray icon (`GameTrackerAgent.exe`). Both hosts run the same core; neither has rules of its own.
-Restore is AG-5: until then the agent refuses a restore request from the web app and reports
-`failed` / `other`.
+**AG-5** adds restore: from the web app (it asks "are you sure?" and your password), from
+`gt-agent restore`, and from the window's *Restore…*. See "Restoring" below.
 
 ## Layout
 
@@ -19,7 +19,11 @@ Restore is AG-5: until then the agent refuses a restore request from the web app
 | `src/GameTracker.Agent.Window` | `GameTrackerAgent.exe`: the WPF window and tray icon, a host over `AgentRuntime` (Windows only; it also BUILDS on Linux) |
 | `tests/GameTracker.Agent.Tests` | xunit tests. No network, no registry, no Ludusavi |
 | `ludusavi.json` | The ONE Ludusavi pin: version, release zip URL, zip SHA-256 and exe SHA-256, and the manifest pin (commit, URL, SHA-256). Embedded in the agent, and read by CI |
+| `src/GameTracker.Agent.Core/Restore` | AG-5: the outer-archive unpacker, the allow-list built from the pinned manifest, Windows path rules, and `RestoreGuard`, which checks Ludusavi's restore preview |
+| `manifest-rules.json` | The ONE set of rules for which manifest save locations a restore may never write to. The agent embeds it; `ci/audit-manifest.js` reports what it drops from the pinned manifest |
 | `ci/check-backup.js` | CI only: opens a stored backup and checks what it holds |
+| `ci/tamper-backup.js`, `ci/zip.js` | CI only: makes a tampered copy of a stored backup for the refusal test |
+| `ci/audit-manifest.js` | CI only: the manifest audit (a report, not a gate) |
 
 ## Using the CLI
 
@@ -30,6 +34,7 @@ gt-agent add-custom "My Game" "C:\Users\me\Saved Games\My Game"
 gt-agent scan                                        # find games and saves; report them
 gt-agent status                                      # pairing, last scan (and its error), each game
 gt-agent backup "steam:570"                          # one game, by the key `status` shows
+gt-agent restore 42 [--yes]                          # restore backup 42 (asks first unless --yes)
 gt-agent run                                         # stay connected (heartbeat, commands)
 gt-agent forget                                      # delete the token here
 ```
@@ -130,6 +135,34 @@ gt-agent forget                                      # delete the token here
 - **Save folders.** A drive, the whole profile, or a system folder is refused as a game or
   save folder. A Steam library on a network path is skipped.
 
+## Restoring (AG-5)
+
+Ludusavi does not confine a restore: a tampered backup could write anywhere (SPIKE finding 7).
+So the agent decides what may be written, before anything is:
+
+1. It finds the backup in its own list (`GET /api/v2/agent/backups`) and checks it is the
+   game's. It downloads it into a folder only the current user can open, under
+   `work\restores\`, and checks the server's SHA-256 and size.
+2. It unpacks the outer archive itself: exactly `mapping.yaml` plus one `backup-*.zip`, plain
+   names, no `registry.yaml`, sizes capped. The mapping must name the game.
+3. It builds the game's allow-list from the pinned manifest: the game's save locations on
+   Windows, with `<home>`, `<winAppData>`, `<base>` and the rest resolved on this PC, and the
+   game's custom folders. Entries `manifest-rules.json` matches are dropped first.
+4. It runs `ludusavi restore --preview` with a config of its own for this restore. Every file
+   Ludusavi would write must be inside the allow-list, after junctions and symlinks are
+   followed. Executables, device names, alternate data streams, short names, registry
+   entries, and files of another game all refuse the WHOLE backup (`unsafe_archive`). Nothing
+   is written.
+5. It backs up the current saves first (`before_restore`). If that fails, nothing is restored.
+6. It tells the server the restore is starting (`POST .../commands/{id}/start`). A request the
+   web app cancelled before this point is left alone.
+7. It runs `ludusavi restore --force` with the SAME config and staging folder as the preview.
+
+A backup made under another Windows profile is redirected to this one. Restoring while the
+game runs can fail on locked files; the agent reports `restore_failed`, so close the game first.
+The error codes the web app shows are `hash_mismatch`, `download_failed`, `unsafe_archive`,
+`backup_failed` (the safety backup), `unknown_game`, `ludusavi_missing` and `restore_failed`.
+
 ## Building and testing
 
 Install the .NET 10 SDK (LTS, supported to November 2028); `global.json` accepts any 10.0
@@ -204,6 +237,11 @@ To pin it, or to move to a newer manifest, on a branch:
    file, prints `commit`, `url` and `sha256`, and stops.
 3. Copy the three values into `ludusavi.json` and push again. The job downloads the pinned
    file and checks the hash before anything uses it.
+
+Every run also prints which save locations `manifest-rules.json` drops from the pinned
+manifest (the log and the job summary). That report is what a reviewer reads when the pin
+moves. It does not fail on what it finds: the upstream manifest legitimately lists paths such
+as `C:/...` and `<winDir>/...`, and the agent's drop is the enforcement.
 
 The manifest changes daily; a pin is a snapshot. Move it when a game's saves are missing,
 and at least before each agent release. The pin is embedded in the agent, so a new manifest

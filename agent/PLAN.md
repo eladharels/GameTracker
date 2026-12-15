@@ -274,7 +274,7 @@ Every phase: CISO and Architect review; UI/UX for the web app and the agent wind
   (what the owner chose; never reset when damaged), `state.json` (rebuilt by a scan; a damaged
   one is set aside), `token.bin` (DPAPI, current user), `ludusavi\` (its config and manifest)
   and `work\` (the local copy of the latest backup, and packs on their way out).
-- **Restore** is refused (`failed` / `other`) until AG-5.
+- **Restore** was refused (`failed` / `other`) until AG-5 (see "As built: AG-5").
 - **Commands**: every claimed command is answered, whatever fails. A backup that finds no saves
   reports `failed` / `backup_failed`, never `succeeded`.
 
@@ -308,3 +308,32 @@ Every phase: CISO and Architect review; UI/UX for the web app and the agent wind
 - **A game's backups** come from the backups whose game key links to that library row, the
   same rule. The backups belong to the account, so a backup made on a computer since unpaired
   still shows, with that computer's name.
+
+## As built: AG-5 (the agent)
+
+- **R5 as built.** The order is: download into a user-only folder and check the hash; unpack
+  the outer archive under caps; check the mapping's game; build the allow-list; `restore
+  --preview`; check every target; safety backup; `/start`; `restore --force` with the same
+  config and staging folder. `agent/README.md`, "Restoring", is the user-facing version.
+- **The allow-list** comes from the pinned manifest only (no secondary manifest is ever
+  read): the game's `files` whose `when` applies to Windows, with the folder placeholders
+  resolved. `<storeUserId>` matches one path segment; `<base>` is each library root (Steam:
+  `steamapps/common`) plus the game's `installDir`. The game's custom folders are added. A
+  second list is built with junctions resolved, and a resolved target must match it.
+- **`agent/manifest-rules.json`** is the ONE rule for which manifest entries are dropped
+  (`C:/...`, `<winDir>`, unknown placeholders, `..`, a whole profile or library root, `.ssh`,
+  the Start Menu, Windows' own profile folders). It is embedded in the agent and read by the
+  CI audit, which only REPORTS what it drops: 2004 of 45215 save paths at the current pin.
+- **Registry**: still refused. A backup with `registry.yaml`, or a preview with a registry
+  entry, is `unsafe_archive`. Checking keys against the manifest is left for later.
+- **Profile redirect**: a backup whose `sourceRoot` differs from this PC's profile is restored
+  through a Ludusavi `restore` redirect to the current profile.
+- **"Game running"** is not detected: there is no reliable signal. A locked file makes
+  Ludusavi fail, which is reported as `restore_failed`, and the agent's own confirmation says to
+  close the game first (the web dialog should say it too). `game_running` stays in the error codes for later.
+- **Local restore** (`gt-agent restore`, the window's *Restore…*) runs the same checks and
+  safety backup but has no command, so no `/start`.
+- **Tests**: the round trip, ordering (download, safety upload, `/start`, force, result),
+  tampered archives, SPIKE finding 7's cases, junctions, ADS, device names and the registry
+  run on Linux through a stubbed Ludusavi. `agent.yml` runs a real restore, and a tampered
+  backup's refusal, with real Ludusavi on Windows.
