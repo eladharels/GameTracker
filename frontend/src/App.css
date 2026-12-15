@@ -7195,6 +7195,7 @@ p.computer-muted { margin: 0; }
   .computer-game > :nth-child(2), .computer-game > :nth-child(3) { font-size: 0.78rem; }
   .computer-commands { grid-template-columns: minmax(0, 1fr) auto; }
   .computer-command time { grid-column: 1; text-align: start; }
+  .computer-command-state { text-align: end; }
   .computer-command-cancel { justify-self: end; min-height: 44px; }
 }
 
@@ -7258,4 +7259,4 @@ p.computer-muted { margin: 0; }
   :is(.status-btn, .add-btn, .user-form button, .user-table button, .test-notification-btn,
       .save-settings-btn, .calendar-nav-btn, .back-btn, .pagination-btn):active:not(:disabled) { transform: none; }
 }
-.computer-section h3:focus-visible, .computer-title h2:focus-visible { outline: 2px solid var(--accent-ring); outline-offset: 2px; border-radius: 4px; }
+.computer-section h3:focus-visible, .computer-title h2:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; border-radius: 4px; }
