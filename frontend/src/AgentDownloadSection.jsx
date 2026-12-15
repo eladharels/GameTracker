@@ -46,7 +46,7 @@ export default function AgentDownloadSection({ onVersion }) {
       <div className="agent-download-head">
         <FaWindows className="agent-download-icon" aria-hidden="true" />
         <div>
-          <h2 id="agent-download-title" className="agent-download-title">Download the Windows agent</h2>
+          <h2 id="agent-download-title" className="agent-download-title" tabIndex={-1}>Download the Windows agent</h2>
           <p className="agent-download-desc">
             Installs for your Windows user only, without administrator rights. To update, download it
             again and run it: your pairing and settings are kept.

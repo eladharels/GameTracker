@@ -15,10 +15,12 @@ export function agentInstallerHref(key) {
   return `${AGENT_INSTALLER_PATH}?v=${encodeURIComponent(key)}`
 }
 
-// "0.2.57" -> [0, 2, 57]; anything else -> null. The agent reports its own version on every
-// heartbeat, and the publish job writes the installer's, both as dotted numbers.
+// "0.2.57" -> [0, 2, 57]; anything else -> null. EXACTLY three parts, like the agent's own
+// check (UpdateCheck.IsThreePart) and the publish job's regex: every version this project
+// writes is 0.2.<run number>, so three parts is the whole shape, and refusing anything else
+// keeps the three comparisons (C#, this, sort -V) from disagreeing about "0.2" vs "0.2.0".
 function parts(v) {
-  if (typeof v !== 'string' || !/^\d{1,9}(\.\d{1,9}){1,3}$/.test(v)) return null
+  if (typeof v !== 'string' || !/^\d{1,9}\.\d{1,9}\.\d{1,9}$/.test(v)) return null
   return v.split('.').map(Number)
 }
 
@@ -28,8 +30,8 @@ export function isNewerVersion(published, installed) {
   const a = parts(published)
   const b = parts(installed)
   if (!a || !b) return false
-  for (let i = 0; i < Math.max(a.length, b.length); i++) {
-    const d = (a[i] ?? 0) - (b[i] ?? 0)
+  for (let i = 0; i < 3; i++) {
+    const d = a[i] - b[i]
     if (d !== 0) return d > 0
   }
   return false

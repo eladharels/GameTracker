@@ -61,7 +61,8 @@
                agent never downloads or runs an installer itself. -->
           <DockPanel x:Name="UpdateBanner" Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,12,0,0" LastChildFill="True"
                      Visibility="{Binding HasUpdate, Converter={StaticResource Visible}}">
-            <Button DockPanel.Dock="Right" Content="{Binding UpdateButton}" Command="{Binding DownloadUpdateCommand}"
+            <Button DockPanel.Dock="Right" Style="{StaticResource PrimaryButton}" Content="{Binding UpdateButton}"
+                    AutomationProperties.Name="{Binding UpdateButtonName}" Command="{Binding DownloadUpdateCommand}"
                     VerticalAlignment="Center" Margin="16,0,0,0"/>
             <TextBlock Text="{Binding UpdateText}" TextWrapping="Wrap" VerticalAlignment="Center"
                        AutomationProperties.LiveSetting="Polite"/>

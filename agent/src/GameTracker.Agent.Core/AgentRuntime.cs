@@ -46,6 +46,7 @@ public sealed class AgentRuntime : IAsyncDisposable
     /// cannot be checked is simply not shown. Only ever asks the paired server.</summary>
     public async Task<Version?> CheckForUpdateAsync()
     {
+        if (!UpdateNotice.IsDue) return UpdateNotice.Available;
         ServerAddress address;
         try
         {

@@ -68,14 +68,14 @@ public static class Installer
         var parent = Path.GetDirectoryName(programDir) ?? throw new InvalidOperationException("The install folder has no parent.");
         var name = Path.GetFileName(programDir);
         Directory.CreateDirectory(parent);
-        RemoveLeftovers(parent, name);
+        RemoveLeftovers(parent, name, programDir);
 
         var staging = Path.Combine(parent, $".{name}.new-{Guid.NewGuid():N}");
         long bytes;
         try
         {
             bytes = Extract(payloadZip, staging);
-            var problem = Verify(staging, pin);
+            var problem = Verify(staging, pin, version);
             if (problem is not null)
             {
                 TryDelete(staging);
@@ -112,10 +112,21 @@ public static class Installer
         {
             Directory.Move(staging, programDir);
         }
-        catch
+        catch (Exception e)
         {
-            if (old is not null) Directory.Move(old, programDir);
             TryDelete(staging);
+            if (old is null) throw;
+            try
+            {
+                Directory.Move(old, programDir);
+            }
+            catch (Exception restore)
+            {
+                // Both the failure and the failed restore are reported: the first must not be
+                // hidden by the second. The previous install is still whole, at `old`, and the
+                // next run's RemoveLeftovers puts it back rather than deleting it.
+                throw SwapAndRestoreFailed(e, restore, old);
+            }
             throw;
         }
         if (old is not null) TryDelete(old);
@@ -212,11 +223,16 @@ public static class Installer
     }
 
     /// <summary>The reason the unpacked payload is not this agent, or null.</summary>
-    internal static string? Verify(string staging, LudusaviPin pin)
+    internal static string? Verify(string staging, LudusaviPin pin, Version version)
     {
         foreach (var file in InstallLayout.RequiredFiles)
         {
             if (!File.Exists(Path.Combine(staging, file))) return $"The installer's payload has no {file}.";
+        }
+        var text = File.ReadAllText(Path.Combine(staging, InstallLayout.VersionFile)).Trim();
+        if (!Version.TryParse(text, out var payloadVersion) || payloadVersion != version)
+        {
+            return $"The installer's payload is version {text}, not {version}.";
         }
         if (!pin.HasExeHash) return "This build has no Ludusavi pin.";
         var hash = LudusaviPin.Sha256OfFile(Path.Combine(staging, InstallLayout.LudusaviExe));
@@ -225,15 +241,33 @@ public static class Installer
             : "The installer's ludusavi.exe is not the pinned build.";
     }
 
-    // A staging or old folder an interrupted install left behind.
-    private static void RemoveLeftovers(string parent, string name)
+    // A staging or old folder an interrupted install left behind. When the install folder
+    // itself is missing, an old-* folder is the ONLY copy of the program (an install stopped
+    // between its two renames): it is moved back, never deleted (Architect review).
+    private static void RemoveLeftovers(string parent, string name, string programDir)
     {
-        foreach (var dir in Directory.EnumerateDirectories(parent, $".{name}.*"))
+        var leftovers = Directory.EnumerateDirectories(parent, $".{name}.*")
+            .Select(dir => (dir, suffix: Path.GetFileName(dir)[(name.Length + 2)..]))
+            .Where(d => d.suffix.StartsWith("new-", StringComparison.Ordinal) || d.suffix.StartsWith("old-", StringComparison.Ordinal))
+            .ToList();
+        if (!Directory.Exists(programDir))
         {
-            var suffix = Path.GetFileName(dir)[(name.Length + 2)..];
-            if (suffix.StartsWith("new-", StringComparison.Ordinal) || suffix.StartsWith("old-", StringComparison.Ordinal)) TryDelete(dir);
+            var only = leftovers.Where(d => d.suffix.StartsWith("old-", StringComparison.Ordinal))
+                .OrderByDescending(d => Directory.GetLastWriteTimeUtc(d.dir)).FirstOrDefault();
+            if (only.dir is not null)
+            {
+                Directory.Move(only.dir, programDir);
+                leftovers.Remove(only);
+            }
         }
+        foreach (var (dir, _) in leftovers) TryDelete(dir);
     }
+
+    // The error for a swap whose rollback failed too: it names both, keeps both (the ORIGINAL
+    // first), and says where the previous version is (Architect review).
+    internal static IOException SwapAndRestoreFailed(Exception original, Exception restore, string old) => new(
+        $"The new version could not be put in place ({original.Message}), and the previous one could not be moved back ({restore.Message}). It is kept at {old}; running the installer again restores it.",
+        new AggregateException(original, restore));
 
     private static void TryDelete(string dir)
     {

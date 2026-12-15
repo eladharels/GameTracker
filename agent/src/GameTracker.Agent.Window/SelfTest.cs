@@ -88,7 +88,7 @@ internal static class SelfTest
             Check(!vm.HasUpdate, "no update notice while nothing newer is known");
             Shot("1b-overview-update", connected with { Activity = AgentActivity.Idle }, paired, MainViewModel.OverviewTab,
                 () => vm.ShowUpdate(new Version(9, 9, 9)));
-            Check(window.UpdateBanner.IsVisible && vm.UpdateText.StartsWith("Version 9.9.9 is available", StringComparison.Ordinal),
+            Check(window.UpdateBanner.IsVisible && vm.UpdateText.StartsWith("Version 9.9.9 is available. Download the installer", StringComparison.Ordinal),
                 "a newer version is announced");
             vm.DownloadUpdateCommand.Execute(null);
             Flush(window);

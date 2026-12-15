@@ -39,9 +39,11 @@ GameTracker is a self-hosted, multi-user **game library management web applicati
 ### Windows agent (`agent/`, ROADMAP AG-3)
 - **.NET 10** (LTS, supported to 2028-11-14), C#. .NET 8 was NOT used: its support ended on
   2026-11-10. Retarget before 2028-11, as `MIN_SUPPORTED_MAJOR` is for Node
-- Core library + two hosts over the SAME `AgentRuntime`/`AgentService`/`AgentSetup` (never a
-  second copy of their rules): the `gt-agent` CLI and `GameTrackerAgent.exe`, the WPF window +
-  tray (AG-3 part 2). The window's words are `Presentation/StatusText.cs` and its colours
+- Core library + three hosts over the SAME `AgentRuntime`/`AgentService`/`AgentSetup` and
+  `Install/` (never a second copy of their rules): the `gt-agent` CLI; `GameTrackerAgent.exe`,
+  the WPF window + tray (AG-3 part 2), which also hosts `--uninstall`; and
+  `GameTrackerAgentSetup.exe`, the installer (AG-6 part 2), a thin host over `Core/Install`.
+  No auto-update: the agent only SAYS a newer installer exists and opens the browser. The window's words are `Presentation/StatusText.cs` and its colours
   `Presentation/Palette.cs` in Core, unit-tested on Linux (WCAG contrast for every accent);
   the WPF project only renders, and `Theme.cs` emits Palette's values, never its own copies.
   The six accents equal the web's `ACCENT_PRESETS` (runtime.test.js). One agent per data
@@ -70,9 +72,12 @@ GameTracker is a self-hosted, multi-user **game library management web applicati
   no signing): `https://<host>/download/gametracker-agent.exe` plus
   `/download/gametracker-agent.json` (`{version, sha256}`), public. Both in
   `/home/docker/gametracker/agent-download/`, written only by `agent.yml`'s `publish-agent`
-  (the one self-hosted job there: push to main only, `needs:` the Windows build, recomputes the
-  hash, main's head only, never a lower version, atomic renames, everything else deleted; it
-  NEVER executes the file). The agent reads the JSON only to SAY a newer version exists.
+  (the one self-hosted job there: push to main only, `needs:` `build-installer` and the Windows
+  test job, recomputes the hash `build-installer` output, main's head only, a lower version
+  FAILS, atomic renames in its own never-cancelled concurrency group, everything else deleted;
+  it NEVER executes the file). The installer is built in `build-installer`, a job with no
+  npm, no backend and no Postgres: its trust base is the .NET SDK, the locked NuGet packages
+  and the Ludusavi pin. The agent reads the JSON only to SAY a newer version exists.
 - **The frontend has TWO read-only directory mounts**, the APK's and the agent installer's,
   and nothing else (`test/runtime.test.js` pins the exact list in both compose files)
 - **Persistent volumes**: `gametracker-pgdata` (named volume, Postgres data), settings.json, sent_notifications.json
@@ -364,7 +369,8 @@ GameTracker/
 │   │                               #   check), the .NET floor, and the window's six accents
 │   │                               #   equal to App.jsx's ACCENT_PRESETS; and its ONE
 │   │                               #   self-hosted job, publish-agent (AG-6 part 2), pinned
-│   │                               #   like the APK's publish
+│   │                               #   like the APK's publish, taking its hash from
+│   │                               #   build-installer (no npm/node there, pinned too)
 │   ├── api-surface.test.js         # Enforced route + authorization inventory. Walks the LIVE
 │   │                               #   Express router and asserts every route's auth tier.
 │   │                               #   Adding a route without recording its tier FAILS CI
@@ -495,12 +501,14 @@ GameTracker/
 │                                   #   file: a report, not a gate (the agent's drop enforces).
 │                                   #   The manifest pin: commit on the official `data` branch
 │                                   #   (checked first), then the hash; no redirects, https only.
-│                                   #   AG-6 part 2: builds the INSTALLER, installs it, self-tests
-│                                   #   the installed window, upgrades over it (the data folder
-│                                   #   must survive), refuses a downgrade (exit 10) and a running
-│                                   #   agent (11), uninstalls. On a push to main, uploads it with
-│                                   #   its hash as a job output; publish-agent (self-hosted, push
-│                                   #   only) recomputes the hash and publishes it, never runs it
+│                                   #   AG-6 part 2: `build-installer` (NO npm, node, backend or
+│                                   #   Postgres) builds the INSTALLER and outputs its hash;
+│                                   #   windows-agent checks the downloaded file against it, installs
+│                                   #   it, self-tests the installed window, upgrades over it (the
+│                                   #   data folder must survive), refuses a downgrade (exit 10) and
+│                                   #   a running agent (11), uninstalls -- before its backend
+│                                   #   starts. publish-agent (self-hosted, push only) recomputes
+│                                   #   build-installer's hash and publishes it, never runs it
 ├── .github/scripts/
 │   └── wait-stack-healthy.sh       # The deploy's AND the rollback's health gate: every
 │                                   #   compose service healthy, then / and /api/health
@@ -1568,10 +1576,11 @@ cleanup-pr-images  (needs: build-images + the 3 Trivy jobs + smoke-test + deploy
 > **The Windows agent job (`agent.yml`) is the one workflow that runs a third-party binary on
 > purpose (Ludusavi), so it runs on GitHub-hosted `windows-latest` and NEVER on this host.**
 > **The one exception is `publish-agent` (AG-6 part 2)**, a second job that runs here only on
-> a push to main, after the Windows job built and tested the installer: no checkout, only
-> `download-artifact`, the hash recomputed against the build job's output, main's head only,
-> never a lower version, and it never executes the file (`runtime.test.js` pins each of these
-> and that it is the only other job).
+> a push to main, after `build-installer` built the installer and `windows-agent` tested it:
+> no checkout, only `download-artifact`, the hash recomputed against `build-installer`'s
+> output (never `windows-agent`'s: that job runs `npm ci` and the backend), main's head only,
+> a lower version fails, its own non-cancelling concurrency group, and it never executes the
+> file (`runtime.test.js` pins each of these, and that `build-installer` has no npm or node).
 > `test/runtime.test.js` pins that, plus `permissions: contents: read`, no `secrets.`, and its
 > `LUDUSAVI_ZIP_SHA256` equal to `agent/ludusavi.json` (neither may be the zero placeholder),
 > the manifest pin's commit checked to be on `mtkennerly/ludusavi-manifest`'s `data` branch

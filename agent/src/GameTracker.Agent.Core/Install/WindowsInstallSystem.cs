@@ -95,9 +95,10 @@ public sealed class WindowsInstallSystem : IInstallSystem
         var script = Path.Combine(Path.GetTempPath(), $"gametracker-agent-uninstall-{Guid.NewGuid():N}.cmd");
         File.WriteAllText(script, InstallCommands.RemovalScript(folders), new UTF8Encoding(false));
         var cmd = Path.Combine(Environment.SystemDirectory, "cmd.exe");
-        // /s: cmd strips the outer pair of quotes and runs the rest as written, so the script's
-        // quoted path survives whatever it contains.
-        var start = new ProcessStartInfo(cmd, $"/d /s /c \"\"{script}\"\"")
+        // /d: no AutoRun commands. /v:off: no delayed expansion, so "!" in a path is text
+        // (InstallCommands.RemovalScript relies on it). /s: cmd strips the outer pair of quotes
+        // and runs the rest as written, so the script's quoted path survives.
+        var start = new ProcessStartInfo(cmd, $"/d /v:off /s /c \"\"{script}\"\"")
         {
             UseShellExecute = false,
             CreateNoWindow = true,

@@ -198,8 +198,24 @@ it('offers the Windows installer when it is published, and marks a computer whos
   expect(await screen.findByText('GameTracker Agent 0.2.57 is available.')).toBeTruthy()
   expect(screen.getByText(/More info/).closest('p').textContent).toMatch(/SmartScreen.*More info.*Run anyway/)
   // ANN-DESKTOP runs 0.1.0: older. OLD-LAPTOP reported no version: never "out of date".
-  expect(within(await card('ANN-DESKTOP')).getByText('Update available: 0.2.57')).toBeTruthy()
+  // The pill is a link to the download card, which sits BELOW the list once a computer is
+  // paired, and following it moves focus there (UI/UX).
+  const pill = within(await card('ANN-DESKTOP')).getByRole('link', { name: 'Update available: 0.2.57 — download below' })
+  expect(pill.getAttribute('href')).toBe('#agent-download-title')
   expect(within(await card('OLD-LAPTOP')).queryByText(/Update available/)).toBeNull()
+  const heading = screen.getByRole('heading', { name: 'Download the Windows agent' })
+  const list = document.querySelector('.computer-list')
+  expect(list.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  fireEvent.click(pill)
+  expect(document.activeElement).toBe(heading)
+})
+
+it('puts the download card first while no computer is paired', async () => {
+  serve({ '/user/me/agents': { agents: [] } })
+  render(<ComputersPage />)
+  const heading = await screen.findByRole('heading', { name: 'Download the Windows agent' })
+  const empty = screen.getByRole('heading', { name: 'No computers paired yet' })
+  expect(heading.compareDocumentPosition(empty) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
 })
 
 it('says the installer is not published yet on a 404, and offers no download', async () => {

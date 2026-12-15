@@ -52,8 +52,8 @@ Severity: **P0** means fix first. After that, sections are ordered by impact.
 | AG — Game-save agent | 7 | 6 |
 | **Total** | **110** | **107** |
 
-AG-2b and AG-3 are built, shipped and deployed (PRs #36 to #40), and stay open only for the
-follow-ups listed under them. AG-5 (restore) is built and deployed; AG-6 part 1 (retention,
+AG-2b and AG-3 are built, shipped and deployed (PRs #36 to #40). AG-2b is closed; AG-3 stays
+open only for its one follow-up, pinning the .NET SDK CI builds with. AG-5 (restore) is built and deployed; AG-6 part 1 (retention,
 quota, scheduled and after-exit backups) and part 2 (the installer, Option B: no auto-update,
 no signing) are built.
 

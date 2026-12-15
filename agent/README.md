@@ -256,7 +256,15 @@ The owner chose an installer and **no auto-update** (agent/PLAN.md, "As built: A
 - **Exit codes** of `GameTrackerAgentSetup.exe [--quiet]`: 0 installed, 1 failed, 2 usage,
   3 no payload, 10 a newer version is installed, 11 the agent is running, 12 a damaged
   payload, 13 cancelled. `--uninstall`: 0, 1, 11, 13 the same.
-- **Version.** `0.2.<agent.yml run number>` (`AgentBuildNumber`; a local build is 0.2.0).
+- **Version.** `0.2.<agent.yml run number>` (`AgentBuildNumber`; a local build is 0.2.0),
+  always exactly three parts. The payload's `version.txt` must equal the setup's version.
+- **Version recovery.** `publish-agent` FAILS when the published version is newer than the
+  build at main's head: the run number was reset (the workflow was renamed or re-created), or
+  the JSON was edited by hand. On the host, delete
+  `/home/docker/gametracker/agent-download/gametracker-agent.json`, then re-run the failed
+  `agent.yml` run (it must still be main's head; otherwise push an `agent/` change). Agents
+  already on the higher version will not see the lower one as an update: tell their users to
+  uninstall and install, or raise the version's minor part in `Directory.Build.props`.
 
 Building it locally (the payload is two self-contained publishes and the pinned
 `ludusavi.exe`, zipped, embedded into the setup):
@@ -265,6 +273,7 @@ Building it locally (the payload is two self-contained publishes and the pinned
 dotnet publish src/GameTracker.Agent.Cli    -c Release -p:AgentPublish=true -p:DebugType=none -o out/payload
 dotnet publish src/GameTracker.Agent.Window -c Release -p:AgentPublish=true -p:DebugType=none -o out/payload
 cp /path/to/pinned/ludusavi.exe out/payload/           # must match ludusavi.json exeSha256
+printf '0.2.0\n' > out/payload/version.txt              # must equal the setup's version
 (cd out/payload && zip -qr ../payload.zip .)
 dotnet publish src/GameTracker.Agent.Setup  -c Release -p:AgentPayload="$PWD/out/payload.zip" -p:DebugType=none -o out/setup
 ```
@@ -287,7 +296,10 @@ reference, run `dotnet restore --force-evaluate` and commit the lock files.
 
 CI is `.github/workflows/agent.yml`, on GitHub-hosted `windows-latest` only. It must never run
 on the self-hosted runner, which is the production host, because it downloads and runs a
-third-party binary; `test/runtime.test.js` pins that. The job:
+third-party binary; `test/runtime.test.js` pins that. First, `build-installer` builds the
+installer in a job with NO npm, node, backend or Postgres (its trust base is the .NET SDK,
+the locked NuGet packages and the Ludusavi pin; Ludusavi is hash-checked, never run) and
+outputs its hash. Then `windows-agent`:
 
 1. Builds the agent and runs the unit tests.
 2. Runs `GameTrackerAgent.exe --self-test`: the real window over sample data. It fails on any
@@ -301,11 +313,13 @@ third-party binary; `test/runtime.test.js` pins that. The job:
 6. Drives the real `gt-agent` through pairing, a scan, a backup, an unchanged re-backup, a
    changed backup, the folder lock (a `scan` beside a running `run` is refused), a queued
    rescan and a revoked token.
-7. Builds the installer, installs it, self-tests the INSTALLED window, upgrades over it (the
-   data folder survives byte for byte), checks the downgrade and running-agent refusals, and
-   uninstalls it (with and without `--remove-data`).
-8. On a push to main only: uploads the installer, and `publish-agent` (the one self-hosted job)
-   recomputes its hash and publishes it with `gametracker-agent.json`. It never runs the file.
+7. BEFORE step 5: downloads `build-installer`'s file, checks it against that job's hash,
+   installs it, self-tests the INSTALLED window, upgrades over it (the data folder survives
+   byte for byte), checks the downgrade and running-agent refusals, and uninstalls it (with
+   and without `--remove-data`).
+8. On a push to main only, `publish-agent` (the one self-hosted job) recomputes the hash
+   `build-installer` output and publishes the file with `gametracker-agent.json`. It never
+   runs the file. A lower version than the published one fails it: see "Version recovery".
 
 ## The Ludusavi pin
 

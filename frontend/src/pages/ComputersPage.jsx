@@ -203,7 +203,8 @@ export default function ComputersPage() {
 
       {usage && <StorageMeter usage={usage} />}
 
-      <AgentDownloadSection onVersion={setPublishedVersion} />
+      {/* First thing to do with no computer; below the list once there is one (UI/UX). */}
+      {agents.length === 0 && <AgentDownloadSection onVersion={setPublishedVersion} />}
 
       {agents.length === 0 ? (
         <div className="computer-card computer-empty">
@@ -234,6 +235,8 @@ export default function ComputersPage() {
           ))}
         </ul>
       )}
+
+      {agents.length > 0 && <AgentDownloadSection onVersion={setPublishedVersion} />}
 
       {unpairTarget && (
         <div className="user-modal-bg" role="alertdialog" aria-modal="true" aria-labelledby="unpair-title" aria-describedby="unpair-desc"
@@ -278,6 +281,16 @@ function StorageMeter({ usage }) {
   )
 }
 
+// The pill is a link to the download card further down. Focus moves WITH the scroll, so a
+// keyboard or screen-reader user lands on the card's heading, not back at the top.
+function toDownload(e) {
+  const heading = document.getElementById('agent-download-title')
+  if (!heading) return
+  e.preventDefault()
+  heading.focus()
+  heading.scrollIntoView?.({ block: 'start', behavior: 'smooth' })
+}
+
 function ComputerCard({ agent, games, commands, nameOf, pending, onScan, onBackup, onUnpair, onCancel, focusRequest, updateAvailable }) {
   const requestsHeading = useRef(null)
   const cardHeading = useRef(null)
@@ -304,7 +317,9 @@ function ComputerCard({ agent, games, commands, nameOf, pending, onScan, onBacku
             <span>{seen ? `Last seen ${seen}` : 'Never connected'}</span>
             {agent.agentVersion && <span>Agent {agent.agentVersion}</span>}
             {updateAvailable && (
-              <span className="computer-pill computer-pill--update">Update available: {updateAvailable}</span>
+              <a className="computer-pill computer-pill--update" href="#agent-download-title" onClick={toDownload}>
+                Update available: {updateAvailable}<span className="visually-hidden"> — download below</span>
+              </a>
             )}
             {agent.ludusaviVersion && <span>Ludusavi {agent.ludusaviVersion}</span>}
           </div>

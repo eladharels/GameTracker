@@ -290,7 +290,16 @@ public static class StatusText
     /// <summary>A version as people read it: 0.2.57, never a fourth zero.</summary>
     public static string V(Version? v) => v is null ? "?" : v.ToString(v.Build < 0 ? 2 : 3);
 
-    public const string UpdateButton = "Download";
+    /// <summary>The window's banner (UI/UX review): it has a button, so it says what the button
+    /// starts. <see cref="UpdateAvailable"/> stays the CLI's line, which has none.</summary>
+    public static string? UpdateBanner(Version? available) => available is null
+        ? null
+        : $"Version {V(available)} is available. Download the installer and run it; your pairing and settings are kept.";
+
+    /// <summary>The banner's button: "_" marks the access key (Alt+D) in WPF.</summary>
+    public const string UpdateButton = "_Download update";
+    /// <summary>The same button as a screen reader names it (no access-key marker).</summary>
+    public const string UpdateButtonName = "Download update";
 
     // The installer's and the uninstaller's messages: one place, tested with the rest.
     public static string InstallConfirm(Version version, Version? installed) => installed is null
@@ -318,6 +327,7 @@ public static class StatusText
     public const string UninstallDataQuestion = "Also delete this computer's agent data (its pairing, settings and log)? Choose No to keep it for a later install.";
     public const string UninstallRunning = "GameTracker Agent is running. Quit it (right-click the tray icon, then Quit) and try again. Nothing was removed.";
     public const string UninstallDone = "GameTracker Agent is removed.";
+    public static string UninstallFailed(string reason) => $"GameTracker Agent could not be removed: {reason}";
 
     public static string Count(int n, string noun) => n == 1 ? $"1 {noun}" : $"{n} {noun}s";
 

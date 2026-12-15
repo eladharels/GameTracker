@@ -166,7 +166,7 @@ internal sealed partial class App : Application, IDisposable
         catch (Exception e) when (e is System.IO.IOException or UnauthorizedAccessException or InvalidOperationException
             or System.Runtime.InteropServices.COMException)
         {
-            if (!quiet) MessageBox.Show(e.Message, title, MessageBoxButton.OK, MessageBoxImage.Error);
+            if (!quiet) MessageBox.Show(StatusText.UninstallFailed(e.Message), title, MessageBoxButton.OK, MessageBoxImage.Error);
             return 1;
         }
     }

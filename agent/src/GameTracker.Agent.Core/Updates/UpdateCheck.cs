@@ -34,6 +34,18 @@ public sealed class UpdateCheck
         _clock = clock ?? TimeProvider.System;
     }
 
+    /// <summary>True when <see cref="CheckIfDueAsync"/> would ask the server now. The window
+    /// reads this BEFORE it reads settings.json, so its 30-second tick costs nothing between
+    /// checks (Architect review).</summary>
+    public bool IsDue
+    {
+        get
+        {
+            var now = _clock.GetUtcNow();
+            return _lastCheck is not { } last || now - last >= Interval || now < last;
+        }
+    }
+
     /// <summary>The newer version the server publishes, once found; null otherwise.</summary>
     public Version? Available { get; private set; }
 
@@ -57,7 +69,7 @@ public sealed class UpdateCheck
     {
         ArgumentNullException.ThrowIfNull(server);
         var now = _clock.GetUtcNow();
-        if (!force && _lastCheck is { } last && now - last < Interval && now >= last) return Available;
+        if (!force && !IsDue) return Available;
         _lastCheck = now;
         var published = await FetchAsync(server, ct).ConfigureAwait(false);
         if (published is not null) Available = published.Version > _own ? published.Version : null;
@@ -85,7 +97,14 @@ public sealed class UpdateCheck
         }
     }
 
-    /// <summary>{"version":"0.2.57","sha256":"…64 hex…"}, or null when it is not that.</summary>
+    /// <summary>{"version":"0.2.57","sha256":"…64 hex…"}, or null when it is not that.
+    /// <para>EVERY version in this feature is exactly three numbers, MAJOR.MINOR.BUILD: the
+    /// agent's own (Directory.Build.props, 0.2.&lt;run&gt;), the publish job's (its regex), and
+    /// the web page's comparison (agentDownload.js). System.Version compares a missing part as
+    /// -1, so "0.3" would read as OLDER than "0.3.0"; refusing anything but three parts keeps
+    /// the three comparisons (C#, JavaScript, the publish job's sort -V) identical.</para>
+    /// <para>The sha256 is informational: the agent never downloads the installer, so it checks
+    /// nothing against it; it is there for a person comparing a download by hand.</para></summary>
     public static PublishedAgent? Parse(ReadOnlySpan<byte> json)
     {
         try
@@ -97,7 +116,7 @@ public sealed class UpdateCheck
             if (!root.TryGetProperty("sha256", out var h) || h.ValueKind != JsonValueKind.String) return null;
             var text = v.GetString()!;
             var hash = h.GetString()!;
-            if (text.Length > 32 || !Version.TryParse(text, out var version)) return null;
+            if (text.Length > 32 || !IsThreePart(text) || !Version.TryParse(text, out var version)) return null;
             if (hash.Length != 64 || !hash.All(Uri.IsHexDigit)) return null;
             return new PublishedAgent(version, hash.ToLowerInvariant());
         }
@@ -105,5 +124,12 @@ public sealed class UpdateCheck
         {
             return null;
         }
+    }
+
+    /// <summary>Exactly MAJOR.MINOR.BUILD, each 1 to 9 digits.</summary>
+    public static bool IsThreePart(string text)
+    {
+        var parts = text.Split('.');
+        return parts.Length == 3 && parts.All(p => p.Length is > 0 and <= 9 && p.All(char.IsAsciiDigit));
     }
 }

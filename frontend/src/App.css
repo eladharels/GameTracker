@@ -7330,7 +7330,11 @@ p.computer-muted { margin: 0; }
 .agent-download-desc { margin: 0.25rem 0 0; color: var(--color-fg-muted); font-size: 0.88rem; line-height: 1.5; }
 .agent-download .mobile-app-note strong { color: var(--color-fg); }
 .computer-pill--update {
-  color: var(--color-accent);
+  /* Text in the foreground colour: the accent on its own tint fails AA for Violet and Blue. */
+  color: var(--color-fg);
+  text-decoration: none;
   border-color: color-mix(in srgb, var(--color-accent) 55%, transparent);
   background: color-mix(in srgb, var(--color-accent) 10%, transparent);
 }
+.computer-pill--update:hover { background: color-mix(in srgb, var(--color-accent) 22%, transparent); }
+.computer-pill--update:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }

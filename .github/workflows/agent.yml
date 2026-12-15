@@ -14,14 +14,19 @@
 # The manifest Ludusavi reads is pinned in the same file (a commit and the file's SHA-256),
 # and checked here as well.
 #
-# AG-6 part 2 (the owner's Option B: an installer, no auto-update, no signing key): the same
-# job builds GameTrackerAgentSetup.exe, installs it on this runner, self-tests the INSTALLED
-# window, upgrades over it (the data folder must survive), refuses a downgrade and an install
-# under a running agent, and uninstalls it. On a push to main it uploads the installer as an
-# artifact with its SHA-256 as a job output. publish-agent, the ONE self-hosted job here,
-# copies that file onto the production host for nginx to serve at
-# /download/gametracker-agent.exe. It recomputes the hash and NEVER executes the file:
-# nothing from this workflow runs on the production host.
+# AG-6 part 2 (the owner's Option B: an installer, no auto-update, no signing key):
+#   build-installer  builds GameTrackerAgentSetup.exe in a job with NO npm, no backend and no
+#                    Postgres (CISO: the end-to-end job runs `npm ci` and the backend, and a
+#                    compromised dependency there must not be able to touch the file that is
+#                    published). Its trust base is the .NET SDK, the locked NuGet packages and
+#                    the Ludusavi pin. The hash is its job output.
+#   windows-agent    downloads that installer, checks it against the hash, and installs it,
+#                    self-tests the INSTALLED window, upgrades over it (the data folder must
+#                    survive), refuses a downgrade and an install under a running agent, and
+#                    uninstalls it -- BEFORE it starts the backend for the end-to-end test.
+#   publish-agent    the ONE self-hosted job: copies build-installer's file onto the production
+#                    host for nginx to serve at /download/gametracker-agent.exe. It recomputes
+#                    the hash and NEVER executes the file.
 name: Windows agent
 
 on:
@@ -64,16 +69,119 @@ permissions:
 
 concurrency:
   group: agent-${{ github.ref }}
-  cancel-in-progress: true
+  # Pull requests cancel their older runs; main QUEUES, so a run is never cancelled between
+  # publish-agent's two renames (CISO).
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  windows-agent:
+  # AG-6 part 2. No npm, no node, no backend: nothing here but the .NET SDK, the locked NuGet
+  # packages and the pinned Ludusavi zip (hash-checked, never run). test/runtime.test.js pins it.
+  build-installer:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
     outputs:
-      sha256: ${{ steps.installer.outputs.sha256 }}
-      version: ${{ steps.installer.outputs.version }}
+      sha256: ${{ steps.hash.outputs.sha256 }}
+      sha256_old: ${{ steps.hash.outputs.sha256_old }}
+      version: ${{ steps.hash.outputs.version }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+      CI: 'true'
+      LUDUSAVI_ZIP_SHA256: 'f47a8ad8c708f01d2eb124704973beffab205e292f5287a10fc4a101f8d68706'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Restore (locked)
+        working-directory: agent
+        run: |
+          set -euo pipefail
+          dotnet --list-sdks | grep -q '^10\.0\.' || { echo "no .NET 10 SDK on this runner image"; exit 1; }
+          dotnet restore GameTracker.Agent.sln
+
+      # The same pins as windows-agent's step, read with PowerShell instead of node.
+      - name: Download Ludusavi and check its pins (never run here)
+        run: |
+          set -euo pipefail
+          pin() { pwsh -NoProfile -Command "(Get-Content -Raw agent/ludusavi.json | ConvertFrom-Json).$1" | tr -d '\r'; }
+          L="${RUNNER_TEMP}/ludusavi"
+          rm -rf "${L}" && mkdir -p "${L}/bin"
+          URL="$(pin zipUrl)"
+          case "${URL}" in https://github.com/mtkennerly/ludusavi/releases/download/*) ;; *) echo "unexpected Ludusavi URL"; exit 1 ;; esac
+          ZIP="${L}/ludusavi.zip"
+          curl -fsSL --retry 3 -o "${ZIP}" "${URL}"
+          echo "${LUDUSAVI_ZIP_SHA256}  ${ZIP}" | sha256sum -c -
+          /c/Windows/System32/tar.exe -x -f "${ZIP}" -C "${L}/bin" ludusavi.exe
+          EXE_SHA="$(sha256sum < "${L}/bin/ludusavi.exe" | cut -d' ' -f1)"
+          test "${EXE_SHA}" = "$(pin exeSha256)" || { echo "ludusavi.exe does not match agent/ludusavi.json exeSha256"; exit 1; }
+          echo "LUDUSAVI_EXE=${L}/bin/ludusavi.exe" >> "$GITHUB_ENV"
+
+      # The payload is the window and gt-agent, both self-contained (no .NET install needed on
+      # the PC), published into ONE folder, plus the pinned ludusavi.exe and version.txt. The
+      # setup embeds it and refuses it unless ludusavi.exe is the pin and version.txt is its
+      # own version. Version 0.2.<run number>, ONE build number for every part. A second
+      # setup, 0.2.0 (version.txt rewritten to match), plays "the previous release" for the
+      # upgrade and downgrade checks; it is never published.
+      - name: Build the installer
+        working-directory: agent
+        run: |
+          set -euo pipefail
+          I="${RUNNER_TEMP}/installer"
+          rm -rf "${I}" && mkdir -p "${I}/payload" "${I}/new" "${I}/old" "${I}/upload" "${I}/upload-old"
+          COMMON=(-c Release -p:AgentPublish=true -p:DebugType=none)
+          dotnet publish src/GameTracker.Agent.Cli "${COMMON[@]}" -p:AgentBuildNumber="${GITHUB_RUN_NUMBER}" -o "${I}/payload" > /dev/null
+          dotnet publish src/GameTracker.Agent.Window "${COMMON[@]}" -p:AgentBuildNumber="${GITHUB_RUN_NUMBER}" -o "${I}/payload" > /dev/null
+          cp "${LUDUSAVI_EXE}" "${I}/payload/ludusavi.exe"
+          for f in GameTrackerAgent.exe gt-agent.exe ludusavi.exe; do test -f "${I}/payload/${f}"; done
+          zipdir() {
+            SRC="$(cygpath -w "${I}/payload")" DST="$(cygpath -w "$1")" pwsh -NoProfile -Command \
+              'Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::CreateFromDirectory($env:SRC, $env:DST, [IO.Compression.CompressionLevel]::Optimal, $false)'
+          }
+          printf '0.2.0\n' > "${I}/payload/version.txt"
+          zipdir "${I}/payload-old.zip"
+          printf '0.2.%s\n' "${GITHUB_RUN_NUMBER}" > "${I}/payload/version.txt"
+          zipdir "${I}/payload.zip"
+          dotnet publish src/GameTracker.Agent.Setup "${COMMON[@]}" -p:AgentPayload="$(cygpath -w "${I}/payload.zip")" -p:AgentBuildNumber="${GITHUB_RUN_NUMBER}" -o "${I}/new" > /dev/null
+          dotnet publish src/GameTracker.Agent.Setup "${COMMON[@]}" -p:AgentPayload="$(cygpath -w "${I}/payload-old.zip")" -p:AgentBuildNumber=0 -o "${I}/old" > /dev/null
+          cp "${I}/new/GameTrackerAgentSetup.exe" "${I}/upload/gametracker-agent.exe"
+          cp "${I}/old/GameTrackerAgentSetup.exe" "${I}/upload-old/gametracker-agent-0.2.0.exe"
+
+      - name: Hash the installer
+        id: hash
+        run: |
+          set -euo pipefail
+          I="${RUNNER_TEMP}/installer"
+          SHA="$(sha256sum < "${I}/upload/gametracker-agent.exe" | cut -d' ' -f1)"
+          OLD="$(sha256sum < "${I}/upload-old/gametracker-agent-0.2.0.exe" | cut -d' ' -f1)"
+          echo "installer sha256: ${SHA} (version 0.2.${GITHUB_RUN_NUMBER}); test-only 0.2.0: ${OLD}"
+          { echo "sha256=${SHA}"; echo "sha256_old=${OLD}"; echo "version=0.2.${GITHUB_RUN_NUMBER}"; } >> "$GITHUB_OUTPUT"
+
+      - name: Upload the installer
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gametracker-agent-installer
+          path: ${{ runner.temp }}/installer/upload/gametracker-agent.exe
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload the test-only previous version
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gametracker-agent-installer-previous
+          path: ${{ runner.temp }}/installer/upload-old/gametracker-agent-0.2.0.exe
+          if-no-files-found: error
+          retention-days: 3
+
+  windows-agent:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    needs: build-installer
+    runs-on: windows-latest
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
@@ -204,6 +312,106 @@ jobs:
           # the rules' own examples do not hold; the agent's drop is the enforcement.
           node agent/ci/audit-manifest.js "${M}/manifest.yaml" "${GITHUB_STEP_SUMMARY}"
           rm -rf "${M}"
+
+      # AG-6 part 2: build-installer's file, checked against ITS hash, installed here BEFORE
+      # the backend below is started.
+      - name: Download the installer under test
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: gametracker-agent-installer
+          path: ${{ runner.temp }}/installer-under-test
+
+      - name: Download the test-only previous version
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: gametracker-agent-installer-previous
+          path: ${{ runner.temp }}/installer-under-test
+
+      - name: Check the installers against build-installer's hashes
+        env:
+          EXPECTED: ${{ needs.build-installer.outputs.sha256 }}
+          EXPECTED_OLD: ${{ needs.build-installer.outputs.sha256_old }}
+        run: |
+          set -euo pipefail
+          I="${RUNNER_TEMP}/installer-under-test"
+          echo "${EXPECTED}  ${I}/gametracker-agent.exe" | sha256sum -c -
+          echo "${EXPECTED_OLD}  ${I}/gametracker-agent-0.2.0.exe" | sha256sum -c -
+
+      - name: Install, upgrade, refuse, uninstall
+        run: |
+          set -euo pipefail
+          I="${RUNNER_TEMP}/installer-under-test"
+          NEW="${I}/gametracker-agent.exe"
+          OLD="${I}/gametracker-agent-0.2.0.exe"
+          LAD="$(cygpath -u "${LOCALAPPDATA}")"
+          INST="${LAD}/Programs/GameTracker Agent"
+          DATA="${LAD}/GameTracker Agent"
+          LNK="$(cygpath -u "${APPDATA}")/Microsoft/Windows/Start Menu/Programs/GameTracker Agent.lnk"
+          VERSION="0.2.${GITHUB_RUN_NUMBER}"
+          reg_version() { pwsh -NoProfile -Command '$k = Get-ItemProperty -ErrorAction SilentlyContinue -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\GameTrackerAgent"; if ($k) { $k.DisplayVersion } else { "none" }' | tr -d '\r'; }
+          setup() { set +e; "$@" --quiet; local c=$?; set -e; echo "${c}"; }
+          gone() { for i in $(seq 1 120); do [ ! -e "$1" ] && return 0; sleep 1; done; return 1; }
+          test ! -e "${INST}" && test "$(reg_version)" = "none"
+
+          # 1. "The previous release", then a setting in the data folder, as a user would have.
+          test "$(setup "${OLD}")" = "0"
+          test "$(reg_version)" = "0.2.0"
+          test -f "${INST}/GameTrackerAgent.exe" && test -f "${INST}/gt-agent.exe" && test -f "${INST}/ludusavi.exe"
+          test -f "${LNK}"
+          "${INST}/gt-agent.exe" config --schedule 12 > /dev/null
+          echo "kept" > "${DATA}/upgrade-marker.txt"
+          BEFORE="$(sha256sum < "${DATA}/settings.json")"
+
+          # 2. The upgrade replaces the program and keeps the data folder byte for byte.
+          test "$(setup "${NEW}")" = "0"
+          test "$(reg_version)" = "${VERSION}"
+          test "$(sha256sum < "${DATA}/settings.json")" = "${BEFORE}"
+          test "$(tr -d '\r' < "${DATA}/upgrade-marker.txt")" = "kept"
+
+          # 3. The INSTALLED window runs: the same self-test as the build output's.
+          OUT="${RUNNER_TEMP}/installed-selftest"
+          rm -rf "${OUT}" && mkdir -p "${OUT}"
+          set +e; "${INST}/GameTrackerAgent.exe" --self-test "$(cygpath -w "${OUT}")"; CODE=$?; set -e
+          cat "${OUT}/self-test.log" || true
+          test "${CODE}" = "0" && grep -qx 'OK' "${OUT}/self-test.log"
+
+          # 4. Never a downgrade (exit 10), and the newer install stays.
+          test "$(setup "${OLD}")" = "10"
+          test "$(reg_version)" = "${VERSION}"
+
+          # 5. Never under a running agent (exit 11): the installed window holds its data folder.
+          "${INST}/GameTrackerAgent.exe" --minimized &
+          WIN_PID=$!
+          CODE=""
+          for i in $(seq 1 30); do
+            CODE="$(setup "${NEW}")"
+            [ "${CODE}" = "11" ] && break
+            sleep 1
+          done
+          test "${CODE}" = "11"
+          set +e; "${INST}/GameTrackerAgent.exe" --uninstall --quiet; CODE=$?; set -e
+          test "${CODE}" = "11"
+          test -f "${INST}/GameTrackerAgent.exe"
+          taskkill //F //T //PID "$(cat /proc/${WIN_PID}/winpid)" > /dev/null
+          wait "${WIN_PID}" || true
+
+          # 6. The same version again is a repair.
+          for i in $(seq 1 30); do CODE="$(setup "${NEW}")"; [ "${CODE}" = "0" ] && break; sleep 1; done
+          test "${CODE}" = "0"
+
+          # 7. Uninstall: the program, the shortcut and the entry go; the data stays.
+          set +e; "${INST}/GameTrackerAgent.exe" --uninstall --quiet; CODE=$?; set -e
+          test "${CODE}" = "0"
+          gone "${INST}" || { echo "the program folder was not removed"; ls -la "${INST}"; exit 1; }
+          test ! -e "${LNK}" && test "$(reg_version)" = "none"
+          test -f "${DATA}/settings.json" && test -f "${DATA}/upgrade-marker.txt"
+
+          # 8. ...and with --remove-data, the data folder goes too.
+          test "$(setup "${NEW}")" = "0"
+          set +e; "${INST}/GameTrackerAgent.exe" --uninstall --quiet --remove-data; CODE=$?; set -e
+          test "${CODE}" = "0"
+          gone "${INST}" && gone "${DATA}" || { echo "uninstall --remove-data left files behind"; exit 1; }
+          echo "Windows installer: OK"
 
       - name: End-to-end backup against a backend on this runner
         env:
@@ -407,133 +615,6 @@ jobs:
           test "${CODE}" = "3"
           echo "Windows agent end-to-end: OK"
 
-      # ── AG-6 part 2: the installer ───────────────────────────────────────────────────────
-      # The payload is the window and gt-agent, both self-contained (no .NET install needed on
-      # the PC), published into ONE folder, plus the ludusavi.exe the pin step just verified.
-      # The setup embeds it and checks ludusavi.exe against the same pin before installing.
-      # Version 0.2.<run number>: every published installer is newer than the last, and the
-      # installer refuses to replace a newer one. A second setup, version 0.2.0, plays "the
-      # previous release" for the upgrade and downgrade checks; it is never uploaded.
-      - name: Build the installer
-        working-directory: agent
-        run: |
-          set -euo pipefail
-          I="${RUNNER_TEMP}/installer"
-          rm -rf "${I}" && mkdir -p "${I}/payload" "${I}/new" "${I}/old"
-          COMMON=(-c Release -p:AgentPublish=true -p:DebugType=none)
-          dotnet publish src/GameTracker.Agent.Cli "${COMMON[@]}" -p:AgentBuildNumber="${GITHUB_RUN_NUMBER}" -o "${I}/payload" > /dev/null
-          dotnet publish src/GameTracker.Agent.Window "${COMMON[@]}" -p:AgentBuildNumber="${GITHUB_RUN_NUMBER}" -o "${I}/payload" > /dev/null
-          cp "${LUDUSAVI_EXE}" "${I}/payload/ludusavi.exe"
-          for f in GameTrackerAgent.exe gt-agent.exe ludusavi.exe; do test -f "${I}/payload/${f}"; done
-          SRC="$(cygpath -w "${I}/payload")" DST="$(cygpath -w "${I}/payload.zip")" pwsh -NoProfile -Command \
-            'Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::CreateFromDirectory($env:SRC, $env:DST, [IO.Compression.CompressionLevel]::Optimal, $false)'
-          PAYLOAD="$(cygpath -w "${I}/payload.zip")"
-          dotnet publish src/GameTracker.Agent.Setup "${COMMON[@]}" -p:AgentPayload="${PAYLOAD}" -p:AgentBuildNumber="${GITHUB_RUN_NUMBER}" -o "${I}/new" > /dev/null
-          dotnet publish src/GameTracker.Agent.Setup "${COMMON[@]}" -p:AgentPayload="${PAYLOAD}" -p:AgentBuildNumber=0 -o "${I}/old" > /dev/null
-          ls -la "${I}/new" "${I}/old"
-          test -f "${I}/new/GameTrackerAgentSetup.exe" && test -f "${I}/old/GameTrackerAgentSetup.exe"
-
-      - name: Install, upgrade, refuse, uninstall
-        run: |
-          set -euo pipefail
-          I="${RUNNER_TEMP}/installer"
-          NEW="${I}/new/GameTrackerAgentSetup.exe"
-          OLD="${I}/old/GameTrackerAgentSetup.exe"
-          LAD="$(cygpath -u "${LOCALAPPDATA}")"
-          INST="${LAD}/Programs/GameTracker Agent"
-          DATA="${LAD}/GameTracker Agent"
-          LNK="$(cygpath -u "${APPDATA}")/Microsoft/Windows/Start Menu/Programs/GameTracker Agent.lnk"
-          VERSION="0.2.${GITHUB_RUN_NUMBER}"
-          reg_version() { pwsh -NoProfile -Command '$k = Get-ItemProperty -ErrorAction SilentlyContinue -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\GameTrackerAgent"; if ($k) { $k.DisplayVersion } else { "none" }' | tr -d '\r'; }
-          setup() { set +e; "$@" --quiet; local c=$?; set -e; echo "${c}"; }
-          gone() { for i in $(seq 1 120); do [ ! -e "$1" ] && return 0; sleep 1; done; return 1; }
-          test ! -e "${INST}" && test "$(reg_version)" = "none"
-
-          # 1. "The previous release", then a setting in the data folder, as a user would have.
-          test "$(setup "${OLD}")" = "0"
-          test "$(reg_version)" = "0.2.0"
-          test -f "${INST}/GameTrackerAgent.exe" && test -f "${INST}/gt-agent.exe" && test -f "${INST}/ludusavi.exe"
-          test -f "${LNK}"
-          "${INST}/gt-agent.exe" config --schedule 12 > /dev/null
-          echo "kept" > "${DATA}/upgrade-marker.txt"
-          BEFORE="$(sha256sum < "${DATA}/settings.json")"
-
-          # 2. The upgrade replaces the program and keeps the data folder byte for byte.
-          test "$(setup "${NEW}")" = "0"
-          test "$(reg_version)" = "${VERSION}"
-          test "$(sha256sum < "${DATA}/settings.json")" = "${BEFORE}"
-          test "$(tr -d '\r' < "${DATA}/upgrade-marker.txt")" = "kept"
-
-          # 3. The INSTALLED window runs: the same self-test as the build output's.
-          OUT="${RUNNER_TEMP}/installed-selftest"
-          rm -rf "${OUT}" && mkdir -p "${OUT}"
-          set +e; "${INST}/GameTrackerAgent.exe" --self-test "$(cygpath -w "${OUT}")"; CODE=$?; set -e
-          cat "${OUT}/self-test.log" || true
-          test "${CODE}" = "0" && grep -qx 'OK' "${OUT}/self-test.log"
-
-          # 4. Never a downgrade (exit 10), and the newer install stays.
-          test "$(setup "${OLD}")" = "10"
-          test "$(reg_version)" = "${VERSION}"
-
-          # 5. Never under a running agent (exit 11): the installed window holds its data folder.
-          "${INST}/GameTrackerAgent.exe" --minimized &
-          WIN_PID=$!
-          CODE=""
-          for i in $(seq 1 30); do
-            CODE="$(setup "${NEW}")"
-            [ "${CODE}" = "11" ] && break
-            sleep 1
-          done
-          test "${CODE}" = "11"
-          set +e; "${INST}/GameTrackerAgent.exe" --uninstall --quiet; CODE=$?; set -e
-          test "${CODE}" = "11"
-          test -f "${INST}/GameTrackerAgent.exe"
-          taskkill //F //T //PID "$(cat /proc/${WIN_PID}/winpid)" > /dev/null
-          wait "${WIN_PID}" || true
-
-          # 6. The same version again is a repair.
-          for i in $(seq 1 30); do CODE="$(setup "${NEW}")"; [ "${CODE}" = "0" ] && break; sleep 1; done
-          test "${CODE}" = "0"
-
-          # 7. Uninstall: the program, the shortcut and the entry go; the data stays.
-          set +e; "${INST}/GameTrackerAgent.exe" --uninstall --quiet; CODE=$?; set -e
-          test "${CODE}" = "0"
-          gone "${INST}" || { echo "the program folder was not removed"; ls -la "${INST}"; exit 1; }
-          test ! -e "${LNK}" && test "$(reg_version)" = "none"
-          test -f "${DATA}/settings.json" && test -f "${DATA}/upgrade-marker.txt"
-
-          # 8. ...and with --remove-data, the data folder goes too.
-          test "$(setup "${NEW}")" = "0"
-          set +e; "${INST}/GameTrackerAgent.exe" --uninstall --quiet --remove-data; CODE=$?; set -e
-          test "${CODE}" = "0"
-          gone "${INST}" && gone "${DATA}" || { echo "uninstall --remove-data left files behind"; exit 1; }
-          echo "Windows installer: OK"
-
-      # Push to main only: the installer and its hash go to publish-agent. The hash is a JOB
-      # OUTPUT, a channel separate from the artifact, and the host recomputes it.
-      - name: Hash the installer
-        id: installer
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        run: |
-          set -euo pipefail
-          I="${RUNNER_TEMP}/installer"
-          mkdir -p "${I}/upload"
-          cp "${I}/new/GameTrackerAgentSetup.exe" "${I}/upload/gametracker-agent.exe"
-          SHA="$(sha256sum < "${I}/upload/gametracker-agent.exe" | cut -d' ' -f1)"
-          echo "${SHA}" | grep -Eq '^[0-9a-f]{64}$'
-          echo "installer sha256: ${SHA} (version 0.2.${GITHUB_RUN_NUMBER})"
-          echo "sha256=${SHA}" >> "$GITHUB_OUTPUT"
-          echo "version=0.2.${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
-
-      - name: Upload the installer
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: gametracker-agent-installer
-          path: ${{ runner.temp }}/installer/upload/gametracker-agent.exe
-          if-no-files-found: error
-          retention-days: 7
-
       - name: Backend log
         if: failure()
         run: cat "${RUNNER_TEMP}/e2e/backend.log" || true
@@ -545,21 +626,27 @@ jobs:
   # publishes, never a lower version, one file replaced atomically, anything else removed.
   publish-agent:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: windows-agent
+    needs: [build-installer, windows-agent]
     runs-on: self-hosted
     timeout-minutes: 10
+    # Never cancelled by a newer run: a cancel between the installer's rename and the JSON's
+    # would leave the JSON announcing the previous version (CISO). With the workflow's own
+    # group queuing on main, a run here always finishes.
+    concurrency:
+      group: agent-publish
+      cancel-in-progress: false
     env:
       # docker-compose.yaml mounts this directory READ-ONLY into the frontend, and
       # frontend/nginx.conf serves exactly these two names (runtime.test.js holds all three).
       AGENT_PUBLISH_DIR: /home/docker/gametracker/agent-download
       AGENT_EXE_NAME: gametracker-agent.exe
       AGENT_JSON_NAME: gametracker-agent.json
-      AGENT_SHA256: ${{ needs.windows-agent.outputs.sha256 }}
-      AGENT_VERSION: ${{ needs.windows-agent.outputs.version }}
-      INCOMING_DIR: ${{ runner.temp }}/agent-installer-${{ github.run_id }}-${{ github.run_attempt }}
+      # From build-installer, the job with no npm and no backend, never from windows-agent.
+      AGENT_SHA256: ${{ needs.build-installer.outputs.sha256 }}
+      AGENT_VERSION: ${{ needs.build-installer.outputs.version }}
     steps:
       - name: Clear the download folder
-        run: rm -rf "${INCOMING_DIR}"
+        run: rm -rf "${RUNNER_TEMP}/agent-installer-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
 
       - name: Download the installer (it is never run here)
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -570,8 +657,11 @@ jobs:
       - name: Check and publish the installer
         run: |
           set -euo pipefail
-          echo "${AGENT_SHA256}" | grep -Eq '^[0-9a-f]{64}$' || { echo "::error::no installer hash from windows-agent"; exit 1; }
-          echo "${AGENT_VERSION}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "::error::no installer version from windows-agent"; exit 1; }
+          INCOMING_DIR="${RUNNER_TEMP}/agent-installer-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          echo "${AGENT_SHA256}" | grep -Eq '^[0-9a-f]{64}$' || { echo "::error::no installer hash from build-installer"; exit 1; }
+          # Exactly three parts, as the agent (UpdateCheck.IsThreePart) and the web page
+          # (agentDownload.js) compare them; sort -V below agrees with both on that shape.
+          echo "${AGENT_VERSION}" | grep -Eq '^[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}$' || { echo "::error::no three-part installer version from build-installer"; exit 1; }
           IN="${INCOMING_DIR}/${AGENT_EXE_NAME}"
           [ -f "${IN}" ] && [ ! -L "${IN}" ] || { echo "::error::the artifact holds no installer"; exit 1; }
           # RECOMPUTED here: the artifact is checked against the hash windows-agent reported.
@@ -591,9 +681,12 @@ jobs:
           PUBLISHED_JSON="${AGENT_PUBLISH_DIR}/${AGENT_JSON_NAME}"
           if [ -f "${PUBLISHED_JSON}" ] && [ ! -L "${PUBLISHED_JSON}" ]; then
             OLD="$(sed -n 's/.*"version":"\([0-9.]*\)".*/\1/p' "${PUBLISHED_JSON}" | cut -c1-32)"
+            # The commit IS main's head here, so an older version is a fault to fix, not a
+            # re-run to skip: the run number was reset (a renamed or re-created workflow), or
+            # the JSON is wrong. Fail, loudly (Architect). Recovery: agent/README.md "Version".
             if [ -n "${OLD}" ] && [ "$(printf '%s\n%s\n' "${OLD}" "${AGENT_VERSION}" | sort -V | sed -n 1p)" != "${OLD}" ]; then
-              echo "::warning::${OLD} is already published, newer than ${AGENT_VERSION}. Nothing was published."
-              exit 0
+              echo "::error::${OLD} is already published, newer than ${AGENT_VERSION} at main's head. Nothing was published; see agent/README.md \"Version\"."
+              exit 1
             fi
           fi
 
@@ -614,4 +707,4 @@ jobs:
 
       - name: Remove the downloaded copy
         if: always()
-        run: rm -rf "${INCOMING_DIR}"
+        run: rm -rf "${RUNNER_TEMP}/agent-installer-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"

@@ -301,6 +301,27 @@ Record the date under MOB-38 in `mobile/ROADMAP.md` when done.
 
 ---
 
+## AG-6 part 2: when the Windows agent download stops updating
+
+`agent.yml`'s `publish-agent` writes `/home/docker/gametracker/agent-download/`. It publishes
+only from a push to `main` whose commit is still `main`'s head, and only a version not lower
+than the one published. Two ways it stalls, neither of which breaks anything already served:
+
+1. **The run number was reset** (the workflow file renamed or re-created, so `run_number`
+   starts again at 1): the job FAILS with "already published, newer than ...". Delete
+   `/home/docker/gametracker/agent-download/gametracker-agent.json` on the host and re-run the
+   failed run. Agents on the old, higher version will not offer the new one as an update;
+   see `agent/README.md` "Version recovery".
+2. **A later merge did not touch the agent** (`agent.yml` is path-filtered, so it does not
+   run), or ran first: the last agent change's run sees that its commit is no longer `main`'s
+   head and publishes nothing (a notice, not a failure). The download stays at the previous
+   version. Recovery: push any change under `agent/` (or to `agent.yml`) to `main`; its run
+   publishes from the new head. Re-running the old run does not help, for the same reason.
+
+Check what is published with `cat /home/docker/gametracker/agent-download/gametracker-agent.json`.
+
+---
+
 ## MOB-40: the Android release signing key
 
 `android.yml` publishes the app at `/download/gametracker.apk` only when a signing key is

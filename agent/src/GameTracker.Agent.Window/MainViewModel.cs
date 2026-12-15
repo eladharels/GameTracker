@@ -163,6 +163,7 @@ internal sealed class MainViewModel : ObservableObject
     public string UpdateText { get => _updateText; private set => Set(ref _updateText, value); }
     public bool HasUpdate { get => _hasUpdate; private set { if (Set(ref _hasUpdate, value)) DownloadUpdateCommand.Refresh(); } }
     public string UpdateButton { get; } = StatusText.UpdateButton;
+    public string UpdateButtonName { get; } = StatusText.UpdateButtonName;
     public AsyncCommand DownloadUpdateCommand { get; }
 
     private Version? _checked;
@@ -182,7 +183,7 @@ internal sealed class MainViewModel : ObservableObject
     internal void ShowUpdate(Version? available)
     {
         _shown = available;
-        UpdateText = StatusText.UpdateAvailable(available) ?? "";
+        UpdateText = StatusText.UpdateBanner(available) ?? "";
         HasUpdate = available is not null;
     }
 

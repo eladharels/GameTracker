@@ -63,7 +63,7 @@ public sealed class InstallerTests : IDisposable
 
     public void Dispose() => _temp.Dispose();
 
-    private static MemoryStream Payload(Action<ZipArchive>? also = null, byte[]? ludusavi = null, string? omit = null, string marker = "v1")
+    private static MemoryStream Payload(Action<ZipArchive>? also = null, byte[]? ludusavi = null, string? omit = null, string marker = "v1", string? version = null)
     {
         var ms = new MemoryStream();
         using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
@@ -77,6 +77,8 @@ public sealed class InstallerTests : IDisposable
             Add(InstallLayout.WindowExe, Encoding.UTF8.GetBytes("window " + marker));
             Add(InstallLayout.CliExe, Encoding.UTF8.GetBytes("cli " + marker));
             Add(InstallLayout.LudusaviExe, ludusavi ?? Ludusavi);
+            // The version the test installs, as agent.yml writes it (with a line ending).
+            Add(InstallLayout.VersionFile, Encoding.UTF8.GetBytes((version ?? "0.2.10") + "\r\n"));
             Add("runtimes/win-x64/native/thing.dll", Encoding.UTF8.GetBytes("native"));
             also?.Invoke(zip);
         }
@@ -84,8 +86,8 @@ public sealed class InstallerTests : IDisposable
         return ms;
     }
 
-    private InstallResult Install(string version, MemoryStream? payload = null) =>
-        Installer.Install(payload ?? Payload(), Version.Parse(version), _layout, _system, Pin);
+    private InstallResult Install(string version, MemoryStream? payload = null, string marker = "v1") =>
+        Installer.Install(payload ?? Payload(marker: marker, version: version), Version.Parse(version), _layout, _system, Pin);
 
     private string Program(string file) => Path.Combine(_layout.ProgramDir, file);
 
@@ -110,7 +112,7 @@ public sealed class InstallerTests : IDisposable
         Install("0.2.10");
         File.WriteAllText(Program("stale-from-0.2.10.dll"), "old");
 
-        var r = Install("0.2.11", Payload(marker: "v2"));
+        var r = Install("0.2.11", marker: "v2");
 
         Assert.Equal(InstallOutcome.Upgraded, r.Outcome);
         Assert.Equal(new Version(0, 2, 10), r.Previous);
@@ -137,7 +139,7 @@ public sealed class InstallerTests : IDisposable
     {
         Install("0.2.10");
         _system.Calls.Clear();
-        var r = Install("0.2.9", Payload(marker: "older"));
+        var r = Install("0.2.9", marker: "older");
         Assert.Equal(InstallOutcome.Downgrade, r.Outcome);
         Assert.False(r.Succeeded);
         Assert.Equal(new Version(0, 2, 10), r.Previous);
@@ -151,7 +153,7 @@ public sealed class InstallerTests : IDisposable
     {
         Install("0.2.10");
         _system.LockHeld = true;
-        var r = Install("0.2.11", Payload(marker: "v2"));
+        var r = Install("0.2.11", marker: "v2");
         Assert.Equal(InstallOutcome.AgentRunning, r.Outcome);
         Assert.Equal("window v1", File.ReadAllText(Program(InstallLayout.WindowExe)));
         Assert.Contains("Quit", StatusText.InstallResult(r), StringComparison.Ordinal);
@@ -198,19 +200,71 @@ public sealed class InstallerTests : IDisposable
     public void A_missing_program_or_an_unpinned_ludusavi_refuses_and_keeps_the_old_install()
     {
         Install("0.2.10");
-        var missing = Install("0.2.11", Payload(omit: InstallLayout.CliExe));
+        var missing = Install("0.2.11", Payload(omit: InstallLayout.CliExe, version: "0.2.11"));
         Assert.Equal(InstallOutcome.InvalidPayload, missing.Outcome);
         Assert.Contains(InstallLayout.CliExe, missing.Detail, StringComparison.Ordinal);
 
-        var swapped = Install("0.2.11", Payload(ludusavi: "a different build"u8.ToArray()));
+        var swapped = Install("0.2.11", Payload(ludusavi: "a different build"u8.ToArray(), version: "0.2.11"));
         Assert.Equal(InstallOutcome.InvalidPayload, swapped.Outcome);
         Assert.Contains("pinned", swapped.Detail, StringComparison.Ordinal);
 
-        var noPin = Installer.Install(Payload(), new Version(0, 2, 11), _layout, _system, Pin with { ExeSha256 = new string('0', 64) });
+        var noPin = Installer.Install(Payload(version: "0.2.11"), new Version(0, 2, 11), _layout, _system, Pin with { ExeSha256 = new string('0', 64) });
         Assert.Equal(InstallOutcome.InvalidPayload, noPin.Outcome);
 
         Assert.Equal("window v1", File.ReadAllText(Program(InstallLayout.WindowExe)));
         Assert.Equal(new Version(0, 2, 10), _system.Installed);
+    }
+
+    [Fact]
+    public void A_payload_of_another_version_than_the_setup_is_refused()
+    {
+        // agent.yml builds the payload and the setup with ONE build number; a mismatch would
+        // register one version while installing another (Architect review).
+        var r = Install("0.2.11", Payload(version: "0.2.10"));
+        Assert.Equal(InstallOutcome.InvalidPayload, r.Outcome);
+        Assert.Contains("0.2.10", r.Detail, StringComparison.Ordinal);
+        Assert.Equal(InstallOutcome.InvalidPayload, Install("0.2.11", Payload(version: "not a version")).Outcome);
+        Assert.Equal(InstallOutcome.InvalidPayload, Install("0.2.11", Payload(omit: InstallLayout.VersionFile, version: "0.2.11")).Outcome);
+        Assert.False(Directory.Exists(_layout.ProgramDir));
+    }
+
+    [Fact]
+    public void The_only_copy_of_an_interrupted_upgrade_is_moved_back_not_deleted()
+    {
+        // Stopped between its two renames: the install folder is gone and the old one is
+        // beside it. Even an install that then fails puts it back.
+        var old = _temp.Write("Programs/.GameTracker Agent.old-abc/GameTrackerAgent.exe", "the only copy");
+        _temp.Write("Programs/.GameTracker Agent.new-def/partial.dll", "half");
+        var r = Install("0.2.11", Payload(version: "0.2.10"));
+        Assert.Equal(InstallOutcome.InvalidPayload, r.Outcome);
+        Assert.Equal("the only copy", File.ReadAllText(Program(InstallLayout.WindowExe)));
+        Assert.Equal(["GameTracker Agent"], Directory.GetDirectories(_temp.Combine("Programs")).Select(Path.GetFileName));
+        Assert.False(File.Exists(old));
+    }
+
+    [Fact]
+    public void A_failed_swap_reports_the_original_error_and_leaves_no_staging_folder()
+    {
+        // A FILE where the install folder belongs: the final rename fails, there is nothing
+        // to put back, and the error is the rename's own.
+        Directory.CreateDirectory(_temp.Combine("Programs"));
+        File.WriteAllText(_layout.ProgramDir, "in the way");
+        Assert.ThrowsAny<IOException>(() => Install("0.2.10"));
+        Assert.Equal(["GameTracker Agent"], Directory.EnumerateFileSystemEntries(_temp.Combine("Programs")).Select(Path.GetFileName));
+        Assert.Empty(_system.Calls);
+    }
+
+    [Fact]
+    public void A_failed_rollback_does_not_hide_the_original_error()
+    {
+        var original = new IOException("access denied to the new folder");
+        var restore = new IOException("the old folder is locked");
+        var e = Installer.SwapAndRestoreFailed(original, restore, @"C:\P\.GameTracker Agent.old-1");
+        Assert.Contains("access denied to the new folder", e.Message);
+        Assert.Contains("the old folder is locked", e.Message);
+        Assert.Contains(@"C:\P\.GameTracker Agent.old-1", e.Message);
+        var both = Assert.IsType<AggregateException>(e.InnerException);
+        Assert.Equal([original, restore], both.InnerExceptions);
     }
 
     [Fact]
@@ -301,6 +355,25 @@ public sealed class InstallerTests : IDisposable
         Assert.DoesNotContain("a%TEMP%b", script, StringComparison.Ordinal);
         Assert.EndsWith("del \"%~f0\"\r\n", script, StringComparison.Ordinal);
         Assert.Throws<ArgumentException>(() => InstallCommands.RemovalScript(["C:\\a\" & calc & \""]));
+        Assert.Throws<ArgumentException>(() => InstallCommands.RemovalScript(["C:\\a\r\ndel C:\\x"]));
+    }
+
+    [Theory]
+    [InlineData(@"C:\Users\bob%i\AppData\Local\Programs\GameTracker Agent")]
+    [InlineData(@"C:\Users\%gt_try%\GameTracker Agent")]
+    [InlineData(@"C:\Users\a!b!\GameTracker Agent")]
+    public void A_path_cannot_reach_the_scripts_own_variables(string path)
+    {
+        // No FOR loop at all: a FOR variable (%%i) is substituted after %% is undone, so a
+        // path holding "%i" was rewritten by the loop (CISO review). The counter is a plain
+        // %gt_try%, and the path's own % are doubled, which the parser undoes ONCE.
+        var script = InstallCommands.RemovalScript([path]);
+        Assert.DoesNotContain("for ", script, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("%%i", script.Replace(path.Replace("%", "%%", StringComparison.Ordinal), "", StringComparison.Ordinal), StringComparison.Ordinal);
+        Assert.Contains("rmdir /s /q \"" + path.Replace("%", "%%", StringComparison.Ordinal) + "\"", script, StringComparison.Ordinal);
+        // Every % in the script outside the escaped path is one of the script's own.
+        var rest = script.Replace(path.Replace("%", "%%", StringComparison.Ordinal), "", StringComparison.Ordinal);
+        Assert.Equal(["%gt_try%", "%~f0"], System.Text.RegularExpressions.Regex.Matches(rest, "%[^%\\s\"]*%?").Select(m => m.Value).Distinct());
     }
 
     [Fact]
@@ -326,7 +399,10 @@ public sealed class UpdateCheckTests
 
     [Theory]
     [InlineData("{\"version\":\"0.2.57\",\"sha256\":\"" + Hash + "\"}", "0.2.57")]
-    [InlineData("{\"version\":\"1.0\",\"sha256\":\"" + Hash + "\",\"extra\":1}", "1.0")]
+    [InlineData("{\"version\":\"1.0.0\",\"sha256\":\"" + Hash + "\",\"extra\":1}", "1.0.0")]
+    [InlineData("{\"version\":\"1.0\",\"sha256\":\"" + Hash + "\"}", null)]       // three parts, always
+    [InlineData("{\"version\":\"1.0.0.0\",\"sha256\":\"" + Hash + "\"}", null)]
+    [InlineData("{\"version\":\"1.-1.0\",\"sha256\":\"" + Hash + "\"}", null)]
     [InlineData("{\"version\":\"0.2.57\",\"sha256\":\"short\"}", null)]
     [InlineData("{\"version\":\"0.2.57\",\"sha256\":\"" + "zz" + "23456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" + "\"}", null)]
     [InlineData("{\"version\":\"not a version\",\"sha256\":\"" + Hash + "\"}", null)]
@@ -364,6 +440,10 @@ public sealed class UpdateCheckTests
         clock.Now = clock.Now.AddHours(-1);
         await check.CheckIfDueAsync(Server, default);
         Assert.Equal(3, handler.Requests.Count);
+        Assert.False(check.IsDue);
+        clock.Now = clock.Now.AddHours(6);
+        Assert.True(check.IsDue);
+        clock.Now = clock.Now.AddHours(-6);
         // `gt-agent status` forces it.
         await check.CheckIfDueAsync(Server, default, force: true);
         Assert.Equal(4, handler.Requests.Count);
@@ -423,7 +503,12 @@ public sealed class UpdateCheckTests
         Assert.Equal("Version 0.2.57 is available — download it from GameTracker and run it. Your pairing and settings are kept.",
             StatusText.UpdateAvailable(new Version(0, 2, 57)));
         Assert.StartsWith("Version 1.0 is available", StatusText.UpdateAvailable(new Version(1, 0)), StringComparison.Ordinal);
-        Assert.Equal("Download", StatusText.UpdateButton);
+        Assert.Equal("Version 0.2.57 is available. Download the installer and run it; your pairing and settings are kept.",
+            StatusText.UpdateBanner(new Version(0, 2, 57)));
+        Assert.Null(StatusText.UpdateBanner(null));
+        Assert.Equal("_Download update", StatusText.UpdateButton);
+        Assert.Equal("Download update", StatusText.UpdateButtonName);
+        Assert.Equal("GameTracker Agent could not be removed: Access is denied.", StatusText.UninstallFailed("Access is denied."));
         Assert.Contains("already installed", StatusText.InstallConfirm(new Version(0, 2, 5), new Version(0, 2, 5)), StringComparison.Ordinal);
         Assert.Contains("for this Windows user", StatusText.InstallConfirm(new Version(0, 2, 5), null), StringComparison.Ordinal);
         Assert.Contains("Nothing was removed", StatusText.UninstallRunning, StringComparison.Ordinal);
