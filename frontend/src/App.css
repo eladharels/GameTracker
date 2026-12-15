@@ -7266,7 +7266,9 @@ p.computer-muted { margin: 0; }
 .gdm-restore-password { display: flex; flex-direction: column; gap: 0.3rem; }
 .gdm-restore-password .ent-input { min-height: 44px; }
 .gdm-restore .gdm-saves-btn { min-height: 44px; }
-.gdm-restore-status:empty { display: none; }
+/* Never display:none: a hidden live region is not in the accessibility tree, and a message
+   shown and filled in one render is skipped by some screen readers. Just cancel the gap. */
+.gdm-restore-status:empty { margin-top: -0.65rem; }
 .gdm-restore .gdm-saves-error .gdm-saves-btn { margin-left: 0.4rem; }
 /* The row's Restore…/Delete… (and Keep) sit side by side: full tap targets on touch. */
 @media (max-width: 768px), (pointer: coarse) {

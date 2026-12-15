@@ -256,8 +256,13 @@ describe('GameDetailModal save backups (AG-4)', () => {
       routes({ summary: () => (++calls === 1 ? Promise.reject(new Error('down')) : Promise.resolve({ data: SUMMARY })) })
       open({ installedOn: ['ANN-DESKTOP'] })
       fireEvent.click(await screen.findByRole('button', { name: /Restore the backup from/ }))
-      fireEvent.click(await screen.findByRole('button', { name: 'Try again' }))
+      const retry = await screen.findByRole('button', { name: 'Try again' })
+      retry.focus()
+      fireEvent.click(retry)
+      // The button is gone at once; focus goes to the panel heading, never <body> (FE-19).
+      expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Restore this backup?' }))
       expect(await screen.findByText('A safety backup is taken first.')).toBeTruthy()
+      expect(document.activeElement).not.toBe(document.body)
     })
   })
 

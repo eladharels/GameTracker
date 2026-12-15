@@ -105,15 +105,12 @@ export default function RestorePanel({ backup, installedOn, onDone, onCancel }) 
         )}
         {anyOnline && !agentId && <p className="stats-note">Choose the computer to restore on.</p>}
         {agentId && summary === null && <p className="stats-note">Checking…</p>}
-        {summary && !summary.failed && !summary.installedOnComputer && (
-          <p className="gdm-restore-warn">{summary.computer.name} hasn&rsquo;t reported this game as installed. The restore may fail.</p>
-        )}
       </div>
 
       {agents?.failed && (
         <p className="gdm-saves-error">
           Couldn&rsquo;t load your computers.{' '}
-          <button type="button" className="gdm-saves-btn" onClick={() => setAgentsTry((n) => n + 1)}>Try again</button>
+          <button type="button" className="gdm-saves-btn" onClick={() => { headingRef.current?.focus(); setAgentsTry((n) => n + 1) }}>Try again</button>
         </p>
       )}
 
@@ -134,7 +131,7 @@ export default function RestorePanel({ backup, installedOn, onDone, onCancel }) 
       {summary?.failed && (
         <p className="gdm-saves-error">
           Couldn&rsquo;t check this restore.{' '}
-          <button type="button" className="gdm-saves-btn" onClick={() => setSummaryTry((n) => n + 1)}>Try again</button>
+          <button type="button" className="gdm-saves-btn" onClick={() => { headingRef.current?.focus(); setSummaryTry((n) => n + 1) }}>Try again</button>
         </p>
       )}
       {summary && !summary.failed && (
@@ -150,6 +147,13 @@ export default function RestorePanel({ backup, installedOn, onDone, onCancel }) 
           </ul>
         </div>
       )}
+      {/* Next to the summary it qualifies; a region that is always mounted, so the warning is
+          announced when switching to a computer without the game. */}
+      <div role="status" className="gdm-restore-status">
+        {summary && !summary.failed && !summary.installedOnComputer && (
+          <p className="gdm-restore-warn">{summary.computer.name} hasn&rsquo;t reported this game as installed. The restore may fail.</p>
+        )}
+      </div>
 
       {ready && (
         <label className="gdm-restore-password">
