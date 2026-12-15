@@ -103,6 +103,8 @@ async function check(label, fn) { try { await fn(); ok(label); } catch (e) { fai
       const installed = await agents.installedForOwner(owner);
       assert.deepStrictEqual(installed.map((g) => [g.gameKey, g.libraryGameId, g.match]),
         [['folder:Indie', 'igdb_99', 'name'], ['steam:620', 'igdb_72', 'steam']]);
+      const [named] = await agents.listForOwner(owner);
+      assert.ok(installed.every((g) => g.agentName === named.name), 'each installed game names its computer');
       assert.deepStrictEqual(await agents.installedForOwner(other), [], "another account saw this owner's computer");
 
       const [pc] = await agents.listForOwner(owner);

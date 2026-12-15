@@ -2874,16 +2874,25 @@ in the plan.
   the tab is visible; responses are generation-counted.
 - **Installed badges** on library cards and "Installed on …" in the detail dialog.
 - **Backups per game** in the detail dialog, with inline delete. Restore is AG-5.
-- **One link rule**, `services/library.js#linkInstalled`: the Steam app id first, then a
-  unique normalised name. An ambiguous name links nothing, because a wrong link would show
-  another game's saves.
+- **One link rule**, `services/library.js#linkInstalled`: the Steam app id (reported, or from
+  a `steam:<id>` key) first, then a unique normalised name. Ambiguous links nothing: two rows
+  with the same Steam id, two with the same name, or a name whose only row carries a
+  DIFFERENT Steam id (a remake and its original). A wrong link would show another game's
+  saves. The card and the dialog call it with the same inputs.
 - Two browser-session v1 routes (narrow door: the browser is the client, the logic is in
   `agents.installedForOwner` and `saves.listForLibraryGame`): `GET /api/user/me/installed`
   and `GET /api/user/me/games/:gameId/backups` (404 for a game not in the caller's library).
 - Tests: route tiers, exact key sets, the owner-scoped SQL, the link rule, the integration
   suite (linking, owner scoping, a game's backups), 12 component tests, and a smoke step
   (the routes through nginx, the agent token refused).
-- [ ] Follow-up: the web app's filled accent buttons are white on violet at 4.23:1 (an AA
+- Review fixes: the Architect rejected the first version, because a remake linked to its
+  original by name when their Steam ids differed. That is fixed. Also: the badge and the
+  dialog now derive the Steam id identically; a game's backups are read by its own keys,
+  so the account's other backups do not push them past the list limit; the installed rows
+  carry `agentName`; and the library keeps its badges in a Map (CISO: a game id of
+  `__proto__`).
+- [ ] Follow-up (CISO): if a restore is ever started from the game dialog, a name-only link
+  must not be enough. The R9 summary must name the backup's own game and computer.- [ ] Follow-up: the web app's filled accent buttons are white on violet at 4.23:1 (an AA
   fail for normal text). The new buttons are outlined; fix the token for the rest.
 
 ### [ ] AG-5 Restore: local, and from the web only while the agent is online

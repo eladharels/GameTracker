@@ -384,25 +384,36 @@ async function listForOwner(userId, { gameKey } = {}) {
 
 // The backups of ONE library game (ROADMAP AG-4), for the game's detail dialog. A backup
 // names the agent's key and the name it had then, never a library id, so it is linked
-// by library.linkInstalled -- the same rule as the installed badges, so the dialog and
-// the card cannot disagree. Its Steam app id comes from what the computer reported, or,
-// for a game no longer installed anywhere, from a 'steam:<id>' key. A game that is not in
-// the caller's library is NOT_FOUND, like any other id that is not theirs.
+// by library.linkInstalled -- the same rule, with the same inputs, as the installed
+// badges, so the dialog and the card cannot disagree. The Steam app id is what the
+// owner's computers reported for that key (two different ids reported: none), else the
+// 'steam:<id>' key itself. Only the keys that link to this game are read, so the
+// newest MAX_LIST of THIS game's backups are listed, whatever else the account holds.
+// A game that is not in the caller's library is NOT_FOUND, like any other id not theirs.
 async function listForLibraryGame(userId, gameId) {
   if (typeof gameId !== 'string' || !gameId || gameId.length > library.MAX_GAME_ID) throw serviceError(CODES.NOT_FOUND, 'Game not found');
   const rows = await library.listLinkRows(userId);
   if (!rows.some((r) => String(r.game_id) === gameId)) throw serviceError(CODES.NOT_FOUND, 'Game not found');
-  const [backups, reported] = await Promise.all([
-    listForOwner(userId),
+  const [named, reported] = await Promise.all([
+    db.promises.all('SELECT DISTINCT game_key, game_name FROM save_backups WHERE user_id = ?', [userId]),
     db.promises.all(
       'SELECT DISTINCT game_key, steam_app_id FROM agent_games WHERE user_id = ? AND steam_app_id IS NOT NULL', [userId]),
   ]);
-  const steamByKey = new Map(reported.map((r) => [r.game_key, r.steam_app_id]));
-  return backups.filter((b) => {
-    const steamAppId = steamByKey.get(b.gameKey) ?? library.steamAppIdFromKey(b.gameKey);
-    const link = library.linkInstalled(rows, { steamAppId, name: b.gameName });
+  const steamByKey = new Map();
+  for (const r of reported) {
+    const id = String(r.steam_app_id);
+    steamByKey.set(r.game_key, steamByKey.has(r.game_key) && steamByKey.get(r.game_key) !== id ? null : id);
+  }
+  const linked = (key, name) => {
+    const link = library.linkInstalled(rows, { gameKey: key, steamAppId: steamByKey.get(key), name });
     return link !== null && link.gameId === gameId;
-  });
+  };
+  const keys = [...new Set(named.filter((r) => linked(r.game_key, r.game_name)).map((r) => r.game_key))];
+  if (keys.length === 0) return [];
+  const found = await db.promises.all(
+    `SELECT * FROM save_backups WHERE user_id = ? AND game_key = ANY(?::text[])
+      ORDER BY created_at DESC, id DESC LIMIT ${MAX_LIST}`, [userId, keys]);
+  return found.filter((b) => linked(b.game_key, b.game_name)).map(backupView);
 }
 
 async function listForAgent(tokenId, opts) {

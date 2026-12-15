@@ -164,22 +164,23 @@ export default function LibraryPage({ user }) {
   // server (services/library.js#linkInstalled). Like the timings: a decoration, so it is
   // not awaited with the library and a failure shows nothing. The badge sits OVER the
   // cover, so its arriving late moves nothing on the card.
-  const [installedOn, setInstalledOn] = useState({})
+  // A Map, not an object: a library game id is the owner's own string, and `__proto__`
+  // or `constructor` as an object key would break the page (CISO review).
+  const [installedOn, setInstalledOn] = useState(() => new Map())
   useEffect(() => {
-    if (!user) { setInstalledOn({}); return }
+    if (!user) { setInstalledOn(new Map()); return }
     let cancelled = false
-    Promise.all([api.get(`${API_BASE}/user/me/agents`), api.get(`${API_BASE}/user/me/installed`)])
-      .then(([agents, installed]) => {
+    api.get(`${API_BASE}/user/me/installed`)
+      .then((installed) => {
         if (cancelled) return
-        const list = agents.data?.agents
         const games = installed.data?.games
-        if (!Array.isArray(list) || !Array.isArray(games)) return
-        const names = new Map(list.map((a) => [a.id, a.name]))
-        const map = {}
+        if (!Array.isArray(games)) return
+        const map = new Map()
         for (const g of games) {
-          if (!g.libraryGameId || !names.has(g.agentId)) continue
-          const on = (map[g.libraryGameId] ||= [])
-          if (!on.includes(names.get(g.agentId))) on.push(names.get(g.agentId))
+          if (!g.libraryGameId || typeof g.agentName !== 'string') continue
+          if (!map.has(g.libraryGameId)) map.set(g.libraryGameId, [])
+          const on = map.get(g.libraryGameId)
+          if (!on.includes(g.agentName)) on.push(g.agentName)
         }
         setInstalledOn(map)
       })
@@ -832,11 +833,11 @@ export default function LibraryPage({ user }) {
                     />
                   )}
                   <div className="game-cover-container">
-                    {installedOn[game.game_id] && (
-                      <span className="installed-badge" title={`Installed on ${installedOn[game.game_id].join(', ')}`}>
+                    {installedOn.has(game.game_id) && (
+                      <span className="installed-badge" title={`Installed on ${installedOn.get(game.game_id).join(', ')}`}>
                         <FaDesktop aria-hidden="true" />
                         <span className="installed-badge-text" aria-hidden="true">Installed</span>
-                        <span className="visually-hidden">Installed on {installedOn[game.game_id].join(', ')}</span>
+                        <span className="visually-hidden">Installed on {installedOn.get(game.game_id).join(', ')}</span>
                       </span>
                     )}
                     {game.cover_url ? (
@@ -1015,7 +1016,7 @@ export default function LibraryPage({ user }) {
         onSetStatus={setGameStatus}
         onRemove={(g) => removeGame(g.game_id)}
         username={user?.username}
-        installedOn={modalGame ? installedOn[modalGame.game_id] : undefined}
+        installedOn={modalGame ? installedOn.get(modalGame.game_id) : undefined}
         showBackups
         fallbackFocusRef={gamesListRef}
         historyVersion={timingsVersion}

@@ -1094,14 +1094,19 @@ function steamAppIdFromKey(key) {
 
 function linkInstalled(rows, game) {
   if (!Array.isArray(rows) || !game) return null;
-  const steam = game.steamAppId == null ? '' : String(game.steamAppId);
+  const reported = game.steamAppId == null ? '' : String(game.steamAppId);
+  const steam = reported || steamAppIdFromKey(game.gameKey) || '';
   if (steam) {
-    const bySteam = rows.find((r) => r.steam_app_id != null && String(r.steam_app_id) === steam);
-    if (bySteam) return { gameId: String(bySteam.game_id), match: 'steam' };
+    const bySteam = rows.filter((r) => r.steam_app_id != null && String(r.steam_app_id) === steam);
+    if (bySteam.length === 1) return { gameId: String(bySteam[0].game_id), match: 'steam' };
+    if (bySteam.length > 1) return null;  // the same game added twice: ambiguous, like a name
   }
   const name = normTitle(game.name);
   if (!name) return null;
-  const byName = rows.filter((r) => normTitle(r.game_name) === name);
+  // A row carrying a DIFFERENT Steam id is another game with the same name (a remake and
+  // its original), never a candidate.
+  const byName = rows.filter((r) => normTitle(r.game_name) === name
+    && (!steam || r.steam_app_id == null || String(r.steam_app_id) === ''));
   return byName.length === 1 ? { gameId: String(byName[0].game_id), match: 'name' } : null;
 }
 

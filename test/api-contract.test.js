@@ -2289,7 +2289,7 @@ checkAsync('installed and a game\'s backups: exact keys, the {error} envelope on
   const realAll = dbMod.promises.all;
   dbMod.promises.all = async (sql) => {
     if (/FROM agent_games/.test(sql) && /has_saves/.test(sql)) {
-      return [{ agent_id: 3, game_key: 'steam:367520', name: 'Hollow Knight', source: 'steam', steam_app_id: '367520', has_saves: true, save_bytes: 5 }];
+      return [{ agent_id: 3, agent_name: 'PC', game_key: 'steam:367520', name: 'Hollow Knight', source: 'steam', steam_app_id: '367520', has_saves: true, save_bytes: 5 }];
     }
     if (/FROM agent_games/.test(sql)) return [];
     if (/FROM user_games/.test(sql)) return [{ game_id: 'igdb_1', game_name: 'Hollow Knight', steam_app_id: '367520' }];
@@ -2306,7 +2306,7 @@ checkAsync('installed and a game\'s backups: exact keys, the {error} envelope on
     handlerFor('get', '/api/user/me/installed')({ user: { id: 7 } }, installed);
     await sent(installed);
     assertKeys(installed.body, ['games'], 'GET /api/user/me/installed');
-    assertKeys(installed.body.games[0], ['agentId', 'gameKey', 'name', 'source', 'hasSaves', 'saveBytes', 'libraryGameId', 'match'], 'installed game');
+    assertKeys(installed.body.games[0], ['agentId', 'agentName', 'gameKey', 'name', 'source', 'hasSaves', 'saveBytes', 'libraryGameId', 'match'], 'installed game');
 
     const backups = recordingRes();
     handlerFor('get', '/api/user/me/games/:gameId/backups')({ user: { id: 7 }, params: { gameId: 'igdb_1' } }, backups);

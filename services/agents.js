@@ -216,17 +216,20 @@ async function listForOwner(userId) {
 async function installedForOwner(userId) {
   const [games, rows] = await Promise.all([
     db.promises.all(
-      `SELECT agent_id, game_key, name, source, steam_app_id, has_saves, save_bytes
-         FROM agent_games
-        WHERE user_id = ?
-        ORDER BY agent_id ASC, lower(name) ASC, game_key ASC`,
+      `SELECT g.agent_id, a.name AS agent_name, g.game_key, g.name, g.source, g.steam_app_id,
+              g.has_saves, g.save_bytes
+         FROM agent_games g
+         JOIN agents a ON a.id = g.agent_id AND a.user_id = g.user_id
+        WHERE g.user_id = ?
+        ORDER BY g.agent_id ASC, lower(g.name) ASC, g.game_key ASC`,
       [userId]),
     library.listLinkRows(userId),
   ]);
   return games.map((g) => {
-    const link = library.linkInstalled(rows, { steamAppId: g.steam_app_id, name: g.name });
+    const link = library.linkInstalled(rows, { gameKey: g.game_key, steamAppId: g.steam_app_id, name: g.name });
     return {
       agentId: g.agent_id,
+      agentName: g.agent_name,
       gameKey: g.game_key,
       name: g.name,
       source: g.source,
