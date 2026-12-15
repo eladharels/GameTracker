@@ -2883,7 +2883,7 @@ in the plan.
   `agents.installedForOwner` and `saves.listForLibraryGame`): `GET /api/user/me/installed`
   and `GET /api/user/me/games/:gameId/backups` (404 for a game not in the caller's library).
 - Tests: route tiers, exact key sets, the owner-scoped SQL, the link rule, the integration
-  suite (linking, owner scoping, a game's backups), 12 component tests, and a smoke step
+  suite (linking, owner scoping, a game's backups), 13 component tests, and a smoke step
   (the routes through nginx, the agent token refused).
 - Review fixes: the Architect rejected the first version, because a remake linked to its
   original by name when their Steam ids differed. That is fixed. Also: the badge and the
