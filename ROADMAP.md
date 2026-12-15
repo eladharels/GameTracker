@@ -2815,10 +2815,10 @@ in the plan.
   - [ ] **Before AG-5 (CISO):** the Ludusavi manifest is fetched unpinned (`manifest update`).
     It decides what a backup reads, and in AG-5 it is the restore allow-list (SPIKE finding 7).
     Pin or verify it, or bound the allow-list independently of it.
-  - [ ] **Part 2 (Architect):** a single-instance lock (a named mutex) so the tray and a
-    `gt-agent` run cannot share state.json and Ludusavi's work folder; a busy/activity state
-    and upload progress for the window (the uploader already takes an `IProgress`);
-    `Changed` should carry an immutable snapshot.
+  - [x] **Part 2 (Architect):** a single-instance lock so the tray and a `gt-agent` run
+    cannot share state.json and Ludusavi's work folder (done as `AgentLock`, a lock file in
+    the data folder rather than a named mutex: the shared thing IS the folder); an activity
+    state with upload progress; `Changed` carries an immutable `AgentSnapshot`. All in part 2.
   - [ ] `Summary().Changed` counts Ludusavi's `Different` only: a game whose local backup was
     made but whose upload failed reads as unchanged. Count `zip sha != last uploaded` too.
   - [ ] A lost `complete` response makes the agent abort and re-upload later, and the server
@@ -2834,7 +2834,33 @@ in the plan.
     Put `LudusaviRunner` behind an interface and stub it (part 2's tests want that too), or
     add a `.cmd` stand-in.
   - [ ] The installer (AG-6): self-contained single file, code-signed (R6).
-- [ ] **Part 2: the WPF window and tray** (UI/UX review).
+- [x] **Part 2: the WPF window and tray** (PR #40). `GameTrackerAgent.exe`, a second host over
+  the same `AgentRuntime`/`AgentService`/`AgentSetup`: the top bar (state, its fix, server,
+  account, heartbeat, versions), Overview, Games (search, status, Back up now), Activity,
+  Settings (pair/forget, folders, custom games, start with Windows), and the tray icon
+  (green/amber/red, Open/Scan now/Quit). One status per game (`GameStatus`), so the
+  heartbeat's counts are now exclusive. `agent.yml` self-tests the window (binding errors fail
+  it; each screen is printed as a PNG) and proves the folder lock end to end.
+  CISO, Architect and UI/UX reviews. Follow-ups:
+  - [ ] The window uses the default violet accent; the web app's six presets are a per-browser
+    setting the agent cannot read. Offer the same choice in the agent's Settings.
+  - [ ] A log file. The Activity tab holds only what happened since the agent started.
+  - [ ] Games: back up several (or all changed) at once; open a game's save folder.
+  - [ ] CLI `status` uses its own words for a game's state; use `StatusText.Status` (Architect).
+  - [ ] A second launch in the moment between taking the lock and creating the show signal
+    reads "another agent is running" instead of bringing the window forward (Architect).
+  - [ ] UI/UX non-blocking notes:
+    - High contrast is chosen at startup only, from snapshots of the system colours; follow
+      the system's changes. Errors use HotTrack, the link colour.
+    - Input, checkbox and scrollbar borders are under 3:1. The web app has the same
+      tokens, and its accent button has the same 4.23:1 contrast (FE follow-up).
+    - The tray icon is one 32 px image: ship 16/20/24 px, and a shape for Problem as well
+      as a colour. The tray menu has no status line, and Quit does not warn during an upload.
+    - In a list, the selected row's border and the focus ring are both violet.
+    - The running command is disabled, which drops keyboard focus.
+    - Pairing shows no "Pairing…" text.
+    - The "still running in the tray" balloon shows once per process, not once ever.
+    - "Idle" could say when the next scan is due.
 
 ### [ ] AG-4 Web app: Computers page, installed badges, backups per game
 

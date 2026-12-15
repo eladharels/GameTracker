@@ -75,7 +75,11 @@ internal static class Cli
     private static async Task<int> RunAsync(string command, Options o, CancellationToken ct)
     {
         var files = new AgentFiles(o.Get("data-dir") ?? AgentFiles.DefaultRoot());
-        var tokens = TokenStore(files);
+        // Everything but `status` (a read) changes the shared files, so it runs only while no
+        // other agent (the window, another gt-agent) holds them.
+        using var held = command == "status" ? null : AgentLock.TryAcquire(files);
+        if (command != "status" && held is null) throw new IOException(AgentLock.InUse);
+        var tokens = AgentHost.TokenStore(files);
         using var http = AgentHttp.Create();
         var settings = files.LoadSettings();
 
@@ -115,8 +119,8 @@ internal static class Cli
                 return 0;
         }
 
-        using var agent = new AgentService(files, Ludusavi(o), Registry(), EpicManifests(), Console.WriteLine);
-        var api = Api(http, settings, tokens);
+        using var agent = AgentHost.Service(files, AgentHost.Ludusavi(files, o.Get("ludusavi"), o.Flag("ludusavi-unpinned")), Console.WriteLine);
+        var api = AgentHost.Api(http, settings, tokens);
         switch (command)
         {
             case "status":
@@ -174,42 +178,6 @@ internal static class Cli
 
     private static AgentApi Require(AgentApi? api) =>
         api ?? throw new TokenRejectedException("This computer is not paired yet. Run `gt-agent pair` first.");
-
-    private static AgentApi? Api(HttpClient http, AgentSettings settings, ITokenStore tokens)
-    {
-        var token = tokens.Load();
-        if (token is null || settings.Server is null) return null;
-        return new AgentApi(http, ServerAddress.Parse(settings.Server), token);
-    }
-
-    private static ITokenStore TokenStore(AgentFiles files)
-    {
-        if (OperatingSystem.IsWindows()) return new DpapiTokenStore(files.TokenPath);
-        return new OwnerOnlyFileTokenStore(files.TokenPath);
-    }
-
-    private static WindowsRegistryReader? Registry() => OperatingSystem.IsWindows() ? new WindowsRegistryReader() : null;
-
-    private static string? EpicManifests()
-    {
-        if (!OperatingSystem.IsWindows()) return null;
-        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-            "Epic", "EpicGamesLauncher", "Data", "Manifests");
-    }
-
-    private static LudusaviRunner Ludusavi(Options o)
-    {
-        var exe = o.Get("ludusavi") ?? Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "ludusavi.exe" : "ludusavi");
-        string? pin = null;
-        if (!o.Flag("ludusavi-unpinned"))
-        {
-            var embedded = LudusaviPin.Embedded;
-            pin = embedded.HasExeHash
-                ? embedded.ExeSha256
-                : throw new LudusaviException("This build has no pinned Ludusavi hash; use --ludusavi-unpinned for development.");
-        }
-        return new LudusaviRunner(exe, Path.Combine(new AgentFiles(o.Get("data-dir") ?? AgentFiles.DefaultRoot()).LudusaviConfigDir), pin);
-    }
 
     private static string ReadPassword()
     {

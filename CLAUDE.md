@@ -39,8 +39,10 @@ GameTracker is a self-hosted, multi-user **game library management web applicati
 ### Windows agent (`agent/`, ROADMAP AG-3)
 - **.NET 10** (LTS, supported to 2028-11-14), C#. .NET 8 was NOT used: its support ended on
   2026-11-10. Retarget before 2028-11, as `MIN_SUPPORTED_MAJOR` is for Node
-- Core library + the `gt-agent` CLI today; a WPF window + tray in AG-3 part 2, hosting the SAME
-  `AgentService` and `AgentSetup` (never a second copy of their rules)
+- Core library + two hosts over the SAME `AgentRuntime`/`AgentService`/`AgentSetup` (never a
+  second copy of their rules): the `gt-agent` CLI and `GameTrackerAgent.exe`, the WPF window +
+  tray (AG-3 part 2). The window's words and colours are `Presentation/StatusText.cs` in Core,
+  unit-tested on Linux; the WPF project only renders. One agent per data folder (`AgentLock`)
 - Bundles **Ludusavi 0.31.0**, pinned by zip AND exe SHA-256 in `agent/ludusavi.json` (the ONE
   pin: embedded in the agent, checked by CI, held equal by runtime.test.js)
 - NuGet: `nuget.org` only, lock files, locked-mode restore in CI
@@ -428,7 +430,7 @@ GameTracker/
 │   └── agent.yml                   # The Windows agent: GitHub-hosted windows-latest ONLY, never
 │                                   #   the production host (it downloads and RUNS Ludusavi).
 │                                   #   Read-only, no secrets, never a deploy dependency. Builds
-│                                   #   and unit-tests agent/, checks the Ludusavi zip pin (and
+│                                   #   and unit-tests agent/, self-tests the window, checks the Ludusavi zip pin (and
 │                                   #   GitHub's own asset digest) BEFORE extracting and the exe
 │                                   #   pin after, then runs the backend + a throwaway Postgres ON
 │                                   #   THE RUNNER (the smoke stack lives on the production host)
@@ -570,6 +572,9 @@ GameTracker/
 │   │                               #   heartbeat loop; a claimed command is ALWAYS answered),
 │   │                               #   AgentSetup (pairing and folder rules, shared by hosts)
 │   ├── src/GameTracker.Agent.Cli   # gt-agent: a thin host. Exit 0 ok, 1 failed, 2 usage, 3 not paired
+│   ├── src/GameTracker.Agent.Window # GameTrackerAgent.exe: WPF window + tray over AgentRuntime.
+│   │                               #   --self-test renders it over sample data and fails on any
+│   │                               #   binding error (agent.yml prints the screens as PNGs)
 │   ├── tests/                      # xunit: no network, registry or Ludusavi. `cd agent && dotnet test`
 │   ├── ludusavi.json               # THE Ludusavi pin (version, URL, zip + exe SHA-256). The
 │   │                               #   all-zero placeholder is refused by the agent and the tests

@@ -90,6 +90,25 @@ jobs:
           dotnet build GameTracker.Agent.sln -c Release --no-restore
           dotnet test GameTracker.Agent.sln -c Release --no-build
 
+      # The window (AG-3 part 2): XAML is only checked when it runs, so the real window is
+      # built over sample data. It fails on any binding error, and prints each screen as a
+      # base64 PNG between BEGIN-PNG/END-PNG markers in the log for the UI/UX review. Sample
+      # data only; no network, registry or agent folder is touched.
+      - name: Self-test the window
+        working-directory: agent
+        run: |
+          set -euo pipefail
+          OUT="${RUNNER_TEMP}/window-selftest"
+          rm -rf "${OUT}" && mkdir -p "${OUT}"
+          EXE="src/GameTracker.Agent.Window/bin/Release/net10.0-windows/GameTrackerAgent.exe"
+          set +e; "${EXE}" --self-test "$(cygpath -w "${OUT}")"; CODE=$?; set -e
+          cat "${OUT}/self-test.log" || true
+          test "${CODE}" = "0"
+          grep -qx 'OK' "${OUT}/self-test.log"
+          for f in "${OUT}"/*.png; do
+            echo "BEGIN-PNG $(basename "${f}")"; base64 -w 0 "${f}"; echo; echo "END-PNG"
+          done
+
       - name: Download Ludusavi and check both pins
         env:
           GH_TOKEN: ${{ github.token }}
@@ -196,6 +215,21 @@ jobs:
           UID_="$(psqlq "select user_id from save_backups where game_key = '${KEY}' order by id desc limit 1")"
           node ci/check-backup.js "${W}/saves/${UID_}/${SHA}" 'level 4' 'decoy!'
           test "$(psqlq "select size_bytes > 8388608 from save_backups where sha256 = '${SHA}'")" = "t"
+
+          # One agent per folder: while `run` holds it, any other command is refused, by
+          # name. The lock is taken before the first heartbeat, so a heartbeat proves it.
+          T0="$(psqlq "select now()")"
+          "${A[@]}" run > "${W}/run.log" 2>&1 &
+          RUN_PID=$!
+          for i in $(seq 1 60); do
+            test "$(psqlq "select coalesce(last_seen_at > '${T0}', false) from agents where name = 'CI Windows'")" = "t" && break
+            sleep 1
+          done
+          set +e; LOCKED="$("${A[@]}" scan 2>&1)"; CODE=$?; set -e
+          taskkill //F //T //PID "$(cat /proc/${RUN_PID}/winpid)" > /dev/null
+          wait "${RUN_PID}" || true
+          test "${CODE}" = "1"
+          case "${LOCKED}" in *"Another GameTracker Agent"*) ;; *) echo "not refused by the lock: ${LOCKED}"; exit 1 ;; esac
 
           # A web-app command: a rescan is done and reported; a restore (AG-5) is refused.
           AID="$(psqlq "select id from agents where name = 'CI Windows'")"
