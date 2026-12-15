@@ -818,3 +818,33 @@ public class RestoreConfigTests
         Assert.Equal(1, r.Games["G"].Registry);
     }
 }
+
+public class RestoreTextTests
+{
+    private static readonly GameTracker.Agent.Api.SaveBackup Backup = new(
+        7, "steam:570", "Dota 2", 2048, new string('a', 64), "Gaming PC", null, "manual", false,
+        new DateTimeOffset(2026, 12, 1, 10, 0, 0, TimeSpan.Zero));
+
+    [Fact]
+    public void The_confirmation_names_the_backup_and_the_three_effects()
+    {
+        var text = GameTracker.Agent.Presentation.StatusText.RestoreConfirmation("Dota 2", Backup);
+        Assert.Contains("Restore Dota 2", text, StringComparison.Ordinal);
+        Assert.Contains("made on Gaming PC", text, StringComparison.Ordinal);
+        Assert.Contains("backed up first", text, StringComparison.Ordinal);
+        Assert.Contains("replaced by this backup", text, StringComparison.Ordinal);
+        Assert.Contains("Close the game", text, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(GameTracker.Agent.BackupOutcome.Uploaded, "were backed up first")]
+    [InlineData(GameTracker.Agent.BackupOutcome.Unchanged, "already on the server")]
+    [InlineData(GameTracker.Agent.BackupOutcome.NoSaves, "had no saves")]
+    public void The_result_says_what_happened_to_the_saves_it_replaced(GameTracker.Agent.BackupOutcome safety, string expected)
+    {
+        var report = new GameTracker.Agent.RestoreReport("steam:570", "Dota 2", GameTracker.Agent.RestoreOutcome.Restored, safety, 2);
+        var text = GameTracker.Agent.Presentation.StatusText.RestoreDone(report);
+        Assert.StartsWith("Dota 2 was restored (2 files).", text, StringComparison.Ordinal);
+        Assert.Contains(expected, text, StringComparison.Ordinal);
+    }
+}
