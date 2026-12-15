@@ -105,8 +105,13 @@ html {
   /* === Accent (violet default; JS overrides --color-accent only) === */
   --color-accent: #8b5cf6;
   --color-accent-hover: color-mix(in srgb, var(--color-accent), #fff 20%);
-  --color-accent-press: color-mix(in srgb, var(--color-accent), #000 14%);
-  --color-accent-contrast: #ffffff;
+  /* Text on a FILLED accent surface. Dark ink, not white: white fails WCAG AA
+     (4.5:1) on all six presets (amber 2.15, emerald 2.54 ... violet 4.23), while
+     #0b0b12 passes on every preset, on its hover AND on its press colour
+     (pinned in test/runtime.test.js). Press therefore LIGHTENS, like hover but
+     less, instead of darkening: darker accents fail dark ink (violet 3.6). */
+  --color-accent-press: color-mix(in srgb, var(--color-accent), #fff 10%);
+  --color-accent-contrast: #0b0b12;
   --accent-soft:        color-mix(in srgb, var(--color-accent) 13%, transparent);
   --accent-soft-strong: color-mix(in srgb, var(--color-accent) 22%, transparent);
   --accent-border:      color-mix(in srgb, var(--color-accent) 38%, transparent);
@@ -599,7 +604,7 @@ body, html {
   top: 10px;
   left: 10px;
   background: var(--color-accent, var(--color-accent));
-  color: #fff;
+  color: var(--color-accent-contrast);
   font-size: 0.8em;
   font-weight: 700;
   padding: 2px 8px;
@@ -1157,7 +1162,7 @@ body, html {
   cursor: not-allowed;
 }
 .status-btn:not(:disabled):hover {
-  background: var(--color-accent-press);
+  background: var(--color-accent-hover);
 }
 .status-btn:active {
   transform: scale(0.96);
@@ -1206,7 +1211,7 @@ body, html {
   margin-top: 0.7em;
 }
 .add-btn:hover {
-  background: var(--color-accent-press);
+  background: var(--color-accent-hover);
 }
 .add-btn:active {
   transform: scale(0.96);
@@ -1680,7 +1685,7 @@ body, html {
   transition: background 0.2s;
 }
 .user-form button:hover {
-  background: var(--color-accent-press);
+  background: var(--color-accent-hover);
 }
 .user-table {
   width: 100%;
@@ -1725,7 +1730,7 @@ body, html {
   transition: background 0.2s;
 }
 .user-table button:hover {
-  background: var(--color-accent-press);
+  background: var(--color-accent-hover);
 }
 .logout-btn {
   background: var(--color-danger);
@@ -1935,7 +1940,7 @@ button.stats-chip { font-family: inherit; line-height: inherit; appearance: none
   font-weight: 600;
   font-size: 1em;
   background: linear-gradient(135deg, var(--color-accent) 0%, var(--color-accent-press) 100%);
-  color: #fff;
+  color: var(--color-accent-contrast);
   border: none;
   cursor: pointer;
   transition: all 0.2s;
@@ -2246,7 +2251,7 @@ button.stats-chip { font-family: inherit; line-height: inherit; appearance: none
   box-shadow: 0 2px 8px color-mix(in srgb, var(--color-accent) 20%, transparent);
 }
 .test-notification-btn:hover:not(:disabled) {
-  background: var(--color-accent-press);
+  background: var(--color-accent-hover);
   transform: translateY(-1px);
   box-shadow: 0 4px 12px color-mix(in srgb, var(--color-accent) 30%, transparent);
 }
@@ -2368,7 +2373,7 @@ button.stats-chip { font-family: inherit; line-height: inherit; appearance: none
   box-shadow: 0 2px 8px color-mix(in srgb, var(--color-accent) 20%, transparent);
 }
 .save-settings-btn:hover {
-  background: var(--color-accent-press);
+  background: var(--color-accent-hover);
   transform: translateY(-1px);
   box-shadow: 0 4px 12px color-mix(in srgb, var(--color-accent) 30%, transparent);
 }
@@ -2520,7 +2525,7 @@ button.stats-chip { font-family: inherit; line-height: inherit; appearance: none
   justify-content: center;
 }
 .calendar-nav-btn:hover {
-  background: var(--color-accent-press);
+  background: var(--color-accent-hover);
   box-shadow: 0 2px 8px var(--accent-soft-strong);
 }
 .calendar-month-label {
@@ -2608,6 +2613,8 @@ button.stats-chip { font-family: inherit; line-height: inherit; appearance: none
 .calendar-game-title-small {
   font-size: 0.82em;
   font-weight: 600;
+  /* Deliberately WHITE, not --color-accent-contrast: this sits on a 65% accent mix over the
+     card, where dark ink is 2.7:1 on violet and white is the one that passes (UI/UX). */
   color: #fff;
   background: color-mix(in srgb, var(--color-accent) 65%, transparent);
   border-radius: 4px;
@@ -3341,11 +3348,11 @@ button.stats-chip { font-family: inherit; line-height: inherit; appearance: none
 
 .playing-btn {
   background: linear-gradient(135deg, var(--color-accent) 0%, var(--color-accent-press) 100%);
-  color: white;
+  color: var(--color-accent-contrast);
 }
 
 .playing-btn:hover {
-  background: linear-gradient(135deg, var(--color-accent-press) 0%, var(--color-accent-press) 100%);
+  background: linear-gradient(135deg, var(--color-accent-hover) 0%, var(--color-accent-hover) 100%);
   transform: translateY(-2px);
   box-shadow: 0 8px 25px color-mix(in srgb, var(--color-accent) 40%, transparent);
 }
@@ -3459,7 +3466,7 @@ button.stats-chip { font-family: inherit; line-height: inherit; appearance: none
 }
 
 .back-btn:hover {
-  background: var(--color-accent-press);
+  background: var(--color-accent-hover);
   transform: translateY(-2px);
 }
 
@@ -3856,7 +3863,7 @@ button.stats-chip { font-family: inherit; line-height: inherit; appearance: none
   font-size: 1.15em;
   font-weight: 800;
   background: linear-gradient(90deg, var(--color-accent) 60%, var(--color-accent-hover) 100%);
-  color: #fff;
+  color: var(--color-accent-contrast);
   border: none;
   border-radius: 14px;
   box-shadow: 0 2px 16px var(--accent-soft-strong);
@@ -3988,7 +3995,7 @@ button.stats-chip { font-family: inherit; line-height: inherit; appearance: none
 }
 .icon-btn:hover:not(:disabled), .enhanced-icon-btn:hover:not(:disabled) {
   background: var(--color-accent);
-  color: #fff;
+  color: var(--color-accent-contrast);
   box-shadow: 0 2px 6px var(--accent-soft);
   transform: scale(1.12);
 }
@@ -4272,7 +4279,7 @@ button.stats-chip { font-family: inherit; line-height: inherit; appearance: none
 }
 .add-user-btn {
   background: linear-gradient(90deg, var(--color-accent) 60%, var(--color-accent-hover) 100%);
-  color: #fff;
+  color: var(--color-accent-contrast);
   font-weight: 800;
   font-size: 1.08em;
   border: none;
@@ -4573,7 +4580,7 @@ button.stats-chip { font-family: inherit; line-height: inherit; appearance: none
   font-size: 1.18em;
   font-weight: 900;
   background: linear-gradient(90deg, var(--color-accent) 60%, var(--color-accent-hover) 100%);
-  color: #fff;
+  color: var(--color-accent-contrast);
   border: none;
   border-radius: 16px;
   box-shadow: 0 4px 24px var(--accent-soft-strong);
@@ -4649,12 +4656,15 @@ button.stats-chip { font-family: inherit; line-height: inherit; appearance: none
 }
 
 .pagination-btn:disabled {
-  opacity: 0.5;
+  /* Not opacity: half-transparent dark ink on a dimmed accent read as a smudge (UI/UX). */
+  background: var(--surface-3);
+  border-color: var(--surface-3);
+  color: var(--color-fg-muted);
   cursor: not-allowed;
 }
 
 .pagination-btn:not(:disabled):hover {
-  background: var(--color-accent-press);
+  background: var(--color-accent-hover);
   transform: translateY(-2px);
 }
 
@@ -5245,7 +5255,7 @@ button.stats-chip { font-family: inherit; line-height: inherit; appearance: none
 .ent-save-btn--dirty {
   background: var(--color-accent);
   border-color: var(--color-accent);
-  color: #fff;
+  color: var(--color-accent-contrast);
   box-shadow: 0 0 0 2px var(--color-accent), 0 4px 20px color-mix(in srgb, var(--color-accent) 30%, transparent);
 }
 .ent-save-btn--dirty:hover {
@@ -5312,7 +5322,7 @@ button.stats-chip { font-family: inherit; line-height: inherit; appearance: none
   gap: 0.5rem;
   padding: 0.7rem 1.6rem;
   background: var(--color-accent);
-  color: #fff;
+  color: var(--color-accent-contrast);
   border: none;
   border-radius: 8px;
   font-size: 0.9rem;
@@ -5550,7 +5560,7 @@ button.stats-chip { font-family: inherit; line-height: inherit; appearance: none
   gap: 0.5rem;
   padding: 0.75rem 1.5rem;
   background: var(--color-accent);
-  color: #fff;
+  color: var(--color-accent-contrast);
   border: none;
   border-radius: var(--radius-md);
   font-size: 0.95rem;
@@ -5910,7 +5920,7 @@ button.stats-chip { font-family: inherit; line-height: inherit; appearance: none
   gap: 0.4rem;
   padding: 0.55rem 1.1rem;
   background: var(--color-accent);
-  color: #fff;
+  color: var(--color-accent-contrast);
   border: none;
   border-radius: var(--radius-md);
   font-size: 0.88rem;
@@ -6355,7 +6365,9 @@ button.stats-chip { font-family: inherit; line-height: inherit; appearance: none
   place-items: center;
   transition: 0.18s;
 }
-.gdm-close:hover { background: var(--color-accent); border-color: transparent; transform: rotate(90deg); }
+.gdm-close:hover,
+.gdm-close:focus-visible { background: var(--color-accent); border-color: transparent; color: var(--color-accent-contrast); }
+.gdm-close:hover { transform: rotate(90deg); }
 
 .gdm-body {
   position: relative;
@@ -7042,7 +7054,7 @@ button[aria-disabled="true"] {
    ("unsaved changes"). */
 .mobile-app-download {
   text-decoration: none; min-height: 44px;
-  background: var(--color-accent); border-color: var(--color-accent); color: #fff;
+  background: var(--color-accent); border-color: var(--color-accent); color: var(--color-accent-contrast);
 }
 .mobile-app-download:hover { background: var(--color-accent-hover); }
 .mobile-app-download:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 3px; }
@@ -7057,7 +7069,7 @@ button[aria-disabled="true"] {
 /* ==========================================================================
    COMPUTERS (ROADMAP AG-4): paired Windows PCs, their counts and installed games.
    Muted text is --color-fg-muted, never --text-muted (3.6:1 on a card, under AA).
-   Buttons are outlined, not accent-filled: white on the default violet is 4.23:1.
+   Buttons are outlined, not accent-filled (a filled one takes --color-accent-contrast).
    ========================================================================== */
 .gt-alert--success {
   background: color-mix(in srgb, var(--color-success) 9%, transparent);
@@ -7141,13 +7153,19 @@ p.computer-muted { margin: 0; }
 
 .computer-section h3 { margin: 0 0 0.5rem; font-size: 0.9rem; color: var(--color-fg-muted); font-weight: 600; }
 .computer-commands, .computer-game-list { list-style: none; margin: 0; padding: 0; }
-.computer-command { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 0.25rem 1rem; padding: 0.45rem 0; border-top: 1px solid var(--color-border); font-size: 0.88rem; }
+/* One grid for the whole list, each row a subgrid, so state, time and Cancel line up
+   across rows whatever their widths (UI/UX). */
+.computer-commands { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; column-gap: 1rem; }
+.computer-command { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: center; row-gap: 0.25rem; padding: 0.45rem 0; border-top: 1px solid var(--color-border); font-size: 0.88rem; }
+.computer-command time { text-align: end; }
 .computer-command:first-child { border-top: 0; }
 .computer-command-what { overflow-wrap: anywhere; }
 .computer-command--succeeded .computer-command-state { color: var(--color-success); }
 .computer-command--failed .computer-command-state { color: var(--color-danger-hover); }
 .computer-command--pending .computer-command-state,
 .computer-command--claimed .computer-command-state { color: var(--color-fg-muted); }
+/* The owner chose this; it is not a failure. A deleted backup keeps the red. */
+.computer-command--cancelled .computer-command-state { color: var(--color-fg-muted); }
 
 .computer-games > summary { cursor: pointer; font-weight: 600; padding: 0.25rem 0; border-radius: var(--radius-sm); }
 .computer-games > summary:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
@@ -7175,8 +7193,10 @@ p.computer-muted { margin: 0; }
   .computer-game { grid-template-columns: minmax(0, 1fr) auto; }
   .computer-game > button { justify-self: start; }
   .computer-game > :nth-child(2), .computer-game > :nth-child(3) { font-size: 0.78rem; }
-  .computer-command { grid-template-columns: minmax(0, 1fr) auto; }
-  .computer-command time { grid-column: 1 / -1; }
+  .computer-commands { grid-template-columns: minmax(0, 1fr) auto; }
+  .computer-command time { grid-column: 1; text-align: start; }
+  .computer-command-state { text-align: end; }
+  .computer-command-cancel { justify-self: end; min-height: 44px; }
 }
 
 /* The library card's "installed on a paired computer" badge (AG-4). Over the cover, so
@@ -7222,3 +7242,21 @@ p.computer-muted { margin: 0; }
 .gdm-saves-btn--danger { color: var(--color-danger-hover); border-color: color-mix(in srgb, var(--color-danger) 60%, transparent); }
 .gdm-saves-btn--danger:hover { border-color: var(--color-danger); background: color-mix(in srgb, var(--color-danger) 14%, transparent); }
 .gdm-saves-error { margin: 0.5rem 0 0; color: var(--color-danger-hover); font-size: 0.85rem; }
+
+/* ==========================================================================
+   PRESS on filled accent buttons (UI/UX, follow-ups PR). Hover brightens to
+   --color-accent-hover (+20% white); pressing settles back to --color-accent-press
+   (+10%), so rest, hover and press are three visible steps and dark ink passes AA
+   on all of them (pinned in test/runtime.test.js).
+   ========================================================================== */
+:is(.status-btn, .add-btn, .user-form button, .user-table button, .test-notification-btn,
+    .save-settings-btn, .calendar-nav-btn, .back-btn, .pagination-btn):active:not(:disabled) {
+  background: var(--color-accent-press);
+  color: var(--color-accent-contrast);
+  transform: scale(0.97);
+}
+@media (prefers-reduced-motion: reduce) {
+  :is(.status-btn, .add-btn, .user-form button, .user-table button, .test-notification-btn,
+      .save-settings-btn, .calendar-nav-btn, .back-btn, .pagination-btn):active:not(:disabled) { transform: none; }
+}
+.computer-section h3:focus-visible, .computer-title h2:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; border-radius: 4px; }

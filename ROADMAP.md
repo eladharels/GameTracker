@@ -2721,7 +2721,7 @@ in the plan.
   the three known values, so no row today is affected. The comment in `migrations/003` still
   describes the old fallback; it stays, because an applied migration is never edited.
 
-### [ ] AG-2b Backend: `agent` scope, migrations, services, v2 + v1 routes, storage, chunked upload
+### [x] AG-2b Backend: `agent` scope, migrations, services, v2 + v1 routes, storage, chunked upload
 - Against `agent/PLAN.md` R2, R3, R4, R7 and R8. Shipped in three reviewed parts, so each is
   small enough to review properly:
   - [x] **Part 1 (2026-12-14): the scope, pairing, heartbeat and installed games.**
@@ -2785,25 +2785,25 @@ in the plan.
       a 400 before the password is checked, so it spends no attempt; a retried result report
       gets the stored row instead of a 404; expiry uses the database clock alone; the spec's
       command enums are cross-checked against the service in `test/openapi.test.js`.
-  - [ ] Follow-ups from the part 3 reviews:
-    - A computer that claims a command and never reports (or whose heartbeat response was
-      lost) blocks new commands for 30 minutes, and there is no cancel. Add a cancel for the
-      owner, or re-delivery (AG-5).
-    - The restore summary promises "current saves are backed up first". AG-5's restore
-      round-trip test must assert the `before_restore` backup exists before anything is
-      replaced, or the dialog says something untrue (CISO).
-    - The owner is to be NOTIFIED of a remote restore (R4); with no confirmation on the PC
-      (R9) that notice is how a restore by a stolen session plus password would be seen (CISO).
-    - Deleting a backup cascades away a finished restore's history row; `ON DELETE SET NULL`
-      with the CHECK relaxed for finished rows would keep it (Architect).
-    - `commands.js` and `agents.js` require each other (the heartbeat's require is lazy). Move
-      `ONLINE_WINDOW_MS` into a small shared module to remove the cycle (Architect).
-    - `withPasswordConfirmed`'s log and 429 texts still say "mint"; generalise them now that
-      pairing and restores use it too.
-  - [ ] Follow-up (Architect, part 1): a malformed JSON body on any v2 route OTHER than
-    `/agent/games` fails in the app-wide parser, before `v2Router`, so it answers v1's
-    `{error}` envelope instead of problem+json. Fix by giving `/api/v2` its own parser
-    inside the router; it changes no route's success shape.
+  - [x] **Follow-ups from the part 1 and part 3 reviews (follow-ups PR, 2026-12-15):**
+    - The owner can CANCEL an open request: `POST /api/user/me/commands/:commandId/cancel`
+      (browser-session) and a Cancel button on the Computers page. A computer that claimed a
+      command and went quiet no longer blocks new ones for 30 minutes. A late result for a
+      cancelled command is the same 404 as an unknown one (the agent logs it and carries on).
+    - Migration 011: `agent_commands.backup_id` is `ON DELETE SET NULL`, with the CHECK relaxed
+      for FINISHED restores only, so deleting a backup keeps a finished restore's history. An
+      OPEN restore naming it is failed (`backup_deleted`; a lapsed one keeps `expired`/`timeout`)
+      by a trigger in the same statement,
+      so the previous release, which knows nothing of this, still never delivers a restore
+      with no backup.
+    - `ONLINE_WINDOW_MS` lives in `services/agent-presence.js`; `commands.js` and `agents.js`
+      no longer require each other.
+    - `withPasswordConfirmed`'s log and 429 texts no longer say "mint".
+    - `/api/v2` parses its own JSON inside `v2Router`, after the token check: a malformed body
+      on any v2 route is problem+json 400, and an unauthenticated caller makes the server
+      parse nothing. Pinned over real HTTP in `test/api-contract.test.js`.
+  - Moved to AG-5, where the restore is built: the `before_restore` backup must exist before
+    anything is replaced, and the owner is notified of a remote restore (both CISO).
 
 ### [ ] AG-3 Agent MVP: pairing, heartbeat, installed-games scan, backup + upload, the window
 
@@ -2815,27 +2815,36 @@ in the plan.
   restore (AG-5: refused as `failed`/`other`). `agent.yml` runs it end to end on a GitHub-hosted
   Windows runner with the real Ludusavi and the real backend.
   CISO and Architect reviews; every blocking finding was fixed in the PR. Follow-ups:
-  - [ ] **Before AG-5 (CISO):** the Ludusavi manifest is fetched unpinned (`manifest update`).
+  - [x] **Before AG-5 (CISO):** the Ludusavi manifest is fetched unpinned (`manifest update`).
     It decides what a backup reads, and in AG-5 it is the restore allow-list (SPIKE finding 7).
     Pin or verify it, or bound the allow-list independently of it.
+    Done: `ludusavi.json` pins a commit + SHA-256, the agent verifies before Ludusavi reads it
+    and never lets Ludusavi download one; agent.yml checks it. Pinned 2026-12-15 to commit
+    `38430b5` of the manifest's `data` branch, by trust on first use like the zip pin: the
+    values are what agent.yml's GitHub-hosted run resolved and hashed (`agent/README.md`,
+    "The manifest pin", for the next update).
   - [x] **Part 2 (Architect):** a single-instance lock so the tray and a `gt-agent` run
     cannot share state.json and Ludusavi's work folder (done as `AgentLock`, a lock file in
     the data folder rather than a named mutex: the shared thing IS the folder); an activity
     state with upload progress; `Changed` carries an immutable `AgentSnapshot`. All in part 2.
-  - [ ] `Summary().Changed` counts Ludusavi's `Different` only: a game whose local backup was
+  - [x] `Summary().Changed` counts Ludusavi's `Different` only: a game whose local backup was
     made but whose upload failed reads as unchanged. Count `zip sha != last uploaded` too.
-  - [ ] A lost `complete` response makes the agent abort and re-upload later, and the server
+    Done: `StatusOf` also compares the local zip hash with the last uploaded one.
+  - [x] A lost `complete` response makes the agent abort and re-upload later, and the server
     adds a second `save_backups` row for the same content. Look the hash up in
     `GET /agent/backups` before uploading again.
-  - [ ] When Ludusavi is missing or fails, the scan reports nothing, though the launcher list
+    Done: a retry of the same hash looks it up first and records a match as uploaded.
+  - [x] When Ludusavi is missing or fails, the scan reports nothing, though the launcher list
     does not depend on it. Report the games with `hasSaves: false` and the error.
+    Done: shown in `status`, Overview and Activity (`LastScanError`).
   - [ ] CI uses the runner image's .NET 10 SDK (checked by name). Pin it with
     `actions/setup-dotnet` by SHA. (The supported-.NET floor check is done: runtime.test.js
     finds every `agent/**/*.csproj`, floor 10.)
-  - [ ] **(Architect)** `CommandTimeoutTests` uses a POSIX stand-in for Ludusavi and returns
+  - [x] **(Architect)** `CommandTimeoutTests` uses a POSIX stand-in for Ludusavi and returns
     early on Windows, so the only CI that runs the agent tests (windows-latest) never runs it.
     Put `LudusaviRunner` behind an interface and stub it (part 2's tests want that too), or
     add a `.cmd` stand-in.
+    Done: `ILudusavi`, stubbed in the tests; nothing returns early on Windows any more.
   - [ ] The installer (AG-6): self-contained single file, code-signed (R6).
 - [x] **Part 2: the WPF window and tray** (PR #40). `GameTrackerAgent.exe`, a second host over
   the same `AgentRuntime`/`AgentService`/`AgentSetup`: the top bar (state, its fix, server,
@@ -2845,14 +2854,18 @@ in the plan.
   heartbeat's counts are now exclusive. `agent.yml` self-tests the window (binding errors fail
   it; each screen is printed as a PNG) and proves the folder lock end to end.
   CISO, Architect and UI/UX reviews. Follow-ups:
-  - [ ] The window uses the default violet accent; the web app's six presets are a per-browser
+  - [x] The window uses the default violet accent; the web app's six presets are a per-browser
     setting the agent cannot read. Offer the same choice in the agent's Settings.
-  - [ ] A log file. The Activity tab holds only what happened since the agent started.
-  - [ ] Games: back up several (or all changed) at once; open a game's save folder.
-  - [ ] CLI `status` uses its own words for a game's state; use `StatusText.Status` (Architect).
-  - [ ] A second launch in the moment between taking the lock and creating the show signal
+    Done: Settings > Appearance, saved in the agent's `settings.json`.
+  - [x] A log file. The Activity tab holds only what happened since the agent started.
+    Done: `agent.log`, 1 MB with one `.1` rotation, tokens masked.
+  - [x] Games: back up several (or all changed) at once; open a game's save folder.
+    Done: multi-select, "Back up all not up to date", "Open save folder".
+  - [x] CLI `status` uses its own words for a game's state; use `StatusText.Status` (Architect). Done.
+  - [x] A second launch in the moment between taking the lock and creating the show signal
     reads "another agent is running" instead of bringing the window forward (Architect).
-  - [ ] UI/UX non-blocking notes:
+    Done: it retries opening the show signal for up to 2 seconds.
+  - [x] UI/UX non-blocking notes (all done; colours in Core `Palette.cs`, unit-tested):
     - High contrast is chosen at startup only, from snapshots of the system colours; follow
       the system's changes. Errors use HotTrack, the link colour.
     - Input, checkbox and scrollbar borders are under 3:1. The web app has the same
@@ -2864,6 +2877,30 @@ in the plan.
     - Pairing shows no "Pairing…" text.
     - The "still running in the tray" balloon shows once per process, not once ever.
     - "Idle" could say when the next scan is due.
+- [x] **Follow-ups review** of the manifest pin and the part-2 follow-ups (CISO, Architect,
+  UI/UX). Every blocking finding fixed:
+  - CISO B1: secondary manifests (`.ludusavi.yaml` in a game folder) are found before every
+    Ludusavi run and stop it, named (`SecondaryManifests`, `UntrustedManifest`). B2: agent.yml
+    checks the pinned commit is on the official `data` branch before downloading
+    (runtime.test.js pins it). N8: the manifest download follows no redirect, https only.
+  - Architect B1: a scan that cannot run Ludusavi keeps what the last scan knew about saves,
+    so a failed scan no longer turns every game into "no saves". B2: agent.yml checks that
+    Ludusavi itself found the custom game's saves (`has_saves`).
+  - UI/UX 1-3: primary buttons are the web app's (the accent with dark ink, +20% white on
+    hover); access keys unique per tab (a test reads MainWindow.xaml); the Games tab shows
+    what is running and the clicked button says "Backing up…".
+  - Non-blocking, done: the manifest is held open (read-only to others) for the whole run, a
+    stalled download times out, write failures are game-list failures; the save-folder and
+    log-folder opens accept a local drive only; a cancelled-command 404 must be the server's
+    own `not_found`; session cookies and JWTs are masked in the log, which never grows past
+    twice its cap; `NeedsBackup` moved to `AgentService`; the window draws Palette's tested
+    surfaces; runtime.test.js holds the window's accents equal to the web's; the window's words
+    and "ago" match agentText.js; "Open log folder"; HC selected border 2px and GrayText for
+    disabled controls; an AccentText token; the tray's status line opens the window, its items
+    have mnemonics, and its icon is redrawn on a display change.
+  - Not done: Architect N3's mtime cache for the manifest check (every Ludusavi run re-hashes
+    the file; that is safe because the `_work` lock serialises runs, and cheap next to a
+    Ludusavi run).
 
 ### [x] AG-4 Web app: Computers page, installed badges, backups per game
 - **Computers page** (`frontend/src/pages/ComputersPage.jsx`, `/computers`): each paired
@@ -2897,10 +2934,39 @@ in the plan.
   success notice clears itself, and a computer with no games says so without an empty
   list to open.
 - [ ] Follow-up (CISO): if a restore is ever started from the game dialog, a name-only link
-  must not be enough. The R9 summary must name the backup's own game and computer.- [ ] Follow-up: the web app's filled accent buttons are white on violet at 4.23:1 (an AA
-  fail for normal text). The new buttons are outlined; fix the token for the rest.
+  must not be enough. The R9 summary must name the backup's own game and computer.
+- [x] Follow-up (follow-ups PR, 2026-12-15): filled accent buttons were white on the accent,
+  an AA fail on all six presets (violet 4.23:1, amber 2.15:1). Their text is now
+  `--color-accent-contrast`, a dark ink (#0b0b12) that passes on every preset at rest, hover
+  and press, and the press state lightens instead of darkening. Every accent fill that hard-
+  coded white now uses the token. `test/runtime.test.js` computes all eighteen ratios from
+  App.css and App.jsx, and refuses a literal white on an accent fill.
 
 ### [ ] AG-5 Restore: local, and from the web only while the agent is online
+- From the AG-3 follow-ups review (CISO B1): the restore allow-list comes from PARSING the
+  pinned `manifest.yaml` (the agent's own copy, hash-checked), never from Ludusavi's view of
+  it, and never from a secondary `.ludusavi.yaml`, which the agent already refuses to run
+  next to. A content audit of the pinned manifest (which paths and registry keys it can
+  name, especially outside the user's profile) is a PREREQUISITE of shipping restore.
+- Carried from the AG-2b part 3 reviews (CISO):
+  - The restore round-trip test asserts the `before_restore` backup exists before anything is
+    replaced; the restore summary promises it.
+  - The owner is NOTIFIED of a remote restore through their channels (R4). With no
+    confirmation on the PC (R9), that notice is how a restore by a stolen session plus
+    password would be seen.
+- From the follow-ups PR review (Architect): cancelling a CLAIMED command records it as
+  cancelled and the computer's later result is a 404, so a cancelled restore that did run
+  would be recorded as "Cancelled". Before restore ships, either the agent re-confirms the
+  command before the destructive step (a `claimed -> running` transition that `cancel()`
+  then refuses with 409), or a late result for a row cancelled while claimed is stored.
+- From the follow-ups PR's CISO re-review (non-blocking there, open here):
+  - Roots are written into Ludusavi's config unescaped, while the secondary-manifest check
+    reads the literal folder: a root with `[` or `]` in its name could make Ludusavi look in
+    a sibling. Escape roots like custom-game folders (`FolderGlob`), or refuse such roots.
+  - The gap between `SecondaryManifests.Refuse` and Ludusavi's own search remains (only
+    something writing into an install folder at that moment can use it). Accepted; record
+    it with restore's other residual risks.
+  - The content audit of the pinned manifest runs on EVERY move of the pin, not once.
 
 ### [ ] AG-6 Automation: schedules, retention, quota, installer, auto-update
 

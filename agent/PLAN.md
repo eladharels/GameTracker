@@ -60,6 +60,10 @@ the Android app not involved.
 - **Restore**: download → verify the SHA-256 → Ludusavi **preview** → refuse if any target path
   is outside that game's known save locations → back up the current saves to a local folder
   (so every restore can be undone) → restore. Refused while the game is running.
+  "Known save locations" come from PARSING the agent's own pinned, hash-checked
+  `manifest.yaml`, never from Ludusavi's merged view (which would include a planted
+  secondary `.ludusavi.yaml`; the agent already refuses to run Ludusavi next to one). A
+  content audit of the pinned manifest is a prerequisite of AG-5.
 - **The token** is stored with DPAPI (per Windows user), never in a plain file.
 
 ### The agent window

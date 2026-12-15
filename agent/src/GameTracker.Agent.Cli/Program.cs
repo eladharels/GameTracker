@@ -3,6 +3,7 @@ using GameTracker.Agent;
 using GameTracker.Agent.Api;
 using GameTracker.Agent.Games;
 using GameTracker.Agent.Ludusavi;
+using GameTracker.Agent.Presentation;
 using GameTracker.Agent.Storage;
 
 // gt-agent: the headless host. Exit codes: 0 ok, 1 failed, 2 usage, 3 not paired / revoked.
@@ -119,7 +120,14 @@ internal static class Cli
                 return 0;
         }
 
-        using var agent = AgentHost.Service(files, AgentHost.Ludusavi(files, o.Get("ludusavi"), o.Flag("ludusavi-unpinned")), Console.WriteLine);
+        // What the window's Activity tab shows goes to agent.log as well, for both hosts.
+        var toFile = command == "status" ? null : AgentHost.FileLogSink(files);
+        void Log(string line)
+        {
+            Console.WriteLine(line);
+            toFile?.Invoke(line);
+        }
+        using var agent = AgentHost.Service(files, AgentHost.Ludusavi(files, http, o.Get("ludusavi"), o.Flag("ludusavi-unpinned")), Log);
         var api = AgentHost.Api(http, settings, tokens);
         switch (command)
         {
@@ -134,11 +142,15 @@ internal static class Cli
                     Console.WriteLine($"Account:  {me.Username}");
                 }
                 Console.WriteLine($"Last scan: {state.LastScanAt?.ToLocalTime().ToString("g", CultureInfo.CurrentCulture) ?? "never"}");
+                if (state.LastScanError is not null) Console.WriteLine($"Saves were not checked: {state.LastScanError}");
+                foreach (var p in state.LastScanProblems) Console.WriteLine($"Problem: {p}");
                 foreach (var (key, g) in state.Games.OrderBy(kv => kv.Value.Name, StringComparer.OrdinalIgnoreCase))
                 {
-                    var saves = g.HasSaves ? AgentService.FormatBytes(g.SaveBytes) : "no saves found";
-                    var last = g.LastBackupAt?.ToLocalTime().ToString("g", CultureInfo.CurrentCulture) ?? "never backed up";
-                    Console.WriteLine($"  {key,-40} {g.Name,-40} {saves,-14} {last}{(g.LastError is null ? "" : "  FAILED: " + g.LastError)}");
+                    // The state in the window's words (StatusText): one source for both hosts.
+                    var status = StatusText.Status(AgentService.StatusOf(g));
+                    var saves = g.HasSaves ? AgentService.FormatBytes(g.SaveBytes) : "-";
+                    var last = g.LastBackupAt?.ToLocalTime().ToString("g", CultureInfo.CurrentCulture) ?? "-";
+                    Console.WriteLine($"  {key,-40} {g.Name,-40} {status,-16} {saves,-10} {last}{(g.LastError is null ? "" : "  " + g.LastError)}");
                 }
                 return 0;
             }

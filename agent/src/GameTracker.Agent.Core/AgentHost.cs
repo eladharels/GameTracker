@@ -33,10 +33,13 @@ public static class AgentHost
     public static string DefaultLudusaviPath() =>
         Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "ludusavi.exe" : "ludusavi");
 
-    /// <summary>The pinned Ludusavi. <paramref name="unpinned"/> is for development only.</summary>
-    public static LudusaviRunner Ludusavi(AgentFiles files, string? exe = null, bool unpinned = false)
+    /// <summary>The pinned Ludusavi, with the pinned manifest fetched over
+    /// <paramref name="http"/>. <paramref name="unpinned"/> (development only) skips the
+    /// EXE's hash; the manifest is pinned regardless.</summary>
+    public static LudusaviRunner Ludusavi(AgentFiles files, HttpClient http, string? exe = null, bool unpinned = false)
     {
         ArgumentNullException.ThrowIfNull(files);
+        ArgumentNullException.ThrowIfNull(http);
         string? pin = null;
         if (!unpinned)
         {
@@ -45,7 +48,8 @@ public static class AgentHost
                 ? embedded.ExeSha256
                 : throw new LudusaviException("This build has no pinned Ludusavi hash; use --ludusavi-unpinned for development.");
         }
-        return new LudusaviRunner(exe ?? DefaultLudusaviPath(), files.LudusaviConfigDir, pin);
+        return new LudusaviRunner(exe ?? DefaultLudusaviPath(), files.LudusaviConfigDir, pin,
+            new ManifestStore(http, LudusaviPin.Embedded.Manifest, files.LudusaviConfigDir));
     }
 
     /// <summary>The server client, or null when this computer is not paired.</summary>
@@ -84,6 +88,16 @@ public static class AgentHost
         return command;
     }
 
-    public static AgentService Service(AgentFiles files, LudusaviRunner ludusavi, Action<string>? log) =>
+    /// <summary>Where both hosts write their Activity lines on disk: agent.log in the data
+    /// folder, bounded and masked (<see cref="FileLog"/>). One factory, so the CLI and the
+    /// window cannot drift (Architect N5).</summary>
+    public static Action<string> FileLogSink(AgentFiles files)
+    {
+        ArgumentNullException.ThrowIfNull(files);
+        var log = new FileLog(files.LogPath);
+        return log.Write;
+    }
+
+    public static AgentService Service(AgentFiles files, ILudusavi ludusavi, Action<string>? log) =>
         new(files, ludusavi, Registry(), EpicManifests(), log);
 }

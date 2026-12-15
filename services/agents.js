@@ -18,11 +18,8 @@ const { serviceError, CODES } = require('./errors');
 const { sanitizeText } = require('../user-rules');
 const authService = require('./auth');
 const library = require('./library');
-
-// Seen within this long counts as online. The agent beats every 30 s, so 90 s tolerates
-// two lost beats. The web app greys out restore past it, and the server re-checks it
-// when a command is created (AG-2b-3) -- the button is never the only control.
-const ONLINE_WINDOW_MS = 90 * 1000;
+const commandsService = require('./commands');
+const { ONLINE_WINDOW_MS } = require('./agent-presence');
 
 // A person with more computers than this is not the threat model; a script pairing in a
 // loop is. Each pairing also costs a password check, which is rate limited separately.
@@ -312,9 +309,7 @@ async function heartbeat(tokenId, body) {
     [agentVersion, ludusaviVersion, osVersion, summary === null ? null : JSON.stringify(summary), tokenId]
   );
   if (!row) throw serviceError(CODES.FORBIDDEN, 'this token is not paired with a computer');
-  // Required here, not at the top: commands.js reads ONLINE_WINDOW_MS from this module, and
-  // a top-level require in both directions would hand one of them a half-built exports.
-  const commands = await require('./commands').claimForAgent(row.id);
+  const commands = await commandsService.claimForAgent(row.id);
   return { serverTime: new Date().toISOString(), commands };
 }
 

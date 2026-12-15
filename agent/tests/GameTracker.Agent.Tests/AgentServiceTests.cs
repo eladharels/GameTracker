@@ -104,14 +104,22 @@ public class AgentFilesTests
     }
 
     [Fact]
-    public void The_token_file_is_owner_only_off_windows()
+    public void The_host_token_store_never_keeps_the_token_readable_by_others()
     {
-        if (OperatingSystem.IsWindows()) return;
+        // Runs on both: DPAPI on Windows (no plaintext on disk), an owner-only file elsewhere.
         using var t = new TempDir();
-        var store = new OwnerOnlyFileTokenStore(t.Combine("token"));
+        var files = new AgentFiles(t.Combine("data"));
+        var store = AgentHost.TokenStore(files);
         store.Save("gt_pat_x");
         Assert.Equal("gt_pat_x", store.Load());
-        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(t.Combine("token")));
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.DoesNotContain("gt_pat_x", System.Text.Encoding.UTF8.GetString(File.ReadAllBytes(files.TokenPath)), StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(files.TokenPath));
+        }
         store.Delete();
         Assert.Null(store.Load());
     }

@@ -41,10 +41,18 @@ GameTracker is a self-hosted, multi-user **game library management web applicati
   2026-11-10. Retarget before 2028-11, as `MIN_SUPPORTED_MAJOR` is for Node
 - Core library + two hosts over the SAME `AgentRuntime`/`AgentService`/`AgentSetup` (never a
   second copy of their rules): the `gt-agent` CLI and `GameTrackerAgent.exe`, the WPF window +
-  tray (AG-3 part 2). The window's words and colours are `Presentation/StatusText.cs` in Core,
-  unit-tested on Linux; the WPF project only renders. One agent per data folder (`AgentLock`)
+  tray (AG-3 part 2). The window's words are `Presentation/StatusText.cs` and its colours
+  `Presentation/Palette.cs` in Core, unit-tested on Linux (WCAG contrast for every accent);
+  the WPF project only renders, and `Theme.cs` emits Palette's values, never its own copies.
+  The six accents equal the web's `ACCENT_PRESETS` (runtime.test.js). One agent per data
+  folder (`AgentLock`)
 - Bundles **Ludusavi 0.31.0**, pinned by zip AND exe SHA-256 in `agent/ludusavi.json` (the ONE
   pin: embedded in the agent, checked by CI, held equal by runtime.test.js)
+- Ludusavi's **manifest** is pinned in the same file (one commit of
+  `mtkennerly/ludusavi-manifest`'s `data` branch + SHA-256). The agent downloads it itself from
+  **raw.githubusercontent.com** (its one outbound host besides the GameTracker server) and
+  never lets Ludusavi fetch one. A SECONDARY manifest (`.ludusavi.yaml` in a game folder) is
+  refused: the agent will not run Ludusavi next to one (AG-5's restore allow-list depends on it)
 - NuGet: `nuget.org` only, lock files, locked-mode restore in CI
 
 ### Infrastructure
@@ -161,6 +169,8 @@ GameTracker/
 │   │                               #   scope rule. Scopes only ever NARROW the privilege
 │   │                               #   read from `users` — never grant. Deliberately does
 │   │                               #   NOT contain the interactive LDAP login
+│   ├── agent-presence.js           # ONLINE_WINDOW_MS (90 s) alone, shared by agents.js and
+│   │                               #   commands.js so neither requires the other
 │   ├── agents.js                   # Paired computers (ROADMAP AG-2b): pairing (the token and
 │   │                               #   its `agents` row in ONE transaction -- the only way an
 │   │                               #   agent token is minted), the heartbeat, the installed-games
@@ -192,6 +202,8 @@ GameTracker/
 │   │                               #   only the claiming computer's token may report a result,
 │   │                               #   once, from a closed set of error codes. Unclaimed for 5
 │   │                               #   min reads `expired`, claimed for 30 `timeout`.
+│   │                               #   cancel() lets the OWNER fail an open one (`cancelled`);
+│   │                               #   the computer's late result is then a 404.
 │   │                               #   restoreSummary() is the web's "are you sure?" (R9: no
 │   │                               #   confirmation on the PC)
 │   ├── session.js                  # The BROWSER session (SEC-14): issue/verify the 12h JWT,
@@ -325,6 +337,10 @@ GameTracker/
 │   │                               #   keyed on `currentGames`, FE-1; every page passes the
 │   │                               #   detail dialog a focus fallback, FE-7). The component
 │   │                               #   fixes themselves are tested in *.test.jsx (UP-20, FE-10)
+│   │                               #   AND the Windows agent: agent.yml GitHub-hosted with its
+│   │                               #   pins (Ludusavi zip/exe, the manifest and its ancestor
+│   │                               #   check), the .NET floor, and the window's six accents
+│   │                               #   equal to App.jsx's ACCENT_PRESETS
 │   ├── api-surface.test.js         # Enforced route + authorization inventory. Walks the LIVE
 │   │                               #   Express router and asserts every route's auth tier.
 │   │                               #   Adding a route without recording its tier FAILS CI
@@ -387,7 +403,9 @@ GameTracker/
 │   └── v1-shapes.js                # The published v1 key sets, ONE copy shared by the pins,
 │                                   #   the Android gate and library-shape.test.js
 ├── schema-migrate.js               # Ordered transactional migration runner (fatal on error)
-├── migrations/                     # Numbered .sql schema migrations. 010 adds
+├── migrations/                     # Numbered .sql schema migrations. 011 makes a
+│                                   #   finished restore outlive its backup (SET NULL +
+│                                   #   a trigger failing OPEN restores). 010 adds
 │                                   #   agent_commands. 009 adds save_backups
 │                                   #   and save_uploads. 008 adds agents and
 │                                   #   agent_games (the Windows agent). 007 widens the
@@ -439,9 +457,12 @@ GameTracker/
 │                                   #   GitHub's own asset digest) BEFORE extracting and the exe
 │                                   #   pin after, then runs the backend + a throwaway Postgres ON
 │                                   #   THE RUNNER (the smoke stack lives on the production host)
-│                                   #   and drives the real gt-agent: pair, scan, backup, an
+│                                   #   and drives the real gt-agent: pair, scan (Ludusavi must
+│                                   #   find the custom game's saves), backup, an
 │                                   #   unchanged re-backup, a two-chunk backup checked from the
-│                                   #   stored blob, a queued rescan, a revoked token (exit 3)
+│                                   #   stored blob, a queued rescan, a revoked token (exit 3).
+│                                   #   The manifest pin: commit on the official `data` branch
+│                                   #   (checked first), then the hash; no redirects, https only
 ├── .github/scripts/
 │   └── wait-stack-healthy.sh       # The deploy's AND the rollback's health gate: every
 │                                   #   compose service healthy, then / and /api/health
@@ -576,8 +597,14 @@ GameTracker/
 │   │                               #   folders as ESCAPED globs), Backup/ (deterministic pack,
 │   │                               #   chunked upload), Storage/ (%LOCALAPPDATA%, DPAPI token,
 │   │                               #   flushed atomic JSON), AgentService (scan, backup, the
-│   │                               #   heartbeat loop; a claimed command is ALWAYS answered),
-│   │                               #   AgentSetup (pairing and folder rules, shared by hosts)
+│   │                               #   heartbeat loop; a claimed command is ALWAYS answered;
+│   │                               #   a failed scan keeps the last known saves),
+│   │                               #   AgentSetup (pairing and folder rules, shared by hosts).
+│   │                               #   Ludusavi/ILudusavi (the seam the tests stub),
+│   │                               #   ManifestStore (the pinned manifest: hash-checked, HELD
+│   │                               #   open for the run), SecondaryManifests (finds a planted
+│   │                               #   .ludusavi.yaml and stops every run). FileLog: agent.log,
+│   │                               #   1 MB + one rotation, tokens/cookies/JWTs masked
 │   ├── src/GameTracker.Agent.Cli   # gt-agent: a thin host. Exit 0 ok, 1 failed, 2 usage, 3 not paired
 │   ├── src/GameTracker.Agent.Window # GameTrackerAgent.exe: WPF window + tray over AgentRuntime.
 │   │                               #   --self-test renders it over sample data and fails on any
@@ -694,6 +721,14 @@ GameTracker/
 > token's scopes: an admin ACCOUNT presenting a library-scoped token is not an admin here.
 > Re-deriving that from `req.auth.scopes` would be a second copy of the scope rule.
 >
+> **One sanctioned exception to "decisions live in services": migration 011's trigger**
+> (`save_backups_fail_open_restores`), which closes the restores naming a backup as it is
+> deleted. It is in the database only so the PREVIOUS release, which deletes backups without
+> knowing the rule, cannot violate the CHECK or deliver a restore with no backup after a
+> rollback. Its codes and its 30-minute window are pinned equal to `services/commands.js` in
+> `test/runtime.test.js`. Do not take it as precedent: a rule goes in a trigger only when
+> rollback safety cannot be had any other way.
+
 > **The v2 adapters own no rules.** Where one calls two services in sequence
 > (`POST /library/games` resolves then stores; `PATCH /settings` writes two stores) the
 > DECISIONS live in the services — `catalog.resolveGame`, `library.addResolvedGame` — and the
@@ -701,7 +736,7 @@ GameTracker/
 > it would silently demote a game already in the library on every re-add.
 
 > **Every new route must be added to `test/api-surface.test.js`.** It walks the live Express
-> router and asserts the authorization tier of all 106 routes — public / auth / browser-session /
+> router and asserts the authorization tier of all 107 routes — public / auth / browser-session /
 > owner-or-admin / admin / self-only / pat / pat-library / pat-agent / pat-admin — derived from the middleware chain, not from the path. CI
 > fails on a route that is not in the inventory, on a tier that changed, and on any
 > unauthenticated route outside the two-item allowlist (`GET /api/health`,
@@ -864,7 +899,7 @@ GameTracker/
 ### `agents` and `agent_games` (migration 008, ROADMAP AG-2b)
 | Table | Notes |
 |---|---|
-| `agents` | One paired Windows computer. `token_id` is UNIQUE, FK to `api_tokens` **ON DELETE CASCADE**: the computer's identity IS its token, so revoking the token unpairs it. `user_id` cascades with the account. `last_seen_at` decides "online" (90 s, `services/agents.js#ONLINE_WINDOW_MS`). `summary` is the last heartbeat's validated counts (JSONB) |
+| `agents` | One paired Windows computer. `token_id` is UNIQUE, FK to `api_tokens` **ON DELETE CASCADE**: the computer's identity IS its token, so revoking the token unpairs it. `user_id` cascades with the account. `last_seen_at` decides "online" (90 s, `services/agent-presence.js#ONLINE_WINDOW_MS`, its own module so `agents.js` and `commands.js` need not require each other). `summary` is the last heartbeat's validated counts (JSONB) |
 | `agent_games` | What the computer reported as installed. Replaced wholesale by each report; `(agent_id, game_key)` primary key; `game_key` is TEXT; cascades with the agent and the account |
 
 ### `save_backups` and `save_uploads` (migration 009, ROADMAP AG-2b part 2)
@@ -883,11 +918,11 @@ GameTracker/
 ### `agent_commands` (migration 010, ROADMAP AG-2b part 3)
 | Column | Notes |
 |---|---|
-| `kind` | CHECK `restore` / `backup` / `rescan`. A restore MUST name `backup_id`, nothing else may (CHECK); a backup must name `game_key` |
-| `backup_id` | FK `save_backups` **ON DELETE CASCADE**: deleting a backup cancels a restore that named it |
+| `kind` | CHECK `restore` / `backup` / `rescan`. An OPEN restore MUST name `backup_id` (a finished one may have lost it, migration 011), nothing else may (CHECK); a backup must name `game_key` |
+| `backup_id` | FK `save_backups` **ON DELETE SET NULL** (migration 011): a FINISHED restore keeps its history row. An unfinished restore naming the backup is failed by a BEFORE DELETE trigger on `save_backups` (`backup_deleted`, or the `expired`/`timeout` it already read as), so even the previous release never delivers a restore with no backup. The CHECK allows a NULL only on a finished restore |
 | `user_id`, `agent_id` | Both cascade: unpairing or deleting the account drops its commands |
 | `state` | `pending` → `claimed` (by a heartbeat) → `succeeded` / `failed`. `expires_at` (5 min) bounds `pending`; a claim older than 30 min reads as `timeout`. Neither is written back: `commandView` folds them on read |
-| `error_code` | CHECK `^[a-z_]{1,40}$`; the service accepts only `commands.ERROR_CODES` |
+| `error_code` | CHECK `^[a-z_]{1,40}$`; from the agent, the service accepts only `commands.ERROR_CODES`. The server writes its own: `cancelled` (the owner), `backup_deleted` (the trigger); `expired`/`timeout` are folded on read (`SERVER_ERROR_CODES`) |
 
 ### `user_shares`
 | Column | Type | Notes |
@@ -1117,7 +1152,9 @@ The `resolveApiKey(envName)` helper checks `settings.json → apikeys` first, th
   **The slow checks hold a reservation** (`rate-limits.js#beginAttempt`, REV-2): login and
   sudo mode reserve a slot before bcrypt or the bind, so a concurrent burst gets no more
   guesses than the budget. A new password check uses it, never a read-then-count
-- **Request bodies**: `express.json()`'s 100 kB default everywhere, with ONE exception:
+- **Request bodies**: `express.json()`'s 100 kB default everywhere. `/api/v2` is parsed INSIDE
+  `v2Router`, after `patRequired` (`v2JsonBody`), so a malformed body is problem+json and an
+  unauthenticated caller makes the server parse nothing. ONE exception to the size:
   `PUT /api/v2/agent/games` (a computer's installed-games list) is parsed on its own route at
   1 MB, AFTER the agent token and the rate limit (`LARGE_JSON_ROUTES` in `index.js`). A new
   exception is a reviewed decision. The second: a save-backup CHUNK,
@@ -1151,7 +1188,9 @@ The `resolveApiKey(envName)` helper checks `settings.json → apikeys` first, th
   chose no confirmation on the PC itself, so this dialog is the only one. The computer must be
   online and have no other open command. The heartbeat's answer carries the command, claimed
   atomically so it is delivered once; the computer answers on
-  `POST /api/v2/agent/commands/:commandId/result` (`pat-agent`), as its OWN token's computer
+  `POST /api/v2/agent/commands/:commandId/result` (`pat-agent`), as its OWN token's computer.
+  The owner withdraws an open one with `POST /api/user/me/commands/:commandId/cancel`
+  (browser-session); a claimed one may still run on the computer, and the page says so
 - **CORS**: deny-by-default allowlist via `CORS_ORIGINS` (same-origin app needs none)
 - **Security headers**: X-Frame-Options, X-Content-Type-Options, X-XSS-Protection, Referrer-Policy from the Node app; CSP + Permissions-Policy from `frontend/nginx.conf`. **HSTS is not set anywhere in this repo** — it belongs on the TLS-terminating edge proxy.
 - **Root user**: seeded from `ROOT_PASSWORD`, else a random password printed once at first boot (no hardcoded default; existing DBs keep their current root password)
@@ -1423,7 +1462,11 @@ cleanup-pr-images  (needs: build-images + the 3 Trivy jobs + smoke-test + deploy
 > **The Windows agent job (`agent.yml`) is the one workflow that runs a third-party binary on
 > purpose (Ludusavi), so it runs on GitHub-hosted `windows-latest` and NEVER on this host.**
 > `test/runtime.test.js` pins that, plus `permissions: contents: read`, no `secrets.`, and its
-> `LUDUSAVI_ZIP_SHA256` equal to `agent/ludusavi.json` (neither may be the zero placeholder).
+> `LUDUSAVI_ZIP_SHA256` equal to `agent/ludusavi.json` (neither may be the zero placeholder),
+> the manifest pin's commit checked to be on `mtkennerly/ludusavi-manifest`'s `data` branch
+> BEFORE the file is fetched (raw.githubusercontent.com also serves commits that exist only in
+> a fork's pull request), a manifest download with no redirects and https only, and the E2E
+> check that Ludusavi found the custom game's saves.
 > Its end-to-end step starts the backend and a throwaway Postgres on the runner instead of the
 > smoke stack, which lives here. The Ludusavi pin was taken by trust on first use (the release
 > publishes no checksum files); every run also compares it with GitHub's own digest of the

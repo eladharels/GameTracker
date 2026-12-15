@@ -18,7 +18,7 @@ Restore is AG-5: until then the agent refuses a restore request from the web app
 | `src/GameTracker.Agent.Cli` | `gt-agent`, a thin host over `AgentService` |
 | `src/GameTracker.Agent.Window` | `GameTrackerAgent.exe`: the WPF window and tray icon, a host over `AgentRuntime` (Windows only; it also BUILDS on Linux) |
 | `tests/GameTracker.Agent.Tests` | xunit tests. No network, no registry, no Ludusavi |
-| `ludusavi.json` | The ONE Ludusavi pin: version, release zip URL, zip SHA-256 and exe SHA-256. Embedded in the agent, and read by CI |
+| `ludusavi.json` | The ONE Ludusavi pin: version, release zip URL, zip SHA-256 and exe SHA-256, and the manifest pin (commit, URL, SHA-256). Embedded in the agent, and read by CI |
 | `ci/check-backup.js` | CI only: opens a stored backup and checks what it holds |
 
 ## Using the CLI
@@ -28,7 +28,7 @@ gt-agent pair --server https://games.example.com --user alice [--name "Gaming PC
 gt-agent add-folder "D:\Games"                       # each sub-folder is a game
 gt-agent add-custom "My Game" "C:\Users\me\Saved Games\My Game"
 gt-agent scan                                        # find games and saves; report them
-gt-agent status                                      # pairing, last scan, each game
+gt-agent status                                      # pairing, last scan (and its error), each game
 gt-agent backup "steam:570"                          # one game, by the key `status` shows
 gt-agent run                                         # stay connected (heartbeat, commands)
 gt-agent forget                                      # delete the token here
@@ -43,7 +43,11 @@ gt-agent forget                                      # delete the token here
   the user signs in to, and the backup copies would sync to the profile server. It holds:
   - `settings.json` (no secrets) and `state.json`;
   - `token.bin`, the agent token, DPAPI-protected for the current Windows user;
-  - Ludusavi's config and its local copy of the latest backup.
+  - Ludusavi's config, the pinned manifest, and its local copy of the latest backup;
+  - `agent.log`, everything the Activity tab shows, timestamped. At most 1 MB: then it moves to
+    `agent.log.1` (replacing the older one) and a new file starts. Anything that looks like a
+    token (`gt_pat_…`, `Bearer …`) is masked before it is written; the password never reaches
+    the log. `gt-agent` writes it too, except for `status`.
 
 ## The window
 
@@ -53,15 +57,27 @@ gt-agent forget                                      # delete the token here
 - **Top bar:** the connection state and the button that fixes it (*Pair this computer*,
   *Try again*, *Pair again*); server, account, computer, last heartbeat and latency, versions.
 - **Overview, Games, Activity, Settings.** Overview counts what the heartbeat sends the web
-  app, so both show the same numbers. Games backs one game up now. Settings pairs and
-  forgets, edits the game folders and custom games, and sets *Start with Windows* (the
-  current user's `Run` key, no administrator rights).
-- **Tray:** green (connected), amber (connecting, the server unreachable, or a backup failed
-  last time) or red (not paired, or unpaired on the web). Closing the window hides it there.
+  app, so both show the same numbers, says when the next scan is due (every 6 hours), and
+  shows why the last scan could not check saves. Games backs up the selected games (Ctrl or
+  Shift to select several), or every game that is not up to date, one after another, and opens
+  a game's save folder in Explorer (local folders only, never a network path). Settings pairs
+  and forgets (the button reads *Pairing…* meanwhile), picks the accent colour (the web app's
+  six presets, saved in `settings.json`), edits the game folders and custom games, and sets
+  *Start with Windows* (the current user's `Run` key, no administrator rights).
+- **Tray:** green dot (connected), amber triangle (connecting, the server unreachable, or a
+  backup failed last time) or red cross (not paired, or unpaired on the web): a shape as well
+  as a colour, drawn at 16, 20, 24 and 32 px. The menu starts with a status line. Closing the
+  window hides it there, and says so once ever. Quit asks first while an upload is running.
 - **Where the words come from:** `Presentation/StatusText.cs` in Core, so the tray and the
   window cannot describe one state two ways, and the wording is unit-tested on Linux.
+- **Colours:** the accent's shades are computed in `Presentation/Palette.cs` (Core) and
+  unit-tested for contrast: text on an accent fill at least 4.5:1, the focus ring, input,
+  checkbox and scrollbar borders at least 3:1 on every surface. The selected row's border is
+  grey, so it never looks like the focus ring.
 - **High contrast:** in Windows' high-contrast mode the window draws with the system's
-  colours (`Themes/Colors.HighContrast.xaml`), not the dark theme.
+  colours (`Themes/Colors.HighContrast.xaml`), not the dark theme, and it follows the system
+  when high contrast is turned on or off, or its colours change, while it runs. Errors are
+  drawn in the window text colour, never HotTrack (the link colour).
 - **One agent per data folder.** The window and every `gt-agent` command except `status`
   hold an exclusive lock file, `agent.lock`, released by Windows when the process ends.
   A second window brings the first one forward; a `gt-agent` beside the window is refused
@@ -77,8 +93,23 @@ gt-agent forget                                      # delete the token here
   - It runs only after its SHA-256 matches the pin in `ludusavi.json`.
   - It always runs with the agent's own `--config` and with stdin closed.
   - Its arguments are passed as a list, and game titles come after `--`.
-  - It is told not to download its manifest, except by the explicit `manifest update` the agent
-    runs at most weekly.
+  - It never downloads its manifest (`--no-manifest-update` on every call). The agent
+    downloads the PINNED manifest itself, checks its SHA-256 before Ludusavi may read it, and
+    puts it where Ludusavi looks (`<config>/manifest.yaml`). A copy that no longer matches is
+    replaced. Until `ludusavi.json` holds a real pin, the agent refuses to use any manifest:
+    scans report the games without saves and say why, and backups fail.
+  - The pin covers the PRIMARY manifest only. Ludusavi also merges a SECONDARY manifest, a
+    `.ludusavi.yaml` in a game's own folder (`<steam>/steamapps/common/*/` and `<root>/*/`),
+    whatever its flags say, and any program that can write a game folder could plant one.
+    So before every Ludusavi run the agent looks for them in exactly those folders and, if
+    one exists, refuses to run Ludusavi at all and names the file (`UntrustedManifest`): a
+    scan keeps what the last good scan knew about each game's saves, and a backup fails.
+    Delete the file (or the game's folder from Settings) and scan again.
+  - The checked manifest is held open, readable but not writable, for the whole Ludusavi
+    run, so it cannot be swapped between the check and the read. A download that stalls
+    ends after 10 minutes as a game-list failure.
+  - When Ludusavi is missing or fails, a scan still reports the launcher games, with
+    `hasSaves: false`, and the error shows in `status`, Overview and Activity.
   - `--ludusavi-unpinned` skips the hash check. It exists for development only.
 - **Custom save folders.**
   - They are written as escaped globs, because Ludusavi reads custom paths as globs and
@@ -86,7 +117,13 @@ gt-agent forget                                      # delete the token here
   - Every YAML value is double-quoted and escaped.
   - Registry saves are not backed up (PLAN R5).
 - **What is uploaded.** Exactly two files: Ludusavi's `mapping.yaml` and its zip for the game,
-  packed deterministically. An unchanged game is not uploaded again.
+  packed deterministically. An unchanged game is not uploaded again. A game whose local
+  backup differs from the last one uploaded counts as changed until it is uploaded. If an
+  upload's `complete` answer was lost, the next attempt first looks the hash up in
+  `GET /api/v2/agent/backups` and does not upload it twice.
+- **Cancelled requests.** When the web app cancels a request, or deletes the backup a
+  restore names, the result report gets a 404. The agent logs that the web app cancelled it;
+  it is not a failure.
 - **Privacy.** Each backup records `sourceRoot`, the Windows profile folder it came from
   (for example `C:\Users\<name>`), because a restore to another PC must re-map it (SPIKE
   finding 6). The server shows it only to the backup's owner.
@@ -117,8 +154,9 @@ third-party binary; `test/runtime.test.js` pins that. The job:
    line between the markers into `base64 -d > screen.png`.
 3. Downloads the Ludusavi release zip and checks its SHA-256 BEFORE extracting, then checks the
    exe's SHA-256.
-4. Starts the backend and a throwaway Postgres on the runner.
-5. Drives the real `gt-agent` through pairing, a scan, a backup, an unchanged re-backup, a
+4. Downloads the pinned manifest and checks its SHA-256 (see "The manifest pin").
+5. Starts the backend and a throwaway Postgres on the runner.
+6. Drives the real `gt-agent` through pairing, a scan, a backup, an unchanged re-backup, a
    changed backup, the folder lock (a `scan` beside a running `run` is refused), a queued
    rescan and a revoked token.
 
@@ -144,3 +182,29 @@ To upgrade Ludusavi, on a branch:
 
 Read Ludusavi's changelog for changes to the CLI or the `--api` output first. `SPIKE.md` lists
 what the agent relies on.
+
+## The manifest pin
+
+Ludusavi's manifest decides which files a backup reads, and in AG-5 it is the restore
+allow-list (SPIKE finding 7), so it is pinned like the exe: `manifest` in `ludusavi.json` names
+one commit of `github.com/mtkennerly/ludusavi-manifest`, the raw URL of `data/manifest.yaml`
+at that commit, and the file's SHA-256. The agent refuses a URL that is not exactly that
+commit's file, a branch name, or the all-zero placeholder.
+
+Pinned 2026-12-15 to commit `38430b5` of the `data` branch. `agent.yml` checks, on every run,
+that the commit is on `mtkennerly/ludusavi-manifest`'s own `data` branch (raw.githubusercontent.com
+also serves commits that exist only in a fork's pull request) BEFORE it downloads the file, and
+then the hash. The download follows no redirect and speaks only https.
+
+To pin it, or to move to a newer manifest, on a branch:
+
+1. Set `manifest.commit` and `manifest.sha256` to zeros (40 and 64), and `manifest.url` to
+   `https://raw.githubusercontent.com/mtkennerly/ludusavi-manifest/<the zero commit>/data/manifest.yaml`.
+2. Push. The job resolves the head of the manifest's `data` branch, downloads that commit's
+   file, prints `commit`, `url` and `sha256`, and stops.
+3. Copy the three values into `ludusavi.json` and push again. The job downloads the pinned
+   file and checks the hash before anything uses it.
+
+The manifest changes daily; a pin is a snapshot. Move it when a game's saves are missing,
+and at least before each agent release. The pin is embedded in the agent, so a new manifest
+ships with a new agent build.

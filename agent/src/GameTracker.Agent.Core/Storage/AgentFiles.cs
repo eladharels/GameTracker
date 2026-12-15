@@ -17,6 +17,11 @@ public sealed class AgentSettings
     public string? Username { get; set; }
     public List<string> GameFolders { get; set; } = [];
     public List<CustomGame> CustomGames { get; set; } = [];
+    /// <summary>The window's accent, one of <see cref="Presentation.Accents.All"/> by name
+    /// (null = the default, Violet).</summary>
+    public string? Accent { get; set; }
+    /// <summary>The window told the owner, once, that closing it leaves the agent in the tray.</summary>
+    public bool TrayHintShown { get; set; }
 }
 
 /// <summary>What one game looked like at the last scan and backup.</summary>
@@ -32,6 +37,15 @@ public sealed class GameState
     /// <summary>SHA-256 of the last Ludusavi zip that reached the server, so an unchanged
     /// game is not uploaded again.</summary>
     public string? LastUploadedZipSha256 { get; set; }
+    /// <summary>SHA-256 of the newest zip Ludusavi made locally. When it differs from
+    /// <see cref="LastUploadedZipSha256"/>, a backup was made but never reached the server.</summary>
+    public string? LastLocalZipSha256 { get; set; }
+    /// <summary>The packed archive an upload was started for and not confirmed: a lost
+    /// "complete" answer may still have stored it, so the server is asked before it is sent again.</summary>
+    public string? PendingUploadSha256 { get; set; }
+    /// <summary>Where the saves are on this computer (Ludusavi's files' common folder, or a
+    /// custom game's folder), for "Open save folder".</summary>
+    public string? SaveFolder { get; set; }
     public DateTimeOffset? LastBackupAt { get; set; }
     public long? LastBackupId { get; set; }
     public string? LastError { get; set; }
@@ -43,6 +57,8 @@ public sealed class AgentState
     public Dictionary<string, GameState> Games { get; set; } = new(StringComparer.Ordinal);
     public DateTimeOffset? LastScanAt { get; set; }
     public List<string> LastScanProblems { get; set; } = [];
+    /// <summary>Why the last scan could not check for saves (Ludusavi or its game list), or null.</summary>
+    public string? LastScanError { get; set; }
     /// <summary>Steam app id to Ludusavi title (null = none), valid for one manifest.</summary>
     public Dictionary<string, string?> SteamTitles { get; set; } = new(StringComparer.Ordinal);
     public string? SteamTitlesManifest { get; set; }
@@ -61,6 +77,7 @@ public sealed class AgentFiles
     public string StatePath => Path.Combine(Root, "state.json");
     public string TokenPath => Path.Combine(Root, "token.bin");
     public string LudusaviConfigDir => Path.Combine(Root, "ludusavi");
+    public string LogPath => Path.Combine(Root, "agent.log");
     public string BackupWorkDir => Path.Combine(Root, "work", "backups");
     public string PackDir => Path.Combine(Root, "work", "outgoing");
 

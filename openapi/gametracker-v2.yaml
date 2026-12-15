@@ -2723,7 +2723,7 @@ components:
         gameKey: { type: [string, 'null'] }
         state: { type: string, enum: [pending, claimed, succeeded, failed] }
         errorCode:
-          description: The agent's reason, or the server's own `expired` (never claimed) and `timeout` (claimed, no result in 30 minutes).
+          description: The agent's reason, or the server's own `expired` (never claimed), `timeout` (claimed, no result in 30 minutes), `cancelled` (withdrawn by the owner) and `backup_deleted` (the backup a restore named was deleted).
           type: [string, 'null']
         createdAt: { type: string, format: date-time }
         claimedAt: { type: [string, 'null'], format: date-time }

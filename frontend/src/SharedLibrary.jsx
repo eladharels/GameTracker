@@ -272,7 +272,7 @@ function SharedLibrary() {
                               <span style={{ color: 'var(--text-secondary)', fontSize: '0.9em' }}>@{u.username}</span>
                               <button
                                 className="action-btn wishlist-btn"
-                                style={{ marginLeft: 8, borderRadius: 99, padding: '0.2em 0.7em', fontWeight: 600, fontSize: 15, background: 'var(--color-accent)', color: '#fff', border: 'none', boxShadow: '0 2px 8px var(--accent-soft-strong)', display: 'flex', alignItems: 'center', gap: 4 }}
+                                style={{ marginLeft: 8, borderRadius: 99, padding: '0.2em 0.7em', fontWeight: 600, fontSize: 15, background: 'var(--color-accent)', color: 'var(--color-accent-contrast)', border: 'none', boxShadow: '0 2px 8px var(--accent-soft-strong)', display: 'flex', alignItems: 'center', gap: 4 }}
                                 onClick={() => handleShareAdd(u.username)}
                                 disabled={toggleLoading}
                                 title="Share library"
@@ -355,7 +355,7 @@ function SharedLibrary() {
                     <div className="user-card-actions" style={{ justifyContent: 'center', marginTop: 8 }}>
                       <button
                         className="action-btn playing-btn"
-                        style={{ borderRadius: 99, fontWeight: 700, fontSize: 17, padding: '0.6em 2.2em', boxShadow: '0 2px 8px var(--accent-soft-strong)', background: 'var(--color-accent)', color: '#fff', border: 'none', letterSpacing: 0.2 }}
+                        style={{ borderRadius: 99, fontWeight: 700, fontSize: 17, padding: '0.6em 2.2em', boxShadow: '0 2px 8px var(--accent-soft-strong)', background: 'var(--color-accent)', color: 'var(--color-accent-contrast)', border: 'none', letterSpacing: 0.2 }}
                         onClick={() => handleViewLibrary(u)}
                         title="View Library"
                       >

@@ -27,6 +27,20 @@ internal sealed partial class MainWindow : System.Windows.Window
             first.Focus();
         }, System.Windows.Threading.DispatcherPriority.Input);
         vm.PairPasswordClearRequested += () => PasswordBox.Clear();
+        // A rebuilt list keeps every row that was selected, not only the first.
+        vm.GamesRebuilt += rows =>
+        {
+            _restoring = true;
+            try
+            {
+                foreach (var r in rows) if (!GamesList.SelectedItems.Contains(r)) GamesList.SelectedItems.Add(r);
+            }
+            finally
+            {
+                _restoring = false;
+            }
+            _vm.SetSelectedGames(GamesList.SelectedItems.OfType<GameRow>());
+        };
         AnnounceLiveRegions();
     }
 
@@ -82,6 +96,15 @@ internal sealed partial class MainWindow : System.Windows.Window
         if (_toldAboutTray) return;
         _toldAboutTray = true;
         HiddenToTray?.Invoke();
+    }
+
+    private bool _restoring;
+
+    // A ListView's SelectedItems cannot be bound: the view reports them.
+    private void GamesList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_restoring) return;
+        _vm.SetSelectedGames(GamesList.SelectedItems.OfType<GameRow>());
     }
 
     // Enter in any field of the pairing form pairs.

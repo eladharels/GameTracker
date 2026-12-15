@@ -72,3 +72,68 @@ internal sealed class FakeRegistry : IRegistryReader
     public string? Value(bool machine, string path, string name) =>
         Values.TryGetValue((machine, path, name), out var v) ? v : null;
 }
+
+/// <summary>
+/// A stand-in for Ludusavi behind <see cref="Ludusavi.ILudusavi"/>: no process, so every test
+/// runs the same on Windows and Linux. A backup lays out what the real one writes for each
+/// title (a mapping.yaml naming it and a backup zip holding <see cref="ZipContent"/>).
+/// </summary>
+internal sealed class StubLudusavi : Ludusavi.ILudusavi
+{
+    public Ludusavi.LudusaviResult Preview { get; set; } =
+        new(new Dictionary<string, Ludusavi.LudusaviGame>(StringComparer.Ordinal), false, []);
+    public string ZipContent { get; set; } = "zipdata";
+    /// <summary>Thrown by every call when set: Ludusavi missing or failing.</summary>
+    public Exception? Failure { get; set; }
+    public int Prepared { get; private set; }
+    public string? ManifestId { get; set; } = "manifest-1";
+
+    public static Ludusavi.LudusaviResult Result(params Ludusavi.LudusaviGame[] games) =>
+        new(games.ToDictionary(g => g.Title, StringComparer.Ordinal), false, []);
+
+    /// <summary>Leases handed out by PrepareAsync and not yet disposed.</summary>
+    public int OpenLeases { get; private set; }
+
+    public Task<IDisposable> PrepareAsync(CancellationToken ct = default)
+    {
+        if (Failure is not null) throw Failure;
+        Prepared++;
+        OpenLeases++;
+        return Task.FromResult<IDisposable>(new Lease(this));
+    }
+
+    private sealed class Lease(StubLudusavi owner) : IDisposable
+    {
+        private bool _done;
+        public void Dispose()
+        {
+            if (_done) return;
+            _done = true;
+            owner.OpenLeases--;
+        }
+    }
+
+    public Task<string> VersionAsync(CancellationToken ct = default) =>
+        Failure is null ? Task.FromResult("0.31.0") : Task.FromException<string>(Failure);
+
+    public Task<Ludusavi.LudusaviResult> PreviewBackupAsync(CancellationToken ct = default) =>
+        Failure is null ? Task.FromResult(Preview) : Task.FromException<Ludusavi.LudusaviResult>(Failure);
+
+    public Task<Ludusavi.LudusaviResult> BackupAsync(string backupPath, IReadOnlyList<string> titles, CancellationToken ct = default)
+    {
+        if (Failure is not null) return Task.FromException<Ludusavi.LudusaviResult>(Failure);
+        var games = new List<Ludusavi.LudusaviGame>();
+        foreach (var title in titles)
+        {
+            var dir = System.IO.Path.Combine(backupPath, "g-" + Math.Abs(title.GetHashCode(StringComparison.Ordinal)));
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(System.IO.Path.Combine(dir, "mapping.yaml"), $"name: \"{title}\"\n");
+            File.WriteAllText(System.IO.Path.Combine(dir, "backup-20260101T000000Z.zip"), ZipContent);
+            games.Add(new Ludusavi.LudusaviGame(title, "Processed", "New", ZipContent.Length, 1, false));
+        }
+        return Task.FromResult(Result([.. games]));
+    }
+
+    public Task<string?> FindBySteamIdAsync(string steamAppId, CancellationToken ct = default) =>
+        Failure is null ? Task.FromResult<string?>(null) : Task.FromException<string?>(Failure);
+}

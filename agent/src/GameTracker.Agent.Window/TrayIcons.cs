@@ -12,8 +12,11 @@ namespace GameTracker.Agent.Window;
 
 /// <summary>
 /// The tray and window icons, drawn here rather than shipped as files: the brand mark (a
-/// violet tile with a G) and, for the tray, a dot in the state's colour. Each icon is built
-/// from a PNG in an .ico container, so no GDI icon handle has to be freed by hand.
+/// violet tile with a G) and, for the tray, a badge in the state's colour AND shape (a dot,
+/// a triangle, a crossed square: StatusText.Badge), so the state reads without colour vision.
+/// The tray icon holds 16, 20, 24 and 32 px images, each drawn at its own size (100% to 200%
+/// scaling), and Windows picks the one it needs. PNGs in an .ico container, so no GDI icon
+/// handle has to be freed by hand.
 /// </summary>
 internal static class TrayIcons
 {
@@ -27,13 +30,17 @@ internal static class TrayIcons
         _ => Color.FromArgb(0xF4, 0x3F, 0x5E),
     };
 
-    /// <summary>One icon per level, built once.</summary>
+    public static readonly int[] TraySizes = [16, 20, 24, 32];
+
+    /// <summary>One icon per level, built once, at the size the notification area uses.</summary>
     public static Dictionary<StatusLevel, Icon> TrayIconsByLevel()
     {
         var icons = new Dictionary<StatusLevel, Icon>();
         foreach (var level in Enum.GetValues<StatusLevel>())
         {
-            icons[level] = new Icon(new MemoryStream(Ico(Png(32, ColorOf(level)), 32)));
+            var images = new List<(byte[] Png, int Size)>();
+            foreach (var size in TraySizes) images.Add((Png(size, level), size));
+            icons[level] = new Icon(new MemoryStream(Ico(images)), System.Windows.Forms.SystemInformation.SmallIconSize);
         }
         return icons;
     }
@@ -49,7 +56,7 @@ internal static class TrayIcons
         return image;
     }
 
-    private static byte[] Png(int size, Color? dot)
+    private static byte[] Png(int size, StatusLevel? badge)
     {
         using var bmp = new Bitmap(size, size, PixelFormat.Format32bppArgb);
         using (var g = Graphics.FromImage(bmp))
@@ -69,17 +76,42 @@ internal static class TrayIcons
             {
                 g.DrawString("G", font, white, new RectangleF(0, 0, size, size - 1 * s), format);
             }
-            if (dot is { } c)
-            {
-                using var ring = new SolidBrush(Ring);
-                using var fill = new SolidBrush(c);
-                g.FillEllipse(ring, 16 * s, 16 * s, 16 * s, 16 * s);
-                g.FillEllipse(fill, 18.5f * s, 18.5f * s, 11 * s, 11 * s);
-            }
+            if (badge is { } level) DrawBadge(g, s, level);
         }
         using var ms = new MemoryStream();
         bmp.Save(ms, ImageFormat.Png);
         return ms.ToArray();
+    }
+
+    /// <summary>The badge in the bottom-right quarter: a dark outline, then the shape.</summary>
+    private static void DrawBadge(Graphics g, float s, StatusLevel level)
+    {
+        using var ring = new SolidBrush(Ring);
+        using var fill = new SolidBrush(ColorOf(level));
+        switch (StatusText.Badge(level))
+        {
+            case BadgeShape.Dot:
+                g.FillEllipse(ring, 16 * s, 16 * s, 16 * s, 16 * s);
+                g.FillEllipse(fill, 18.5f * s, 18.5f * s, 11 * s, 11 * s);
+                break;
+            case BadgeShape.Triangle:
+            {
+                PointF[] outer = [new(24 * s, 14 * s), new(32 * s, 31.5f * s), new(16 * s, 31.5f * s)];
+                PointF[] inner = [new(24 * s, 18 * s), new(29.2f * s, 29.5f * s), new(18.8f * s, 29.5f * s)];
+                g.FillPolygon(ring, outer);
+                g.FillPolygon(fill, inner);
+                break;
+            }
+            default:
+            {
+                g.FillRectangle(ring, 15 * s, 15 * s, 17 * s, 17 * s);
+                g.FillRectangle(fill, 17 * s, 17 * s, 13 * s, 13 * s);
+                using var cross = new Pen(Ring, Math.Max(1.5f, 2.4f * s));
+                g.DrawLine(cross, 20 * s, 20 * s, 27 * s, 27 * s);
+                g.DrawLine(cross, 27 * s, 20 * s, 20 * s, 27 * s);
+                break;
+            }
+        }
     }
 
     private static GraphicsPath RoundedRect(RectangleF r, float radius)
@@ -94,23 +126,28 @@ internal static class TrayIcons
         return path;
     }
 
-    /// <summary>A one-image .ico holding a PNG (Windows Vista and later read these).</summary>
-    private static byte[] Ico(byte[] png, int size)
+    /// <summary>An .ico holding PNG images (Windows Vista and later read these).</summary>
+    private static byte[] Ico(List<(byte[] Png, int Size)> images)
     {
         using var ms = new MemoryStream();
         using var w = new BinaryWriter(ms);
-        w.Write((short)0);          // reserved
-        w.Write((short)1);          // type: icon
-        w.Write((short)1);          // one image
-        w.Write((byte)size);
-        w.Write((byte)size);
-        w.Write((byte)0);           // no palette
-        w.Write((byte)0);           // reserved
-        w.Write((short)1);          // planes
-        w.Write((short)32);         // bits per pixel
-        w.Write(png.Length);
-        w.Write(6 + 16);            // the image follows the header and the one entry
-        w.Write(png);
+        w.Write((short)0);                  // reserved
+        w.Write((short)1);                  // type: icon
+        w.Write((short)images.Count);
+        var offset = 6 + 16 * images.Count; // the images follow the header and the entries
+        foreach (var (png, size) in images)
+        {
+            w.Write((byte)size);
+            w.Write((byte)size);
+            w.Write((byte)0);               // no palette
+            w.Write((byte)0);               // reserved
+            w.Write((short)1);              // planes
+            w.Write((short)32);             // bits per pixel
+            w.Write(png.Length);
+            w.Write(offset);
+            offset += png.Length;
+        }
+        foreach (var (png, _) in images) w.Write(png);
         w.Flush();
         return ms.ToArray();
     }

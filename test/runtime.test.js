@@ -404,6 +404,53 @@ check('the Windows agent workflow is GitHub-hosted and checks the Ludusavi pins 
   assert.strictEqual(job.env.LUDUSAVI_ZIP_SHA256, pin.zipSha256, `${f}'s LUDUSAVI_ZIP_SHA256 is not agent/ludusavi.json's zipSha256`);
   const run = job.steps.map(stepRun).join('\n');
   assert.ok(/exeSha256/.test(run) && /ludusavi\.exe does not match/.test(run), `${f} does not check the exe against its pin`);
+  // The manifest (CISO, before AG-5): one commit of the official repository and the file's
+  // hash. The all-zero placeholder is allowed HERE only as a whole -- agent.yml fails on it,
+  // printing the values to pin, and the agent refuses it -- never half-filled, and never a
+  // branch or another host.
+  const m = pin.manifest;
+  assert.ok(m && typeof m === 'object', 'agent/ludusavi.json has no manifest pin');
+  assert.ok(/^[0-9a-f]{40}$/.test(m.commit), 'agent/ludusavi.json manifest.commit is not a commit');
+  assert.ok(/^[0-9a-f]{64}$/.test(m.sha256), 'agent/ludusavi.json manifest.sha256 is not a SHA-256');
+  assert.strictEqual(m.url, `https://raw.githubusercontent.com/mtkennerly/ludusavi-manifest/${m.commit}/data/manifest.yaml`,
+    'agent/ludusavi.json manifest.url is not the pinned commit\'s manifest');
+  assert.strictEqual(/[1-9a-f]/.test(m.commit), /[1-9a-f]/.test(m.sha256), 'the manifest pin is half-filled');
+  assert.ok(/manifest\.sha256/.test(run) && /does not match agent\/ludusavi\.json manifest\.sha256/.test(run),
+    `${f} does not check the manifest against its pin`);
+  // The pinned commit must be on the official repository's `data` branch, checked BEFORE the
+  // file is downloaded: raw.githubusercontent.com also serves commits that exist only in a
+  // fork's pull request (CISO B2).
+  const ancestor = run.indexOf('merge-base --is-ancestor "${COMMIT}" FETCH_HEAD');
+  assert.ok(ancestor >= 0 && /fetch -q --filter=\S+ https:\/\/github\.com\/mtkennerly\/ludusavi-manifest\.git data\b/.test(run),
+    `${f} does not check that the manifest commit is on ludusavi-manifest's data branch`);
+  const download = run.indexOf('-o "${M}/manifest.yaml" "${URL}"');
+  assert.ok(download > ancestor, `${f} downloads the manifest before checking its commit`);
+  // The manifest's curls follow no redirect and speak only https (CISO N8).
+  for (const line of run.split('\n').filter(l => /curl\b.*manifest\.yaml/.test(l))) {
+    assert.ok(/--proto =https/.test(line) && !/\s-[a-zA-Z]*L/.test(line), `${f}: a manifest download may follow a redirect: ${line.trim()}`);
+  }
+  // Ludusavi itself found the custom game's saves end to end (Architect B2).
+  assert.ok(/select has_saves from agent_games where game_key = '\$\{KEY\}'"\)" = "t"/.test(run),
+    `${f} does not check that Ludusavi found the custom game's saves`);
+});
+
+// The agent window's six accents are the web app's (Architect N7): one product, one set of
+// colours. Core's Presentation/Palette.cs is the window's copy; App.jsx ACCENT_PRESETS the web's.
+check('the agent window offers exactly the web app\'s accent presets, in the same order', () => {
+  const web = [...fs.readFileSync(path.join(ROOT, 'frontend/src/App.jsx'), 'utf8')
+    .match(/const ACCENT_PRESETS = \[([\s\S]*?)\]/)[1]
+    .matchAll(/name:\s*'(\w+)',\s*value:\s*'(#[0-9a-fA-F]{6})'/g)].map(m => `${m[1]} ${m[2].toLowerCase()}`);
+  const palette = fs.readFileSync(path.join(ROOT, 'agent/src/GameTracker.Agent.Core/Presentation/Palette.cs'), 'utf8');
+  const list = palette.match(/IReadOnlyList<AccentPreset> All =\s*\[([\s\S]*?)\];/)[1];
+  const violet = palette.match(/AccentPreset Violet = new\("Violet", Rgb\.Parse\("(#[0-9a-fA-F]{6})"\)\)/)[1];
+  const agent = list.split('\n').map(x => x.trim().replace(/,$/, '')).filter(Boolean).map(x => {
+    if (x === 'Violet') return `Violet ${violet.toLowerCase()}`;
+    const m = /^new\("(\w+)", Rgb\.Parse\("(#[0-9a-fA-F]{6})"\)\)$/.exec(x);
+    assert.ok(m, `Palette.cs Accents.All has an entry this check cannot read: ${x}`);
+    return `${m[1]} ${m[2].toLowerCase()}`;
+  });
+  assert.strictEqual(web.length, 6, `found ${web.length} web accent presets`);
+  assert.deepStrictEqual(agent, web, 'the agent window\'s accents are not the web app\'s');
 });
 
 // The agent's .NET, like the images' Node: a supported LTS, never one past its end of
@@ -2090,6 +2137,110 @@ check('the frontend component tests exist and CI runs them', () => {
   assert.ok(/working-directory: \.\/frontend\b/.test(step) && /\brun: npm test\s*$/m.test(step),
     'frontend-quality no longer runs the component tests');
   assert.ok(!/continue-on-error|\bif:|\|\|/.test(step), 'the component-test step can no longer fail the job');
+});
+
+check('text on a filled accent surface passes WCAG AA on every preset, at rest, hover and press (FE accent)', () => {
+  // The presets mutate --color-accent at RUNTIME, so no stylesheet linter sees the pairs.
+  // White failed AA on all six (amber 2.15:1). The ink, the hover and press mixes are read
+  // from App.css and the presets from App.jsx, so changing any of them re-runs this.
+  const css = fs.readFileSync(path.join(ROOT, 'frontend/src/App.css'), 'utf8');
+  const jsx = fs.readFileSync(path.join(ROOT, 'frontend/src/App.jsx'), 'utf8');
+  const presets = [...jsx.matchAll(/\{\s*name:\s*'(\w+)',\s*value:\s*'(#[0-9a-f]{6})'\s*\}/gi)].map((m) => [m[1], m[2]]);
+  assert.equal(presets.length, 6, `expected the six accent presets in App.jsx, found ${presets.length}`);
+  const ink = css.match(/--color-accent-contrast:\s*(#[0-9a-f]{6})\s*;/i)?.[1];
+  assert.ok(ink, '--color-accent-contrast must be a literal #rrggbb');
+  const mixOf = (name) => {
+    const m = css.match(new RegExp(`--color-accent-${name}:\\s*color-mix\\(in srgb, var\\(--color-accent\\), (#fff|#000) (\\d+)%\\)`));
+    assert.ok(m, `--color-accent-${name} is no longer a plain srgb mix this check can evaluate`);
+    return [m[1] === '#fff' ? 255 : 0, Number(m[2]) / 100];
+  };
+  const rgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+  const mix = (c, [to, p]) => c.map((v) => v * (1 - p) + to * p);
+  const lum = (c) => {
+    const [r, g, b] = c.map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+  const states = { rest: null, hover: mixOf('hover'), press: mixOf('press') };
+  for (const [name, hex] of presets) {
+    for (const [state, m] of Object.entries(states)) {
+      const bg = m ? mix(rgb(hex), m) : rgb(hex);
+      const r = ratio(bg, rgb(ink));
+      assert.ok(r >= 4.5, `${name} ${state}: ${r.toFixed(2)}:1 against ${ink}, under AA 4.5:1`);
+    }
+  }
+  // Every SOLID accent fill must say what its text is: --color-accent-contrast, set on the rule
+  // itself or on the base rule a :hover/:focus/:active state inherits it from. Every stylesheet
+  // under frontend/src, and inline styles in the JSX (UI/UX: SharedLibrary, ApiDocs.css and a
+  // hover-only rule had kept white). Soft mixes (accent-soft, a % in color-mix) are not fills.
+  const FILL = /background(?:-color)?:\s*(?:var\(--color-accent(?:-hover|-press)?\)|linear-gradient\([^;]*var\(--color-accent(?:-hover|-press)?\)\s*\d*%?\s*,\s*var\(--color-accent)/;
+  // Fills with no text on them. Each is a graphic, not a label.
+  const NO_TEXT = /::-webkit-scrollbar-thumb|\.game-card::before|\.gdm-timeline-item::before|\.computer-storage-fill|\.enhanced-slider|switch|\.theme-switcher\b|\.accent-dot|\.toggle-slider|progress|-bar-fill|-dot\b/;
+  const splitSel = (s) => {
+    // Top-level commas only: `:is(.a, .b):active` is one selector.
+    const out = []; let depth = 0, cur = '';
+    for (const ch of s) {
+      if (ch === '(') depth++;
+      if (ch === ')') depth--;
+      if (ch === ',' && depth === 0) { out.push(cur.trim()); cur = ''; } else cur += ch;
+    }
+    return [...out, cur.trim()].filter(Boolean);
+  };
+  const colorOf = (body) => body.match(/(?<![-\w])color:\s*([^;]+);?/)?.[1].trim();
+  const srcDir = path.join(ROOT, 'frontend/src');
+  const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) =>
+    e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]);
+  const files = walk(srcDir);
+  let fills = 0;
+  for (const f of files.filter((x) => x.endsWith('.css'))) {
+    const text = fs.readFileSync(f, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+    const rules = [...text.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({ sel: m[1].trim(), body: m[2] }));
+    const baseColor = (sel) => {
+      // The text colour a state selector inherits from its base rule, if any.
+      const base = sel.replace(/:(?:hover|focus-visible|focus|active)\b|:not\(:disabled\)/g, '').trim();
+      for (const r of rules) {
+        if (splitSel(r.sel).includes(base) && colorOf(r.body)) return colorOf(r.body);
+      }
+      return undefined;
+    };
+    for (const r of rules) {
+      if (!FILL.test(r.body) || NO_TEXT.test(r.sel)) continue;
+      fills++;
+      for (const sel of splitSel(r.sel)) {
+        const c = colorOf(r.body) ?? baseColor(sel);
+        assert.strictEqual(c, 'var(--color-accent-contrast)',
+          `${path.relative(ROOT, f)}: ${sel} is an accent fill whose text is ${c ?? 'inherited (light)'}; use var(--color-accent-contrast)`);
+      }
+    }
+  }
+  assert.ok(fills >= 25, `only ${fills} accent fills found: the scan no longer sees the stylesheets`);
+  for (const f of files.filter((x) => x.endsWith('.jsx'))) {
+    const text = fs.readFileSync(f, 'utf8');
+    for (const m of text.matchAll(/style=\{\{([^}]*)\}\}/g)) {
+      if (!/background(?:Color)?:\s*'var\(--color-accent(?:-hover|-press)?\)'/.test(m[1])) continue;
+      assert.ok(/color:\s*'var\(--color-accent-contrast\)'/.test(m[1]),
+        `${path.relative(ROOT, f)}: an inline accent fill does not use var(--color-accent-contrast): ${m[1].slice(0, 120)}`);
+    }
+  }
+});
+
+check('command error codes: the agent cannot send a server code, every code has words, the migration uses only server codes (Architect)', () => {
+  const commands = require('../services/commands');
+  const agentCodes = new Set(commands.ERROR_CODES);
+  for (const c of commands.SERVER_ERROR_CODES) assert.ok(!agentCodes.has(c), `${c} is both an agent and a server code: an agent could forge it`);
+  const text = fs.readFileSync(path.join(ROOT, 'frontend/src/agentText.js'), 'utf8');
+  const table = text.match(/const FAILURE = \{([\s\S]*?)\n\}/)?.[1] ?? '';
+  const keys = new Set([...table.matchAll(/^\s*([a-z_]+):/gm)].map((m) => m[1]));
+  for (const c of [...commands.ERROR_CODES, ...commands.SERVER_ERROR_CODES]) assert.ok(keys.has(c), `agentText.js FAILURE has no words for ${c}`);
+  const sql = fs.readFileSync(path.join(ROOT, 'migrations/011_agent_command_history.sql'), 'utf8').replace(/--.*$/gm, '');
+  const written = [...sql.matchAll(/THEN '([a-z_]+)'|ELSE '([a-z_]+)'/g)].map((m) => m[1] || m[2]);
+  assert.deepStrictEqual([...new Set(written)].sort(), ['backup_deleted', 'expired', 'timeout']);
+  for (const c of written) assert.ok(commands.SERVER_ERROR_CODES.includes(c), `migration 011 writes ${c}, not a SERVER_ERROR_CODE`);
+  // The trigger repeats the claim timeout in SQL; it must equal the service's.
+  assert.strictEqual(commands.CLAIMED_TTL_MS, 30 * 60 * 1000);
+  assert.ok((sql.match(/interval '30 minutes'/g) || []).length >= 2, 'migration 011 no longer uses the 30-minute claim window');
+  const cancelSrc = fs.readFileSync(path.join(ROOT, 'services/commands.js'), 'utf8');
+  assert.ok(/error_code = 'cancelled'/.test(cancelSrc) && commands.SERVER_ERROR_CODES.includes('cancelled'));
 });
 
 console.log(`\n${n} runtime assertions passed.`);

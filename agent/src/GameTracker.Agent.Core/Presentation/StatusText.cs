@@ -18,6 +18,18 @@ public enum FixAction
     Retry,
 }
 
+/// <summary>The tray badge's SHAPE: each level differs by shape as well as colour, so the
+/// state reads without colour vision (UI/UX, AG-3 part 2).</summary>
+public enum BadgeShape
+{
+    /// <summary>A round dot: all is well.</summary>
+    Dot,
+    /// <summary>A triangle: look when you can.</summary>
+    Triangle,
+    /// <summary>A square with a cross: something is broken.</summary>
+    Cross,
+}
+
 public sealed record ConnectionView(string Title, string Detail, StatusLevel Level, FixAction Fix, string? FixLabel);
 
 /// <summary>
@@ -62,6 +74,61 @@ public static class StatusText
         };
     }
 
+    /// <summary>The activity, and while idle under a running loop, when the next scan is due.</summary>
+    public static string Activity(AgentActivity a, DateTimeOffset? nextScanAt, DateTimeOffset now)
+    {
+        ArgumentNullException.ThrowIfNull(a);
+        if (a.Kind != ActivityKind.Idle || nextScanAt is not { } next) return Activity(a);
+        var d = next - now;
+        var when = d < TimeSpan.FromMinutes(1) ? "in a moment"
+            : d < TimeSpan.FromMinutes(90) ? $"in {Math.Max(1, (int)Math.Round(d.TotalMinutes))} min"
+            : $"in {(int)Math.Round(d.TotalHours)} h";
+        return $"Idle · next scan {when}";
+    }
+
+    public static BadgeShape Badge(StatusLevel level) => level switch
+    {
+        StatusLevel.Good => BadgeShape.Dot,
+        StatusLevel.Attention => BadgeShape.Triangle,
+        _ => BadgeShape.Cross,
+    };
+
+    /// <summary>The first line of the tray menu: the state, and what is happening.</summary>
+    public static string TrayStatusLine(AgentSnapshot s, PairingInfo pairing)
+    {
+        ArgumentNullException.ThrowIfNull(s);
+        var line = Connection(s, pairing).Title;
+        if (s.Activity.Kind != ActivityKind.Idle) line += " · " + Activity(s.Activity);
+        return line.Length <= 80 ? line : line[..79] + "…";
+    }
+
+    /// <summary>What Quit asks first, or null when quitting loses nothing. Only an upload is
+    /// worth a question: a scan is simply run again.</summary>
+    public static string? QuitWarning(AgentActivity a)
+    {
+        ArgumentNullException.ThrowIfNull(a);
+        return a.Kind == ActivityKind.BackingUp
+            ? $"{a.GameName} is being backed up right now. Quitting stops it, and the backup starts over the next time.\n\nQuit anyway?"
+            : null;
+    }
+
+    public const string TrayHintTitle = "GameTracker Agent is still running";
+    public const string TrayHintText =
+        "It keeps backing up in the background. Open it again from this icon, or quit it from the icon's menu.";
+
+    public static string PairButton(bool pairing) => pairing ? "Pairing…" : "Pair";
+
+    /// <summary>One sentence for a backup of several games.</summary>
+    public static string BackupSummary(int uploaded, int unchanged, int noSaves, int failed)
+    {
+        var parts = new List<string>();
+        if (uploaded > 0) parts.Add($"{Count(uploaded, "game")} backed up");
+        if (unchanged > 0) parts.Add($"{unchanged} unchanged");
+        if (noSaves > 0) parts.Add($"{noSaves} without saves");
+        if (failed > 0) parts.Add($"{failed} failed (the Games list shows why)");
+        return parts.Count == 0 ? "Nothing was backed up." : string.Join(", ", parts) + ".";
+    }
+
     /// <summary>The tray tooltip. Windows cuts a NotifyIcon's text at 127 characters.</summary>
     public static string Tooltip(AgentSnapshot s, PairingInfo pairing)
     {
@@ -79,7 +146,7 @@ public static class StatusText
     public static string Status(GameStatus status) => status switch
     {
         GameStatus.Failed => "Failed",
-        GameStatus.Changed => "Changed",
+        GameStatus.Changed => "Changed since backup",
         GameStatus.NeverBackedUp => "Never backed up",
         GameStatus.UpToDate => "Up to date",
         GameStatus.NoSaves => "No saves found",
@@ -98,16 +165,19 @@ public static class StatusText
         _ => source,
     };
 
-    /// <summary>"just now", "5 min ago", "3 h ago", "yesterday", or the date.</summary>
+    /// <summary>"just now", "5 min ago", "3 h ago", "2 days ago": the web app's agentText.js
+    /// ago(), threshold for threshold, so the window and the Computers page never disagree.</summary>
     public static string Ago(DateTimeOffset? at, DateTimeOffset now)
     {
         if (at is not { } t) return "never";
-        var d = now - t;
-        if (d < TimeSpan.FromSeconds(45)) return "just now";
-        if (d < TimeSpan.FromMinutes(90)) return $"{Math.Max(1, (int)Math.Round(d.TotalMinutes))} min ago";
-        if (d < TimeSpan.FromHours(24)) return $"{(int)Math.Round(d.TotalHours)} h ago";
-        if (d < TimeSpan.FromHours(48)) return "yesterday";
-        return t.ToLocalTime().ToString("d MMM yyyy", CultureInfo.InvariantCulture);
+        var s = Math.Max(0, (long)Math.Round((now - t).TotalSeconds, MidpointRounding.AwayFromZero));
+        if (s < 60) return "just now";
+        var m = (long)Math.Round(s / 60.0, MidpointRounding.AwayFromZero);
+        if (m < 90) return $"{m} min ago";
+        var h = (long)Math.Round(m / 60.0, MidpointRounding.AwayFromZero);
+        if (h < 36) return $"{h} h ago";
+        var d = (long)Math.Round(h / 24.0, MidpointRounding.AwayFromZero);
+        return d == 1 ? "1 day ago" : $"{d} days ago";
     }
 
     public static string Latency(TimeSpan? latency) =>

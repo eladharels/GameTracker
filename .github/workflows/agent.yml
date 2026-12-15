@@ -11,6 +11,8 @@
 # LUDUSAVI_ZIP_SHA256 equal to it) and the exe's SHA-256 (embedded in the agent, which
 # refuses to run any other binary). The release publishes no checksums, so the first pin
 # was taken on a GitHub-hosted runner (trust on first use, recorded in agent/README.md).
+# The manifest Ludusavi reads is pinned in the same file (a commit and the file's SHA-256),
+# and checked here as well.
 name: Windows agent
 
 on:
@@ -145,6 +147,48 @@ jobs:
           test "${EXE_SHA}" = "${PINNED}" || { echo "ludusavi.exe does not match agent/ludusavi.json exeSha256"; exit 1; }
           echo "LUDUSAVI_EXE=${LUDUSAVI_DIR}/bin/ludusavi.exe" >> "$GITHUB_ENV"
 
+      # The Ludusavi MANIFEST (its list of games and their save locations) is pinned too:
+      # one commit of mtkennerly/ludusavi-manifest and the file's SHA-256, in the same
+      # agent/ludusavi.json. The agent downloads exactly that file, checks the hash before
+      # Ludusavi may read it, and never lets Ludusavi download one. This step checks the pin
+      # itself, hash before anything uses the file. With the all-zero placeholder it prints
+      # the values to pin (the head of the manifest's `data` branch) and FAILS, like an
+      # upgrade of the Ludusavi pin: agent/README.md, "The manifest pin".
+      - name: Check the Ludusavi manifest pin
+        run: |
+          set -euo pipefail
+          M="${RUNNER_TEMP}/manifest"
+          rm -rf "${M}" && mkdir -p "${M}"
+          read_pin() { node -e "process.stdout.write(String(require('./agent/ludusavi.json').manifest.$1))"; }
+          COMMIT="$(read_pin commit)"; URL="$(read_pin url)"; SHA="$(read_pin sha256)"
+          PREFIX='https://raw.githubusercontent.com/mtkennerly/ludusavi-manifest/'
+          if [ "${COMMIT}" = "0000000000000000000000000000000000000000" ]; then
+            HEAD="$(git ls-remote https://github.com/mtkennerly/ludusavi-manifest.git refs/heads/data | cut -f1)"
+            echo "${HEAD}" | grep -Eq '^[0-9a-f]{40}$' || { echo "could not resolve the manifest's data branch"; exit 1; }
+            curl -fsS --proto =https --retry 3 --max-filesize 67108864 -o "${M}/manifest.yaml" "${PREFIX}${HEAD}/data/manifest.yaml"
+            echo "::error::agent/ludusavi.json has no manifest pin. To pin the current one, set:"
+            echo "  commit: ${HEAD}"
+            echo "  url:    ${PREFIX}${HEAD}/data/manifest.yaml"
+            echo "  sha256: $(sha256sum < "${M}/manifest.yaml" | cut -d' ' -f1)"
+            exit 1
+          fi
+          echo "${COMMIT}" | grep -Eq '^[0-9a-f]{40}$' || { echo "the manifest pin's commit is not a commit"; exit 1; }
+          test "${URL}" = "${PREFIX}${COMMIT}/data/manifest.yaml" || { echo "the manifest pin's url is not that commit's manifest"; exit 1; }
+          # The commit must be on the manifest's own `data` branch: raw.githubusercontent.com
+          # also serves a commit that only exists in a FORK's pull request, so a pin to one
+          # would pass the hash check while pointing at a stranger's file. Commits only
+          # (no trees, no blobs), so this costs a few megabytes.
+          git init -q "${M}/repo"
+          git -C "${M}/repo" fetch -q --filter=tree:0 https://github.com/mtkennerly/ludusavi-manifest.git data
+          git -C "${M}/repo" merge-base --is-ancestor "${COMMIT}" FETCH_HEAD \
+            || { echo "::error::the manifest pin's commit ${COMMIT} is not on mtkennerly/ludusavi-manifest's data branch"; exit 1; }
+          # No -L: the pinned URL is the file itself, and a redirect would be somewhere else.
+          curl -fsS --proto =https --retry 3 --max-filesize 67108864 -o "${M}/manifest.yaml" "${URL}"
+          GOT="$(sha256sum < "${M}/manifest.yaml" | cut -d' ' -f1)"
+          echo "manifest sha256: ${GOT}"
+          test "${GOT}" = "${SHA}" || { echo "the downloaded manifest does not match agent/ludusavi.json manifest.sha256"; exit 1; }
+          rm -rf "${M}"
+
       - name: End-to-end backup against a backend on this runner
         env:
           PGHOST: localhost
@@ -197,6 +241,9 @@ jobs:
           "${A[@]}" status
           KEY='custom:My Game [GOTY]'
           test "$(psqlq "select save_bytes from agent_games where game_key = '${KEY}'")" = "8"
+          # Ludusavi itself found the saves (not only the agent's own folder walk): the
+          # custom game reached its config and the pinned manifest was usable.
+          test "$(psqlq "select has_saves from agent_games where game_key = '${KEY}'")" = "t"
 
           "${A[@]}" backup "${KEY}"
           OUT="$("${A[@]}" backup "${KEY}")"

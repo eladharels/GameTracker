@@ -141,9 +141,15 @@ app.use(cors({
 // parsed on its own route, at 1 MB -- nginx's own default -- and only AFTER the agent
 // token and the rate limit have been checked, so an unauthenticated caller can never
 // make this process parse a large body. A new exception is a reviewed decision.
+//
+// /api/v2 is NOT parsed here: v2Router parses for itself, after the token check, so a body
+// that is not JSON gets v2's problem+json 400 instead of v1's {error} envelope (Architect,
+// AG-2b part 1 follow-up), and an unauthenticated caller makes this process parse nothing.
 const jsonBody = express.json();
 const LARGE_JSON_ROUTES = new Set(['PUT /api/v2/agent/games']);
-app.use((req, res, next) => (LARGE_JSON_ROUTES.has(`${req.method} ${req.path}`) ? next() : jsonBody(req, res, next)));
+// Case-INSENSITIVE, like Express's routing: `/API/V2/...` reaches v2Router too (CISO).
+const isV2 = (path) => /^\/api\/v2(?:\/|$)/i.test(path);
+app.use((req, res, next) => (isV2(req.path) ? next() : jsonBody(req, res, next)));
 
 // Security headers
 app.use((req, res, next) => {
@@ -1715,6 +1721,13 @@ const v2Router = express.Router();
 // per route, so a new route cannot be added unauthenticated by forgetting a word.
 v2Router.use(patRequired);
 
+// v2's own JSON parser (see LARGE_JSON_ROUTES above): AFTER patRequired, and its errors
+// reach the router's problem+json error handler at the bottom of this section. The large
+// routes parse for themselves after their scope guard.
+v2Router.use(function v2JsonBody(req, res, next) {
+  return LARGE_JSON_ROUTES.has(`${req.method} ${(req.baseUrl + req.path).toLowerCase()}`) ? next() : jsonBody(req, res, next);
+});
+
 // GET /api/v2/me — identity and EFFECTIVE privilege, for orientation.
 v2Router.get('/me', requireLibraryScope, (req, res) => {
   res.json(v2.me(req.user, req.auth));
@@ -2695,7 +2708,7 @@ function withPasswordConfirmed(req, res, tag, action) {
   if (dirAttempt.lockedFor) {
     attempt.end();
     return res.status(429).json({
-      error: `Too many token requests. Try again in ${dirAttempt.lockedFor} minutes.`,
+      error: `Too many password confirmations. Try again in ${dirAttempt.lockedFor} minutes.`,
     });
   }
   const endAttempts = () => { attempt.end(); dirAttempt.end(); };
@@ -2723,7 +2736,7 @@ function withPasswordConfirmed(req, res, tag, action) {
           // Authenticated but no longer authorized: the account is outside
           // ldap.requiredGroup right now, whatever the session says. 403, and the same
           // message the login route gives, because it is the same refusal.
-          console.log(`[${tag}] '${safeForLog(req.user.username, 64)}' is outside the required group; refusing to mint.`);
+          console.log(`[${tag}] '${safeForLog(req.user.username, 64)}' is outside the required group; refusing the request.`);
           return res.status(403).json({ error: 'Not a member of the required group' });
         }
         if (check.reason === 'directory_ambiguous' || check.reason === 'no_directory') {
@@ -2751,7 +2764,8 @@ function withPasswordConfirmed(req, res, tag, action) {
       }
 
       // Cleared on success, so a user who mistypes twice and then gets it right does
-      // not carry a stale budget into their next legitimate mint.
+      // not carry a stale budget into their next legitimate confirmation (a token, a
+      // pairing or a restore: the three actions behind this check).
       clearFailures(sudoKeys(req.user.id));
       return action();
     })
@@ -2876,6 +2890,14 @@ app.get('/api/user/me/commands', authRequired, cookieSessionOnly, (req, res) => 
   commandsService.listForOwner(req.user.id, { agentId })
     .then((commands) => res.json({ commands }))
     .catch((err) => problem.send(res, err, { log: '[Commands] List failed:' }));
+});
+
+// The owner withdraws an open command (AG-2b part 3 follow-up): a computer that claimed one
+// and went quiet no longer blocks new requests for 30 minutes. browser-session like the rest.
+app.post('/api/user/me/commands/:commandId/cancel', authRequired, cookieSessionOnly, (req, res) => {
+  commandsService.cancel(req.user.id, parseRouteId(req.params.commandId))
+    .then((command) => res.json(command))
+    .catch((err) => problem.send(res, err, { log: '[Commands] Cancel failed:' }));
 });
 
 // Save backups, the browser's side (AG-2b part 2): the list with storage used, and

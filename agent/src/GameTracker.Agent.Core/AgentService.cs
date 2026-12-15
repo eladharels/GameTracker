@@ -30,7 +30,7 @@ public enum BackupOutcome
 public sealed record BackupReport(string GameKey, BackupOutcome Outcome, SaveBackup? Backup);
 
 /// <summary>A game the last scan found, as reported to the server.</summary>
-public sealed record DiscoveredGame(InstalledGame Game, string? LudusaviTitle, bool HasSaves, long SaveBytes, string? Change);
+public sealed record DiscoveredGame(InstalledGame Game, string? LudusaviTitle, bool HasSaves, long SaveBytes, string? Change, string? SaveFolder = null);
 
 /// <summary>What the agent is doing right now.</summary>
 public enum ActivityKind
@@ -60,7 +60,7 @@ public enum GameStatus
 /// <summary>One game as the window lists it.</summary>
 public sealed record GameView(
     string Key, string Name, string Source, bool HasSaves, long SaveBytes,
-    DateTimeOffset? LastBackupAt, GameStatus Status, string? LastError);
+    DateTimeOffset? LastBackupAt, GameStatus Status, string? LastError, string? SaveFolder = null);
 
 /// <summary>
 /// Everything a host shows, as one immutable value: the window re-renders from it, and no
@@ -76,7 +76,9 @@ public sealed record AgentSnapshot(
     DateTimeOffset? LastScanAt,
     IReadOnlyList<string> LastScanProblems,
     AgentActivity Activity,
-    string? LudusaviVersion);
+    string? LudusaviVersion,
+    DateTimeOffset? NextScanAt = null,
+    string? LastScanError = null);
 
 /// <summary>
 /// Everything the agent does, with no UI: scan, back up, and the heartbeat loop that
@@ -97,7 +99,7 @@ public sealed class AgentService : IDisposable
     private const int QueueCapacity = 16;
 
     private readonly AgentFiles _files;
-    private readonly LudusaviRunner _ludusavi;
+    private readonly ILudusavi _ludusavi;
     private readonly IRegistryReader? _registry;
     private readonly string? _epicManifests;
     private readonly Action<string> _log;
@@ -112,7 +114,21 @@ public sealed class AgentService : IDisposable
     // Released to send the next heartbeat now instead of at the end of the interval.
     private readonly SemaphoreSlim _wake = new(0, 1);
 
-    private sealed record StateView(HeartbeatSummary Summary, IReadOnlyList<GameView> Games, DateTimeOffset? LastScanAt, IReadOnlyList<string> Problems);
+    private sealed record StateView(HeartbeatSummary Summary, IReadOnlyList<GameView> Games, DateTimeOffset? LastScanAt,
+        IReadOnlyList<string> Problems, string? ScanError);
+
+    // UTC ticks of the next scheduled scan, 0 when no run loop is scheduling one. A long, so
+    // the loop and Snapshot() on another thread never see half of it.
+    private long _nextScanTicks;
+
+    private DateTimeOffset? NextScanAt
+    {
+        get
+        {
+            var t = Interlocked.Read(ref _nextScanTicks);
+            return t == 0 ? null : new DateTimeOffset(t, TimeSpan.Zero);
+        }
+    }
 
     /// <summary>How often <see cref="RunAsync"/> sends a heartbeat (tests shorten it).</summary>
     public TimeSpan HeartbeatEvery { get; init; } = HeartbeatInterval;
@@ -127,7 +143,7 @@ public sealed class AgentService : IDisposable
 
     public AgentActivity Activity => _activity;
 
-    public AgentService(AgentFiles files, LudusaviRunner ludusavi, IRegistryReader? registry, string? epicManifests, Action<string>? log = null)
+    public AgentService(AgentFiles files, ILudusavi ludusavi, IRegistryReader? registry, string? epicManifests, Action<string>? log = null)
     {
         _files = files;
         _ludusavi = ludusavi;
@@ -154,7 +170,7 @@ public sealed class AgentService : IDisposable
             error = LastError;
         }
         return new AgentSnapshot(connection, error, LastHeartbeatAt, LastLatency, view.Summary, view.Games,
-            view.LastScanAt, view.Problems, _activity, _ludusaviVersion);
+            view.LastScanAt, view.Problems, _activity, _ludusaviVersion, NextScanAt, view.ScanError);
     }
 
     private void Raise() => Changed?.Invoke(Snapshot());
@@ -219,6 +235,16 @@ public sealed class AgentService : IDisposable
         LudusaviConfig.Write(_files.LudusaviConfigDir, _files.BackupWorkDir, Roots(settings),
             settings.CustomGames.Select(c => new LudusaviCustomGame(c.Name, c.SaveFolder)));
 
+    /// <summary>EVERY Ludusavi run starts here: no secondary manifest under the roots it will
+    /// be given (CISO B1), its config, and the pinned manifest, held unchanged until the
+    /// returned lease is disposed (CISO N1). Throws <see cref="LudusaviException"/>.</summary>
+    private async Task<IDisposable> PrepareLudusaviAsync(AgentSettings settings, CancellationToken ct)
+    {
+        SecondaryManifests.Refuse(Roots(settings));
+        WriteLudusaviConfig(settings);
+        return await _ludusavi.PrepareAsync(ct).ConfigureAwait(false);
+    }
+
     /// <summary>Scans, records the result in state.json, and (when paired) reports it.</summary>
     public async Task<IReadOnlyList<DiscoveredGame>> ScanAsync(AgentApi? api, CancellationToken ct = default)
     {
@@ -241,12 +267,52 @@ public sealed class AgentService : IDisposable
         var settings = _files.LoadSettings();
         var problems = new List<string>();
         var installed = FindInstalledGames(settings, problems);
-        WriteLudusaviConfig(settings);
-        await EnsureManifestAsync(ct).ConfigureAwait(false);
-        var preview = await _ludusavi.PreviewBackupAsync(ct).ConfigureAwait(false);
+        // The launchers' list does not depend on Ludusavi: when it is missing, its game list
+        // cannot be had, or it fails, the games are still reported, without saves, and the
+        // reason is kept for the window and the log.
+        LudusaviResult preview;
+        string? scanError = null;
+        IDisposable? lease = null;
+        try
+        {
+            lease = await PrepareLudusaviAsync(settings, ct).ConfigureAwait(false);
+            preview = await _ludusavi.PreviewBackupAsync(ct).ConfigureAwait(false);
+        }
+        catch (LudusaviException e)
+        {
+            lease?.Dispose();
+            lease = null;
+            scanError = ApiException.Sanitize(e.Message) ?? "Ludusavi failed.";
+            preview = new LudusaviResult(new Dictionary<string, LudusaviGame>(StringComparer.Ordinal), false, []);
+            _log($"Saves were not checked: {scanError}");
+            if (e.Reason == LudusaviFailure.UntrustedManifest) problems.Add(scanError);
+        }
+        try
+        {
+            return await ScanWithPreviewAsync(api, settings, installed, problems, preview, scanError, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            lease?.Dispose();
+        }
+    }
 
+    private async Task<IReadOnlyList<DiscoveredGame>> ScanWithPreviewAsync(
+        AgentApi? api, AgentSettings settings, IReadOnlyList<InstalledGame> installed, List<string> problems,
+        LudusaviResult preview, string? scanError, CancellationToken ct)
+    {
         var state = _files.LoadState();
-        var manifestStamp = ManifestStamp();
+        // What an earlier scan found for a game. When Ludusavi could not be asked this time,
+        // or could not answer for one game, "unknown" must not become "none": the game keeps
+        // what was known (Architect B1); only a game never checked reads as having no saves.
+        DiscoveredGame Known(InstalledGame game)
+        {
+            var before = state.Games.GetValueOrDefault(game.Key);
+            return before is null
+                ? new DiscoveredGame(game, null, false, 0, null, null)
+                : new DiscoveredGame(game, before.LudusaviTitle, before.HasSaves, before.SaveBytes, null, before.SaveFolder);
+        }
+        var manifestStamp = _ludusavi.ManifestId;
         if (state.SteamTitlesManifest != manifestStamp)
         {
             state.SteamTitles = new Dictionary<string, string?>(StringComparer.Ordinal);
@@ -260,6 +326,11 @@ public sealed class AgentService : IDisposable
         var discovered = new List<DiscoveredGame>();
         foreach (var game in installed)
         {
+            if (scanError is not null)
+            {
+                discovered.Add(Known(game));
+                continue;
+            }
             LudusaviGame? match = null;
             if (game.Source == GameSources.Custom)
             {
@@ -274,13 +345,25 @@ public sealed class AgentService : IDisposable
                     // changes: a large library is not re-asked every six hours.
                     if (!steamTitles.TryGetValue(game.SteamAppId, out var title))
                     {
-                        title = await _ludusavi.FindBySteamIdAsync(game.SteamAppId, ct).ConfigureAwait(false);
+                        try
+                        {
+                            title = await _ludusavi.FindBySteamIdAsync(game.SteamAppId, ct).ConfigureAwait(false);
+                        }
+                        catch (LudusaviException)
+                        {
+                            // Not remembered: the next scan asks again.
+                            discovered.Add(Known(game));
+                            continue;
+                        }
                         steamTitles[game.SteamAppId] = title;
                     }
                     if (title is not null) preview.Games.TryGetValue(title, out match);
                 }
             }
-            discovered.Add(new DiscoveredGame(game, match?.Title, match is { Files: > 0 }, match?.Bytes ?? 0, match?.Change));
+            var folder = game.Source == GameSources.Custom
+                ? settings.CustomGames.FirstOrDefault(c => c.Name == game.Name)?.SaveFolder ?? match?.SaveFolder
+                : match?.SaveFolder;
+            discovered.Add(new DiscoveredGame(game, match?.Title, match is { Files: > 0 }, match?.Bytes ?? 0, match?.Change, folder));
         }
 
         var keep = new Dictionary<string, GameState>(StringComparer.Ordinal);
@@ -293,13 +376,16 @@ public sealed class AgentService : IDisposable
             s.HasSaves = d.HasSaves;
             s.SaveBytes = d.SaveBytes;
             s.Change = d.Change;
+            s.SaveFolder = d.SaveFolder;
             keep[d.Game.Key] = s;
         }
         state.Games = keep;
         state.LastScanAt = DateTimeOffset.UtcNow;
         state.LastScanProblems = problems.Take(50).ToList();
+        state.LastScanError = scanError;
         SaveState(state);
-        _log($"Scan: {discovered.Count} games, {discovered.Count(d => d.HasSaves)} with saves" +
+        _log($"Scan: {discovered.Count} games, " +
+             (scanError is null ? $"{discovered.Count(d => d.HasSaves)} with saves" : "saves not checked") +
              (problems.Count > 0 ? $", {problems.Count} problem(s)" : "") + ".");
 
         if (api is not null)
@@ -309,30 +395,6 @@ public sealed class AgentService : IDisposable
                 d.HasSaves ? d.SaveBytes : null)).ToList(), ct).ConfigureAwait(false);
         }
         return discovered;
-    }
-
-    private string? ManifestStamp()
-    {
-        var manifest = Path.Combine(_files.LudusaviConfigDir, "manifest.yaml");
-        return File.Exists(manifest)
-            ? File.GetLastWriteTimeUtc(manifest).Ticks.ToString(CultureInfo.InvariantCulture) + ":" + new FileInfo(manifest).Length.ToString(CultureInfo.InvariantCulture)
-            : null;
-    }
-
-    private async Task EnsureManifestAsync(CancellationToken ct)
-    {
-        // Ludusavi's own manifest: fetched when missing, then refreshed by the scan schedule.
-        var manifest = Path.Combine(_files.LudusaviConfigDir, "manifest.yaml");
-        var stale = !File.Exists(manifest) || File.GetLastWriteTimeUtc(manifest) < DateTime.UtcNow.AddDays(-7);
-        if (!stale) return;
-        try
-        {
-            await _ludusavi.ManifestUpdateAsync(ct).ConfigureAwait(false);
-        }
-        catch (LudusaviException e) when (File.Exists(manifest))
-        {
-            _log($"The game list could not be refreshed; using the copy from {File.GetLastWriteTimeUtc(manifest):d}: {e.Message}");
-        }
     }
 
     /// <summary>Lowercase letters and digits only: "DOOM Eternal™" and "Doom Eternal" match.</summary>
@@ -380,8 +442,11 @@ public sealed class AgentService : IDisposable
         SetActivity(new AgentActivity(ActivityKind.BackingUp, game.Name, null));
         try
         {
-            WriteLudusaviConfig(_files.LoadSettings());
-            var result = await _ludusavi.BackupAsync(_files.BackupWorkDir, [game.LudusaviTitle], ct).ConfigureAwait(false);
+            LudusaviResult result;
+            using (await PrepareLudusaviAsync(_files.LoadSettings(), ct).ConfigureAwait(false))
+            {
+                result = await _ludusavi.BackupAsync(_files.BackupWorkDir, [game.LudusaviTitle], ct).ConfigureAwait(false);
+            }
             if (!result.Games.TryGetValue(game.LudusaviTitle, out var g) || g.Files == 0)
             {
                 return Record(state, gameKey, game, new BackupReport(gameKey, BackupOutcome.NoSaves, null), null);
@@ -398,6 +463,7 @@ public sealed class AgentService : IDisposable
                 ?? throw new LudusaviException("Ludusavi's backup folder for this game was not found.");
             var zip = BackupPacker.NewestZip(folder) ?? throw new LudusaviException("Ludusavi made no backup file.");
             var zipSha = BackupPacker.Sha256(zip);
+            game.LastLocalZipSha256 = zipSha;
             // The local backup now matches the saves, so "changed since the last backup" is
             // over for this game until the next scan says otherwise.
             if (zipSha == game.LastUploadedZipSha256)
@@ -408,16 +474,29 @@ public sealed class AgentService : IDisposable
             var packed = BackupPacker.Pack(folder, Path.Combine(_files.PackDir, Guid.NewGuid().ToString("N") + ".gtsave"));
             try
             {
+                // The last upload of exactly these bytes was never confirmed. Its "complete"
+                // may have reached the server and only the answer been lost: ask before
+                // sending it again, or the server keeps the same backup twice.
+                if (game.PendingUploadSha256 == packed.Sha256)
+                {
+                    var stored = (await api.ListBackupsAsync(gameKey, ct).ConfigureAwait(false))
+                        .FirstOrDefault(b => b.Sha256 == packed.Sha256 && b.GameKey == gameKey);
+                    if (stored is not null)
+                    {
+                        Uploaded(game, zipSha, stored);
+                        _log($"{game.Name} was already on the server (the answer to its last upload was lost); nothing was sent again.");
+                        return Record(state, gameKey, game, new BackupReport(gameKey, BackupOutcome.Uploaded, stored), null);
+                    }
+                }
+                game.PendingUploadSha256 = packed.Sha256;
+                SaveState(state);
                 // Inline, not Progress<T>: that posts to whatever SynchronizationContext built
                 // it, and the window's Changed handler marshals for itself.
                 var progress = new InlineProgress<(int Done, int Total)>(p =>
                     SetActivity(new AgentActivity(ActivityKind.BackingUp, game.Name, p.Total == 0 ? null : (double)p.Done / p.Total)));
                 var saved = await new Uploader(api).UploadAsync(packed, gameKey, game.Name, trigger,
                     Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), progress, ct).ConfigureAwait(false);
-                game.LastUploadedZipSha256 = zipSha;
-                game.LastBackupId = saved.Id;
-                game.LastBackupAt = saved.CreatedAt;
-                game.Change = "Same";
+                Uploaded(game, zipSha, saved);
                 _log($"Backed up {game.Name} ({FormatBytes(saved.SizeBytes)}).");
                 return Record(state, gameKey, game, new BackupReport(gameKey, BackupOutcome.Uploaded, saved), null);
             }
@@ -433,6 +512,15 @@ public sealed class AgentService : IDisposable
             _log($"Backup of {game.Name} failed: {e.Message}");
             throw;
         }
+    }
+
+    private static void Uploaded(GameState game, string zipSha, SaveBackup saved)
+    {
+        game.LastUploadedZipSha256 = zipSha;
+        game.LastBackupId = saved.Id;
+        game.LastBackupAt = saved.CreatedAt;
+        game.PendingUploadSha256 = null;
+        game.Change = "Same";
     }
 
     private BackupReport Record(AgentState state, string key, GameState game, BackupReport? report, string? error)
@@ -486,8 +574,20 @@ public sealed class AgentService : IDisposable
         g.LastError is not null ? GameStatus.Failed
         : !g.HasSaves ? GameStatus.NoSaves
         : g.LastUploadedZipSha256 is null ? GameStatus.NeverBackedUp
-        : g.Change == "Different" ? GameStatus.Changed
+        // A local backup the server never got (its upload failed) is a change too: the next
+        // scan compares with that LOCAL backup and would otherwise call the game unchanged.
+        : g.Change == "Different" || (g.LastLocalZipSha256 is not null && g.LastLocalZipSha256 != g.LastUploadedZipSha256)
+            ? GameStatus.Changed
         : GameStatus.UpToDate;
+
+    /// <summary>A game worth backing up now: it has saves and is not up to date. A domain
+    /// rule ("Back up all not up to date" acts on it), so it lives beside StatusOf, not in the
+    /// words (Architect N6).</summary>
+    public static bool NeedsBackup(GameView g)
+    {
+        ArgumentNullException.ThrowIfNull(g);
+        return g.HasSaves && g.Status is GameStatus.Changed or GameStatus.NeverBackedUp or GameStatus.Failed;
+    }
 
     private static StateView ComputeView(AgentState state)
     {
@@ -504,10 +604,10 @@ public sealed class AgentService : IDisposable
         var views = state.Games
             .Where(kv => kv.Value.Name is not null)
             .Select(kv => new GameView(kv.Key, kv.Value.Name!, kv.Value.Source ?? "", kv.Value.HasSaves, kv.Value.SaveBytes,
-                kv.Value.LastBackupAt, StatusOf(kv.Value), kv.Value.LastError))
+                kv.Value.LastBackupAt, StatusOf(kv.Value), kv.Value.LastError, kv.Value.SaveFolder))
             .OrderBy(g => g.Status).ThenBy(g => g.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
-        return new StateView(summary, views, state.LastScanAt, state.LastScanProblems.ToList());
+        return new StateView(summary, views, state.LastScanAt, state.LastScanProblems.ToList(), state.LastScanError);
     }
 
     public async Task<HeartbeatResult> HeartbeatAsync(AgentApi api, CancellationToken ct = default)
@@ -627,6 +727,10 @@ public sealed class AgentService : IDisposable
             {
                 await api.ReportCommandResultAsync(command.Id, new CommandResult("failed", CommandErrors.Other), shortClock.Token).ConfigureAwait(false);
             }
+            catch (ApiException e) when (IsNoLongerOpen(e))
+            {
+                _log(CancelledOnTheWeb);
+            }
             catch (Exception e) when (e is not OutOfMemoryException)
             {
                 // Nothing more to do: the server will time it out.
@@ -644,7 +748,16 @@ public sealed class AgentService : IDisposable
         return result;
     }
 
-    private static async Task ReportAsync(AgentApi api, long commandId, CommandResult result, CancellationToken ct)
+    /// <summary>What the Activity log says when the web app no longer has the request.</summary>
+    public const string CancelledOnTheWeb =
+        "This request is no longer open on the web (cancelled, timed out, or its backup was deleted), so its result was not reported.";
+
+    /// <summary>The SERVER's own "no such open command": a v2 problem with code not_found. A
+    /// bare 404 (a proxy's page, a wrong path) is a failure like any other (CISO N5).</summary>
+    internal static bool IsNoLongerOpen(ApiException e) =>
+        e is not TokenRejectedException && e.Status == System.Net.HttpStatusCode.NotFound && e.Code == "not_found";
+
+    private async Task ReportAsync(AgentApi api, long commandId, CommandResult result, CancellationToken ct)
     {
         // The server answers a repeated identical report with the stored row, so a retry
         // after a lost answer is safe.
@@ -653,6 +766,14 @@ public sealed class AgentService : IDisposable
             try
             {
                 await api.ReportCommandResultAsync(commandId, result, ct).ConfigureAwait(false);
+                return;
+            }
+            catch (ApiException e) when (IsNoLongerOpen(e))
+            {
+                // The owner cancelled it on the web, it timed out, or the backup a restore
+                // named was deleted: the server closed the row, and there is nothing left to
+                // answer. Not a failure.
+                _log(CancelledOnTheWeb);
                 return;
             }
             catch (Exception e) when (attempt < 3 && Uploader.IsTransient(e))
@@ -704,7 +825,9 @@ public sealed class AgentService : IDisposable
                     if (DateTimeOffset.UtcNow >= nextScan)
                     {
                         nextScan = DateTimeOffset.UtcNow + ScanInterval;
+                        Interlocked.Exchange(ref _nextScanTicks, nextScan.UtcTicks);
                         queue.Writer.TryWrite(new WorkItem(null));
+                        Raise();
                     }
                 }
                 catch (TokenRejectedException)
@@ -725,6 +848,7 @@ public sealed class AgentService : IDisposable
         }
         finally
         {
+            Interlocked.Exchange(ref _nextScanTicks, 0);
             queue.Writer.TryComplete();
             await stop.CancelAsync().ConfigureAwait(false);
             try
