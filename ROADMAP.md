@@ -2959,6 +2959,14 @@ in the plan.
   would be recorded as "Cancelled". Before restore ships, either the agent re-confirms the
   command before the destructive step (a `claimed -> running` transition that `cancel()`
   then refuses with 409), or a late result for a row cancelled while claimed is stored.
+- From the follow-ups PR's CISO re-review (non-blocking there, open here):
+  - Roots are written into Ludusavi's config unescaped, while the secondary-manifest check
+    reads the literal folder: a root with `[` or `]` in its name could make Ludusavi look in
+    a sibling. Escape roots like custom-game folders (`FolderGlob`), or refuse such roots.
+  - The gap between `SecondaryManifests.Refuse` and Ludusavi's own search remains (only
+    something writing into an install folder at that moment can use it). Accepted; record
+    it with restore's other residual risks.
+  - The content audit of the pinned manifest runs on EVERY move of the pin, not once.
 
 ### [ ] AG-6 Automation: schedules, retention, quota, installer, auto-update
 

@@ -278,7 +278,7 @@
                           <DataTemplate><TextBlock Text="{Binding LastBackup}" Foreground="{DynamicResource TextSecondary}"/></DataTemplate>
                         </GridViewColumn.CellTemplate>
                       </GridViewColumn>
-                      <GridViewColumn Header="Status" Width="150">
+                      <GridViewColumn Header="Status" Width="190">
                         <GridViewColumn.CellTemplate>
                           <DataTemplate>
                             <Border x:Name="Pill" Style="{StaticResource Pill}" BorderBrush="{DynamicResource BorderStrong}">

@@ -105,6 +105,9 @@ internal static class SelfTest
             Flush(window);
             Check(window.GamesList.SelectedItems.Count == games.Count(g => g.Status == GameStatus.Changed),
                 "a rebuilt list keeps every selected game");
+            // The Games tab DURING a backup: its own footer says what is running (UI/UX).
+            Shot("2c-games-backing-up", connected, paired, MainViewModel.GamesTab);
+            Check(vm.IsBusy && vm.ActivityText == "Backing up Hollow Knight… 62%", "the Games tab shows the running backup");
             Shot("3-activity", connected with { Activity = AgentActivity.Idle }, paired, MainViewModel.ActivityTab);
             Shot("4-settings-paired", connected with { Activity = AgentActivity.Idle }, paired, MainViewModel.SettingsTab);
             // Every accent re-colours the window without a binding error; Emerald is kept.
@@ -134,6 +137,19 @@ internal static class SelfTest
                 notPaired, MainViewModel.SettingsTab);
             Check(!vm.IsPaired, "an unpaired computer shows the pairing form");
             Check(vm.PairButtonText == "_Pair", "the pair button says Pair until it runs");
+            // An ENABLED primary button in the two lightest accents, for a person to look at:
+            // dark ink on Amber and Cyan (UI/UX). The form filled in enables Pair.
+            vm.PairServer = "https://gametracker.example.com";
+            vm.PairUser = "ann";
+            Check(vm.PairCommand.CanExecute(null), "a filled-in form enables Pair");
+            foreach (var name in new[] { "Amber", "Cyan" })
+            {
+                vm.SelectedAccent = vm.AccentChoices.First(a => a.Name == name);
+                Shot("7b-settings-pair-" + name.ToLowerInvariant(), new AgentSnapshot(ConnectionState.NotPaired, null, null, null,
+                    new HeartbeatSummary(0, 0, 0, 0, 0, new Dictionary<string, int>()), [], null, [], AgentActivity.Idle, null),
+                    notPaired, MainViewModel.SettingsTab);
+            }
+            vm.SelectedAccent = vm.AccentChoices.First(a => a.Name == "Violet");
             Shot("8-unpaired-on-the-web", connected with { Connection = ConnectionState.TokenRevoked, Activity = AgentActivity.Idle },
                 paired, MainViewModel.OverviewTab);
             Check(vm.FixLabel == "Pair again", "a revoked token offers Pair again");

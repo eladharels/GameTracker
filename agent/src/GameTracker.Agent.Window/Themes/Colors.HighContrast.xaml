@@ -38,6 +38,10 @@
        fading: opacity over system colours can fall below what the user chose. -->
   <SolidColorBrush x:Key="DisabledForeground" Color="{x:Static SystemColors.GrayTextColor}"/>
   <SolidColorBrush x:Key="DisabledAccentForeground" Color="{x:Static SystemColors.GrayTextColor}"/>
+  <!-- A disabled PRIMARY button: GrayText on Highlight measured 1.03:1 (Black) to 1.67:1, so
+       it is drawn on Window with a GrayText border, the standard Windows disabled look. -->
+  <SolidColorBrush x:Key="DisabledAccentFill" Color="{x:Static SystemColors.WindowColor}"/>
+  <SolidColorBrush x:Key="DisabledAccentBorder" Color="{x:Static SystemColors.GrayTextColor}"/>
   <sys:Double x:Key="DisabledOpacity">1</sys:Double>
   <SolidColorBrush x:Key="WindowBackground" Color="{x:Static SystemColors.WindowColor}"/>
 </ResourceDictionary>

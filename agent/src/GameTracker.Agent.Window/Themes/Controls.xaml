@@ -112,6 +112,11 @@
               <Setter TargetName="Bg" Property="Background" Value="{DynamicResource AccentFillPress}"/>
             </Trigger>
             <Trigger Property="IsEnabled" Value="False">
+              <!-- The fill and border change too: in high contrast GrayText on Highlight is
+                   about 1:1, so a disabled primary button is drawn the Windows way instead
+                   (Window fill, GrayText border and text). The dark theme keeps the accent. -->
+              <Setter TargetName="Bg" Property="Background" Value="{DynamicResource DisabledAccentFill}"/>
+              <Setter TargetName="Bg" Property="BorderBrush" Value="{DynamicResource DisabledAccentBorder}"/>
               <Setter TargetName="Bg" Property="Opacity" Value="{DynamicResource DisabledOpacity}"/>
               <Setter Property="Foreground" Value="{DynamicResource DisabledAccentForeground}"/>
               <Setter Property="Cursor" Value="Arrow"/>

@@ -74,6 +74,9 @@ internal static class Theme
         r["ControlBorder"] = Brush(Palette.ControlBorder);
         r["SelectedBorder"] = Brush(Palette.SelectedBorder);
         r["DisabledAccentForeground"] = Brush(Palette.AccentInk);
+        // Dark theme: a disabled primary button keeps its fill and fades (DisabledOpacity).
+        r["DisabledAccentFill"] = Brush(a.Fill);
+        r["DisabledAccentBorder"] = Brush(a.Fill);
         return r;
     }
 
