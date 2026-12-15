@@ -49,8 +49,11 @@ Severity: **P0** means fix first. After that, sections are ordered by impact.
 | FE — Frontend | 24 | 24 |
 | UP — Tidying & upkeep | 26 | 25 |
 | REV — Review, 2026-12 | 14 | 14 |
-| AG — Game-save agent | 7 | 2 |
-| **Total** | **110** | **103** |
+| AG — Game-save agent | 7 | 3 |
+| **Total** | **110** | **104** |
+
+AG-2b and AG-3 are built, shipped and deployed (PRs #36 to #40), and stay open only for the
+follow-ups listed under them. AG-5 and AG-6 are not started.
 
 ---
 
@@ -2862,7 +2865,40 @@ in the plan.
     - The "still running in the tray" balloon shows once per process, not once ever.
     - "Idle" could say when the next scan is due.
 
-### [ ] AG-4 Web app: Computers page, installed badges, backups per game
+### [x] AG-4 Web app: Computers page, installed badges, backups per game
+- **Computers page** (`frontend/src/pages/ComputersPage.jsx`, `/computers`): each paired
+  computer with online/offline, last seen, versions, the heartbeat's counts, its recent
+  requests, its installed games, *Scan now*, *Back up* per game and *Unpair…* (an
+  alertdialog). Requests are offered only while the computer is online, and the reason is
+  said when it is not. The storage meter shows the account's quota. Polls every 15 s while
+  the tab is visible; responses are generation-counted.
+- **Installed badges** on library cards and "Installed on …" in the detail dialog.
+- **Backups per game** in the detail dialog, with inline delete. Restore is AG-5.
+- **One link rule**, `services/library.js#linkInstalled`: the Steam app id (reported, or from
+  a `steam:<id>` key) first, then a unique normalised name. Ambiguous links nothing: two rows
+  with the same Steam id, two with the same name, or a name whose only row carries a
+  DIFFERENT Steam id (a remake and its original). A wrong link would show another game's
+  saves. The card and the dialog call it with the same inputs.
+- Two browser-session v1 routes (narrow door: the browser is the client, the logic is in
+  `agents.installedForOwner` and `saves.listForLibraryGame`): `GET /api/user/me/installed`
+  and `GET /api/user/me/games/:gameId/backups` (404 for a game not in the caller's library).
+- Tests: route tiers, exact key sets, the owner-scoped SQL, the link rule, the integration
+  suite (linking, owner scoping, a game's backups), 16 component tests, and a smoke step
+  (the routes through nginx, the agent token refused).
+- Review fixes: the Architect rejected the first version, because a remake linked to its
+  original by name when their Steam ids differed. That is fixed. Also: the badge and the
+  dialog now derive the Steam id identically; a game's backups are read by its own keys,
+  so the account's other backups do not push them past the list limit; the installed rows
+  carry `agentName`; and the library keeps its badges in a Map (CISO: a game id of
+  `__proto__`).
+  UI/UX rejected the first version: the grid card's title and controls covered the badge,
+  so it moved to the cover's top-left. Also from that review: a failed storage read hides
+  only the meter, a nearly full quota says so in words, "Try again" shows it is working, a
+  success notice clears itself, and a computer with no games says so without an empty
+  list to open.
+- [ ] Follow-up (CISO): if a restore is ever started from the game dialog, a name-only link
+  must not be enough. The R9 summary must name the backup's own game and computer.- [ ] Follow-up: the web app's filled accent buttons are white on violet at 4.23:1 (an AA
+  fail for normal text). The new buttons are outlined; fix the token for the rest.
 
 ### [ ] AG-5 Restore: local, and from the web only while the agent is online
 
@@ -2972,4 +3008,7 @@ review was needed. **Not yet validated on GameTracker-stg.**
 | AG-2a | PR #35 | 2026-12-14 | An unknown, empty or malformed stored token scope grants nothing and the token is refused, so rolling back past AG-2b cannot turn an `agent` token into a `library` one |
 | AG-2b (part 1) | PR #36 | 2026-12-14 | The `agent` scope, pairing a computer (browser session + password, token and computer in one transaction), heartbeat, installed-games report; the agent token reaches `/api/v2/agent/*` and nothing else |
 | AG-2b (part 2) | PR #37 | 2026-12-14 | Save backups: chunked upload where the server's hash decides, per-owner de-duplicated storage with a quota and a free-disk floor, owner-only download, the browser's list and delete, and the sweeper |
-| AG-2b (part 3) | PR (this branch) | 2026-12-14 | Remote commands: restore, backup and rescan queued from the browser for an online computer, a password re-check and an "are you sure?" summary before a restore, delivered once by the heartbeat, a result only from the computer that claimed it |
+| AG-2b (part 3) | PR #38 | 2026-12-14 | Remote commands: restore, backup and rescan queued from the browser for an online computer, a password re-check and an "are you sure?" summary before a restore, delivered once by the heartbeat, a result only from the computer that claimed it |
+| AG-3 (part 1) | PR #39 | 2026-12-14 | The agent core library, the `gt-agent` CLI and the Windows CI job |
+| AG-3 (part 2) | PR #40 | 2026-12-15 | The agent's WPF window and tray |
+| AG-4 | PR (this branch) | 2026-12-15 | The web app's Computers page, installed badges on the library, a game's backups in its detail dialog |

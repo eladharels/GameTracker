@@ -31,6 +31,7 @@ const crypto = require('crypto');
 const db = require('../db');
 const { serviceError, CODES } = require('./errors');
 const { sanitizeText } = require('../user-rules');
+const library = require('./library');
 
 const CHUNK_SIZE = 8 * 1024 * 1024;           // R7: ~8 MB; nginx allows 9 MB on the chunk route
 const MAX_BACKUP_BYTES = 1024 * 1024 * 1024;  // 1 GiB per backup: 128 chunks
@@ -381,6 +382,40 @@ async function listForOwner(userId, { gameKey } = {}) {
   return rows.map(backupView);
 }
 
+// The backups of ONE library game (ROADMAP AG-4), for the game's detail dialog. A backup
+// names the agent's key and the name it had then, never a library id, so it is linked
+// by library.linkInstalled -- the same rule, with the same inputs, as the installed
+// badges, so the dialog and the card cannot disagree. The Steam app id is what the
+// owner's computers reported for that key (two different ids reported: none), else the
+// 'steam:<id>' key itself. Only the keys that link to this game are read, so the
+// newest MAX_LIST of THIS game's backups are listed, whatever else the account holds.
+// A game that is not in the caller's library is NOT_FOUND, like any other id not theirs.
+async function listForLibraryGame(userId, gameId) {
+  if (typeof gameId !== 'string' || !gameId || gameId.length > library.MAX_GAME_ID) throw serviceError(CODES.NOT_FOUND, 'Game not found');
+  const rows = await library.listLinkRows(userId);
+  if (!rows.some((r) => String(r.game_id) === gameId)) throw serviceError(CODES.NOT_FOUND, 'Game not found');
+  const [named, reported] = await Promise.all([
+    db.promises.all('SELECT DISTINCT game_key, game_name FROM save_backups WHERE user_id = ?', [userId]),
+    db.promises.all(
+      'SELECT DISTINCT game_key, steam_app_id FROM agent_games WHERE user_id = ? AND steam_app_id IS NOT NULL', [userId]),
+  ]);
+  const steamByKey = new Map();
+  for (const r of reported) {
+    const id = String(r.steam_app_id);
+    steamByKey.set(r.game_key, steamByKey.has(r.game_key) && steamByKey.get(r.game_key) !== id ? null : id);
+  }
+  const linked = (key, name) => {
+    const link = library.linkInstalled(rows, { gameKey: key, steamAppId: steamByKey.get(key), name });
+    return link !== null && link.gameId === gameId;
+  };
+  const keys = [...new Set(named.filter((r) => linked(r.game_key, r.game_name)).map((r) => r.game_key))];
+  if (keys.length === 0) return [];
+  const found = await db.promises.all(
+    `SELECT * FROM save_backups WHERE user_id = ? AND game_key = ANY(?::text[])
+      ORDER BY created_at DESC, id DESC LIMIT ${MAX_LIST}`, [userId, keys]);
+  return found.filter((b) => linked(b.game_key, b.game_name)).map(backupView);
+}
+
 async function listForAgent(tokenId, opts) {
   const agent = await agentFor(viaPool, tokenId);
   return listForOwner(agent.user_id, opts);
@@ -494,6 +529,7 @@ async function sweep() {
 }
 
 module.exports = {
+  listForLibraryGame,
   CHUNK_SIZE, MAX_BACKUP_BYTES, DEFAULT_QUOTA_BYTES, FREE_DISK_FLOOR_BYTES, UPLOAD_IDLE_MS,
   MAX_UPLOADS_PER_AGENT, TRIGGERS, MAX_GAME_KEY, MAX_GAME_NAME, MAX_SOURCE_ROOT,
   normaliseUpload, chunkCountFor, chunkLength, blobPath, stagingPath,

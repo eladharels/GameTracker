@@ -1075,6 +1075,47 @@ function listMatchRows(userId) {
     'SELECT game_id, game_name, release_date FROM user_games WHERE user_id = ?', [userId]);
 }
 
+// "Which library game is this computer's game?" (ROADMAP AG-4). The agent reports what a
+// launcher calls a game ('steam:367520', 'Hollow Knight'), never a catalog id, so the
+// installed badges and the per-game backup list need a link. ONE rule, here beside the
+// UP-19 one it builds on:
+//   1. the Steam app id, when both sides carry one: an id is better evidence than a name;
+//   2. otherwise the UP-19 name rule (normTitle). An agent game has no release year, so a
+//      name can only ever be 'possible' -- and when it names MORE than one library game (an
+//      original and its remake) it links to neither: a badge on the wrong game is worse
+//      than no badge.
+// Never an id from the request: the caller is always the owner's own rows.
+// rows: library rows (game_id, game_name, steam_app_id); game: { steamAppId, name }.
+const STEAM_KEY_RE = /^steam:(\d{1,12})$/;
+function steamAppIdFromKey(key) {
+  const m = STEAM_KEY_RE.exec(String(key || ''));
+  return m ? m[1] : null;
+}
+
+function linkInstalled(rows, game) {
+  if (!Array.isArray(rows) || !game) return null;
+  const reported = game.steamAppId == null ? '' : String(game.steamAppId);
+  const steam = reported || steamAppIdFromKey(game.gameKey) || '';
+  if (steam) {
+    const bySteam = rows.filter((r) => r.steam_app_id != null && String(r.steam_app_id) === steam);
+    if (bySteam.length === 1) return { gameId: String(bySteam[0].game_id), match: 'steam' };
+    if (bySteam.length > 1) return null;  // the same game added twice: ambiguous, like a name
+  }
+  const name = normTitle(game.name);
+  if (!name) return null;
+  // A row carrying a DIFFERENT Steam id is another game with the same name (a remake and
+  // its original), never a candidate.
+  const byName = rows.filter((r) => normTitle(r.game_name) === name
+    && (!steam || r.steam_app_id == null || String(r.steam_app_id) === ''));
+  return byName.length === 1 ? { gameId: String(byName[0].game_id), match: 'name' } : null;
+}
+
+// The three columns linkInstalled reads, for one user. Through the module so a test can stub it.
+function listLinkRows(userId) {
+  return db.promises.all(
+    'SELECT game_id, game_name, steam_app_id FROM user_games WHERE user_id = ?', [userId]);
+}
+
 const DUPLICATE_POLICIES = Object.freeze(['warn', 'reject']);
 
 // `deps` is a TEST SEAM (see services/catalog.js#search for the same pattern and the
@@ -1152,4 +1193,5 @@ module.exports = {
   listPage, SORTS, MAX_PAGE, DEFAULT_PAGE, encodeCursor, setStatus,
   addResolvedGame, DEFAULT_NEW_STATUS,
   findPossibleDuplicates, libraryMatch, listMatchRows, DUPLICATE_POLICIES,
+  linkInstalled, listLinkRows, steamAppIdFromKey,
 };

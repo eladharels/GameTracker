@@ -12,9 +12,18 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { api, API_BASE } from './api'
-import { FaGamepad, FaTimes, FaHourglassHalf } from 'react-icons/fa'
+import { FaGamepad, FaTimes, FaHourglassHalf, FaDesktop } from 'react-icons/fa'
 import { formatDurationLong, formatDateTimeReadable, statusProse } from './dateUtils'
 import { useDialogFocus } from './useDialogFocus'
+import { errorText, formatBytes } from './agentText'
+
+// Why a backup exists, in words (services/saves.js#TRIGGERS).
+const TRIGGER_LABEL = {
+  manual: 'Backed up by you',
+  scheduled: 'Scheduled',
+  after_exit: 'After playing',
+  before_restore: 'Before a restore',
+}
 
 
 // How a single transition reads in prose. `from` is null for the row that records the
@@ -43,7 +52,7 @@ const KICKER = {
   unreleased: 'Unreleased',
 }
 
-export default function GameDetailModal({ game, onClose, onSetStatus, onRemove, username, fallbackFocusRef, historyVersion }) {
+export default function GameDetailModal({ game, onClose, onSetStatus, onRemove, username, fallbackFocusRef, historyVersion, installedOn, showBackups }) {
   // This game's status history. Fetched per-open rather than carried in the library
   // response: the timeline is unbounded per game and only ever one game is on screen.
   //
@@ -82,6 +91,53 @@ export default function GameDetailModal({ game, onClose, onSetStatus, onRemove, 
     // POST: the GET raced the write, usually missed the new transition, and nothing
     // fetched it again (the same race the library's timings badge had).
   }, [gameId, historyVersion, username])
+
+  // This game's save backups (ROADMAP AG-4), from every paired computer, linked to the
+  // library game by the server. Only the LIBRARY opens the dialog with showBackups: a
+  // search result is not in the library, and has none. Like the history, a failure says
+  // so rather than rendering as "no backups".
+  const [backups, setBackups] = useState(null)
+  const [confirmDelete, setConfirmDelete] = useState(null)   // a backup id awaiting "Delete"
+  const [deleting, setDeleting] = useState(false)
+  const [backupError, setBackupError] = useState(null)
+  // Set once a delete succeeded: the section stays, reading "No backups yet", so deleting
+  // the LAST one does not take the heading focus is moving to away with it.
+  const [deletedAny, setDeletedAny] = useState(false)
+  // Focus follows the confirmation: to "Keep" (the safe answer) when it opens, and to the
+  // section's heading once the row it was on is gone. Never left on a removed button.
+  const keepRef = useRef(null)
+  const savesHeadingRef = useRef(null)
+  useEffect(() => { if (confirmDelete !== null) keepRef.current?.focus() }, [confirmDelete])
+  // After the commit that removed the row, so the heading is still there to take it.
+  useEffect(() => { if (deletedAny) savesHeadingRef.current?.focus() }, [deletedAny, backups])
+  useEffect(() => {
+    setConfirmDelete(null); setBackupError(null); setDeletedAny(false)
+    if (!gameId || !showBackups) { setBackups(null); return }
+    let cancelled = false
+    setBackups(null)
+    api.get(`${API_BASE}/user/me/games/${encodeURIComponent(gameId)}/backups`)
+      .then((res) => {
+        if (cancelled) return
+        setBackups(Array.isArray(res.data?.backups) ? res.data.backups : { failed: true })
+      })
+      .catch(() => { if (!cancelled) setBackups({ failed: true }) })
+    return () => { cancelled = true }
+  }, [gameId, showBackups])
+
+  async function deleteBackup(id) {
+    if (deleting) return
+    setDeleting(true); setBackupError(null)
+    try {
+      await api.delete(`${API_BASE}/user/me/backups/${id}`)
+      setBackups((list) => (Array.isArray(list) ? list.filter((b) => b.id !== id) : list))
+      setConfirmDelete(null)
+      setDeletedAny(true)
+    } catch (err) {
+      setBackupError(errorText(err, 'Couldn\u2019t delete that backup. Try again.'))
+    } finally {
+      setDeleting(false)
+    }
+  }
 
   // Focus (FE-7): INTO the dialog on open, BACK to whatever opened it on close — or, when
   // Remove or a filter took the opener away, to the list (fallbackFocusRef), then the page
@@ -177,6 +233,49 @@ export default function GameDetailModal({ game, onClose, onSetStatus, onRemove, 
                 {history.truncated && (
                   <p className="stats-note">Older entries are not shown.</p>
                 )}
+              </div>
+            )}
+
+            {/* SAVES (AG-4). Shown when there is something to show or to say: installed on a
+                paired computer, a backup exists, or the list failed to load. */}
+            {showBackups && (installedOn?.length > 0 || deletedAny || backups?.failed || (Array.isArray(backups) && backups.length > 0)) && (
+              <div className="gdm-saves">
+                <h3 ref={savesHeadingRef} tabIndex={-1}>Save backups</h3>
+                {installedOn?.length > 0 && (
+                  <p className="gdm-saves-installed"><FaDesktop aria-hidden="true" /> Installed on {installedOn.join(', ')}</p>
+                )}
+                {backups?.failed && <p className="stats-note">Couldn&rsquo;t load this game&rsquo;s backups.</p>}
+                {Array.isArray(backups) && backups.length === 0 && (
+                  <p className="stats-note">No backups yet. Back it up from the Computers page or GameTracker Agent.</p>
+                )}
+                {Array.isArray(backups) && backups.length > 0 && (
+                  <ul className="gdm-saves-list" role="list">
+                    {backups.map((b) => (
+                      <li key={b.id} className="gdm-saves-item">
+                        <div className="gdm-saves-when">
+                          <time dateTime={b.createdAt}>{formatDateTimeReadable(b.createdAt)}</time>
+                          <span className="gdm-saves-meta">
+                            {formatBytes(b.sizeBytes)} · {b.agentName || 'An unpaired computer'} · {TRIGGER_LABEL[b.trigger] || b.trigger}
+                          </span>
+                        </div>
+                        {confirmDelete === b.id ? (
+                          <div className="gdm-saves-confirm">
+                            <button className="gdm-saves-btn gdm-saves-btn--danger" aria-disabled={deleting || undefined}
+                                    onClick={() => deleteBackup(b.id)}>{deleting ? 'Deleting…' : 'Delete'}</button>
+                            <button ref={keepRef} className="gdm-saves-btn" aria-disabled={deleting || undefined}
+                                    onClick={() => { if (!deleting) setConfirmDelete(null) }}>Keep</button>
+                          </div>
+                        ) : (
+                          <button className="gdm-saves-btn" onClick={() => { setBackupError(null); setConfirmDelete(b.id) }}
+                                  aria-label={`Delete the backup from ${formatDateTimeReadable(b.createdAt)}`}>Delete…</button>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <div role="status" aria-live="polite">
+                  {backupError && <p className="gdm-saves-error">{backupError}</p>}
+                </div>
               </div>
             )}
 

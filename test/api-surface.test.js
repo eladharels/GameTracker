@@ -199,6 +199,9 @@ const EXPECTED = {
   'GET /api/user/me/agents/:agentId/restore-summary': 'browser-session',
   'POST /api/user/me/agents/:agentId/commands': 'browser-session',
   'GET /api/user/me/commands': 'browser-session',
+  // AG-4: the library's side of the agent (installed badges, a game's backups).
+  'GET /api/user/me/installed': 'browser-session',
+  'GET /api/user/me/games/:gameId/backups': 'browser-session',
 
   // --- authenticated ---
   'GET /api/all-users': 'auth',

@@ -290,3 +290,17 @@ Every phase: CISO and Architect review; UI/UX for the web app and the agent wind
   agent cannot read.
 - **Forget** deletes the token on this computer. The agent cannot unpair itself on the server
   (that route is browser-session only, by design), so the window says to finish on the web.
+
+## As built: AG-4 (the web app)
+
+- **Computers page** at `/computers`. A request (scan, back up) is offered only while the
+  computer is online; an offline computer's buttons say why instead of failing later. No
+  restore here: that is AG-5, with its "are you sure?" dialog.
+- **Linking an installed game to the library** is `services/library.js#linkInstalled`: the
+  Steam app id (from `steam_app_id` or a `steam:<id>` key), then a UNIQUE normalised name.
+  Two library rows with the same name (or the same Steam id) link neither, and a row whose
+  Steam id differs from the game's is never a name match: a wrong link would show one
+  game's saves on another game's card.
+- **A game's backups** come from the backups whose game key links to that library row, the
+  same rule. The backups belong to the account, so a backup made on a computer since unpaired
+  still shows, with that computer's name.

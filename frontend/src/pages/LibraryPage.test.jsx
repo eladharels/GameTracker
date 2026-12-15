@@ -359,3 +359,25 @@ describe('removal, refetches and sorting', () => {
     expect(historyGets()).toBe(before + 1)    // once it is stored
   })
 })
+
+describe('installed badges (AG-4)', () => {
+  it('a game installed on a paired computer is badged with its name; odd ids break nothing', async () => {
+    library = [row('igdb_1', 'Alpha', 'wishlist'), row('__proto__', 'Bravo', 'wishlist'), row('constructor', 'Charlie', 'wishlist')]
+    const installed = [
+      { agentId: 1, agentName: 'Desk PC', libraryGameId: 'igdb_1' },
+      { agentId: 2, agentName: 'Laptop', libraryGameId: 'igdb_1' },
+      { agentId: 1, agentName: 'Desk PC', libraryGameId: '__proto__' },
+      { agentId: 1, agentName: 'Desk PC', libraryGameId: null },
+    ]
+    api.get.mockImplementation((url) => {
+      if (/\/user\/alice\/games\?t=/.test(url)) return Promise.resolve({ data: library })
+      if (/\/user\/me\/installed$/.test(url)) return Promise.resolve({ data: { games: installed } })
+      return Promise.resolve({ data: [] })
+    })
+    await renderLibrary()
+    const alpha = screen.getByRole('group', { name: 'Alpha' })
+    expect(within(alpha).getByText('Installed on Desk PC, Laptop')).toBeTruthy()
+    expect(within(screen.getByRole('group', { name: 'Bravo' })).getByText('Installed on Desk PC')).toBeTruthy()
+    expect(within(screen.getByRole('group', { name: 'Charlie' })).queryByText(/Installed on/)).toBeNull()
+  })
+})
