@@ -2819,8 +2819,10 @@ in the plan.
     It decides what a backup reads, and in AG-5 it is the restore allow-list (SPIKE finding 7).
     Pin or verify it, or bound the allow-list independently of it.
     Done: `ludusavi.json` pins a commit + SHA-256, the agent verifies before Ludusavi reads it
-    and never lets Ludusavi download one; agent.yml checks it. The VALUE is still the zero
-    placeholder (owner TODO, `agent/README.md` "The manifest pin"): agent.yml fails until it is set.
+    and never lets Ludusavi download one; agent.yml checks it. Pinned 2026-12-15 to commit
+    `38430b5` of the manifest's `data` branch, by trust on first use like the zip pin: the
+    values are what agent.yml's GitHub-hosted run resolved and hashed (`agent/README.md`,
+    "The manifest pin", for the next update).
   - [x] **Part 2 (Architect):** a single-instance lock so the tray and a `gt-agent` run
     cannot share state.json and Ludusavi's work folder (done as `AgentLock`, a lock file in
     the data folder rather than a named mutex: the shared thing IS the folder); an activity
