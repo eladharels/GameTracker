@@ -48,8 +48,10 @@ const MAX_GAME_NAME = 200;
 const MAX_SOURCE_ROOT = 260;                  // a Windows MAX_PATH
 const MAX_LIST = 500;
 // RETENTION (AG-6): each game keeps its newest KEEP_PER_GAME unpinned backups; pinned ones
-// are kept whatever their age. Applied when a backup completes, in the same transaction.
+// are kept whatever their age, and nothing younger than RETENTION_FLOOR_MS is ever pruned.
+// Applied when a backup completes, in the same transaction.
 const KEEP_PER_GAME = 10;
+const RETENTION_FLOOR_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_QUOTA_BYTES = 1000 ** 4;            // 1 TB: inside migration 013's 1 TiB CHECK
 
 // SAVES_MIN_FREE_BYTES overrides the floor, read at call time. Not passed by either
@@ -200,8 +202,9 @@ async function usage(q, userId) {
        (SELECT quota_bytes FROM save_quotas WHERE user_id = ?) AS quota`,
     [userId, userId, userId]);
   const row = res.rows[0];
-  const quotaBytes = row.quota === null || row.quota === undefined ? DEFAULT_QUOTA_BYTES : Number(row.quota);
-  return { storedBytes: Number(row.stored), reservedBytes: Number(row.reserved), quotaBytes };
+  const custom = row.quota !== null && row.quota !== undefined;
+  const quotaBytes = custom ? Number(row.quota) : DEFAULT_QUOTA_BYTES;
+  return { storedBytes: Number(row.stored), reservedBytes: Number(row.reserved), quotaBytes, custom };
 }
 
 // "5 GB", "500 MB": the quota as the refusal states it, in the web app's decimal units.
@@ -360,12 +363,22 @@ async function completeUpload(tokenId, uploadId) {
       if (err.code === 'ENOENT') throw notFound('Upload');
       if (err.code !== 'EEXIST') throw err; // the owner already has this exact content
     }
+    // The same content as this game's newest backup is THAT backup, not a new one (AG-6,
+    // CISO): otherwise re-sending one save ten times would push every older backup of the
+    // game out of retention. Hashing it was still needed to know.
+    const newest = await tx.query(
+      `SELECT * FROM save_backups WHERE user_id = ? AND game_key = ?
+        ORDER BY created_at DESC, id DESC LIMIT 1`, [agent.user_id, up.game_key]);
+    if (newest.rows.length && newest.rows[0].sha256 === up.sha256) {
+      await tx.query('DELETE FROM save_uploads WHERE id = ?', [up.id]);
+      return { view: backupView(newest.rows[0]), pruned: [] };
+    }
     const inserted = await tx.query(
       `INSERT INTO save_backups (user_id, agent_id, agent_name, game_key, game_name, size_bytes, sha256, source_root, trigger)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
       [agent.user_id, agent.id, agent.name, up.game_key, up.game_name, up.size_bytes, up.sha256, up.source_root, up.trigger]);
     await tx.query('DELETE FROM save_uploads WHERE id = ?', [up.id]);
-    const pruned = await applyRetention(tx, agent.user_id, up.game_key);
+    const pruned = await applyRetention(tx, agent.user_id, agent.id, up.game_key);
     return { view: backupView(inserted.rows[0]), pruned };
   });
   await unlinkQuietly(staged);
@@ -383,24 +396,34 @@ async function completeUpload(tokenId, uploadId) {
 // together. Returns the hashes whose rows went; their FILES are removed by the caller,
 // after the commit, only if nothing else points at them.
 //
-// A backup that an OPEN command names (pending, or claimed -- running or not) is never
-// pruned, whatever its age: a restore of the 12th-newest backup must not lose it to the
-// safety backup it takes first. It is pruned by a later completion, once that command has
-// finished. The row lock taken by the FK of a command being created at this moment makes
-// that creation and this DELETE serialise; if the DELETE wins, the trigger of migration
-// 011 fails the (never delivered) restore as `backup_deleted`.
-async function applyRetention(tx, userId, gameKey) {
+// What it never removes, whatever the count (CISO review, AG-6):
+//   - a PINNED backup. `NOT pinned` is on the OUTER statement too: a pin committing while
+//     this DELETE waits for the row is re-checked there (Postgres re-evaluates only the
+//     outer WHERE after a lock wait), so a backup the owner just pinned is never lost;
+//   - anything younger than RETENTION_FLOOR_MS (7 days). Hourly backups of saves that
+//     ransomware encrypted would otherwise push out every good backup within 10 hours;
+//   - another computer's backup. A computer's completion prunes only what THAT computer
+//     made, so one compromised PC cannot erase the backups the owner's others made.
+//     Backups of an unpaired computer (agent_id NULL) are left for the owner to delete;
+//   - a backup an OPEN command names (commands.OPEN_COMMAND_SQL: pending and not expired,
+//     or claimed and not timed out -- running or not): a restore of an old backup must not
+//     lose it to the safety backup it takes first. A lapsed command protects nothing; its
+//     backup goes at a later completion. A restore being queued at this moment: if this
+//     DELETE commits first, the restore's INSERT fails its foreign key and commands.create
+//     answers NOT_FOUND; if the INSERT commits first, its row is open and excluded here.
+async function applyRetention(tx, userId, agentId, gameKey) {
   const gone = await tx.query(
-    `DELETE FROM save_backups WHERE id IN (
+    `DELETE FROM save_backups WHERE NOT pinned AND id IN (
        SELECT r.id FROM (
-         SELECT id, row_number() OVER (ORDER BY created_at DESC, id DESC) AS rn
-           FROM save_backups WHERE user_id = ? AND game_key = ? AND NOT pinned
+         SELECT id, created_at, row_number() OVER (ORDER BY created_at DESC, id DESC) AS rn
+           FROM save_backups WHERE user_id = ? AND agent_id = ? AND game_key = ? AND NOT pinned
        ) r
        WHERE r.rn > ?
+         AND r.created_at < now() - (? * interval '1 millisecond')
          AND NOT EXISTS (SELECT 1 FROM agent_commands c
-                          WHERE c.backup_id = r.id AND c.state IN ('pending', 'claimed'))
+                          WHERE c.backup_id = r.id AND ${commands.OPEN_COMMAND_SQL('c')})
      ) RETURNING sha256`,
-    [userId, gameKey, KEEP_PER_GAME]);
+    [userId, agentId, gameKey, KEEP_PER_GAME, RETENTION_FLOOR_MS, commands.CLAIMED_TTL_MS]);
   return [...new Set(gone.rows.map((r) => r.sha256))];
 }
 
@@ -423,14 +446,15 @@ async function quotaForUser(userId) {
   if (!Number.isInteger(userId) || userId <= 0) throw notFound('User');
   const user = await db.promises.get('SELECT id FROM users WHERE id = ?', [userId]);
   if (!user) throw notFound('User');
-  const custom = await db.promises.get('SELECT quota_bytes FROM save_quotas WHERE user_id = ?', [userId]);
   const use = await usage(viaPool, userId);
-  return { ...use, defaultQuotaBytes: DEFAULT_QUOTA_BYTES, custom: !!custom };
+  // `custom` from the SAME read as quotaBytes, so the two cannot disagree.
+  const { custom, ...rest } = use;
+  return { ...rest, defaultQuotaBytes: DEFAULT_QUOTA_BYTES, custom };
 }
 
 // Set an account's quota, or with null go back to the default. Lowering it below what is
 // stored deletes nothing: new uploads are refused until the owner is under it again.
-async function setQuotaForUser(userId, body) {
+async function setQuotaForUser(userId, body, adminId) {
   if (!Number.isInteger(userId) || userId <= 0) throw notFound('User');
   if (body === null || typeof body !== 'object' || Array.isArray(body)) throw invalid('a JSON object is required', 'body');
   const unknown = Object.keys(body).filter((k) => k !== 'quotaBytes');
@@ -439,9 +463,10 @@ async function setQuotaForUser(userId, body) {
   if (q !== null && !(Number.isSafeInteger(q) && q >= 0 && q <= MAX_QUOTA_BYTES)) {
     throw invalid(`quotaBytes must be a whole number of bytes from 0 to ${MAX_QUOTA_BYTES}, or null for the default`, 'quotaBytes');
   }
-  await db.withTransaction(async (tx) => {
-    const user = await tx.query('SELECT id FROM users WHERE id = ? FOR UPDATE', [userId]);
+  const before = await db.withTransaction(async (tx) => {
+    const user = await tx.query('SELECT id FROM users WHERE id = ? FOR KEY SHARE', [userId]);
     if (!user.rows.length) throw notFound('User');
+    const old = await tx.query('SELECT quota_bytes FROM save_quotas WHERE user_id = ?', [userId]);
     if (q === null) {
       await tx.query('DELETE FROM save_quotas WHERE user_id = ?', [userId]);
     } else {
@@ -450,7 +475,12 @@ async function setQuotaForUser(userId, body) {
          ON CONFLICT (user_id) DO UPDATE SET quota_bytes = EXCLUDED.quota_bytes, updated_at = now()`,
         [userId, q]);
     }
+    return old.rows.length ? Number(old.rows[0].quota_bytes) : null;
   });
+  // A quota of 0 stops an account's backups AND restores (a restore takes a safety backup
+  // first), so every change is on the record (CISO, AG-6).
+  const show = (v) => (v === null ? 'the default' : `${v} bytes`);
+  console.log(`[Saves] Admin user ${adminId} changed user ${userId}'s save quota from ${show(before)} to ${show(q)}.`);
   return quotaForUser(userId);
 }
 
@@ -522,8 +552,10 @@ async function listForAgent(tokenId, opts) {
   return listForOwner(agent.user_id, opts);
 }
 
+// The Computers page's meter: the v1 shape {storedBytes, reservedBytes, quotaBytes}.
 async function usageForOwner(userId) {
-  return usage(viaPool, userId);
+  const { storedBytes, reservedBytes, quotaBytes } = await usage(viaPool, userId);
+  return { storedBytes, reservedBytes, quotaBytes };
 }
 
 // What the download route streams. Owner-only: another user's id is the same NOT_FOUND
@@ -634,7 +666,7 @@ async function sweep() {
 module.exports = {
   listForLibraryGame,
   CHUNK_SIZE, MAX_BACKUP_BYTES, DEFAULT_QUOTA_BYTES, FREE_DISK_FLOOR_BYTES, UPLOAD_IDLE_MS,
-  KEEP_PER_GAME, MAX_QUOTA_BYTES, quotaText, setPinned, quotaForUser, setQuotaForUser,
+  KEEP_PER_GAME, RETENTION_FLOOR_MS, MAX_QUOTA_BYTES, quotaText, setPinned, quotaForUser, setQuotaForUser,
   MAX_UPLOADS_PER_AGENT, TRIGGERS, MAX_GAME_KEY, MAX_GAME_NAME, MAX_SOURCE_ROOT,
   normaliseUpload, chunkCountFor, chunkLength, blobPath, stagingPath,
   createUpload, putChunk, completeUpload, abortUpload,

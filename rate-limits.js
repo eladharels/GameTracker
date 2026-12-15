@@ -261,6 +261,12 @@ const agentCommandLimit = perUserLimit({
   what: 'commands to your computers',
 });
 
+// Pinning backups (AG-6): a person toggles a few. Cheap, but every write has a budget.
+const backupPinLimit = perUserLimit({
+  name: 'backupPinLimit', prefix: 'backuppin', max: 60, windowMs: 5 * 60 * 1000,
+  what: 'pin changes',
+});
+
 const saveChunkInFlight = perUserConcurrency({ name: 'saveChunkInFlight', max: 4, what: 'chunk uploads' });
 
 module.exports = {
@@ -268,5 +274,5 @@ module.exports = {
   lockoutMinutes, trackFailures, clearFailures, beginAttempt, perUserLimit,
   libraryWriteLimit, testNotificationLimit, crackCheckLimit, agentReportLimit, agentGamesLimit,
   perUserConcurrency, saveChunkLimit, saveTransferLimit, saveChunkInFlight, agentCommandLimit,
-  _store: store,
+  backupPinLimit, _store: store,
 };

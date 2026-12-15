@@ -192,9 +192,11 @@ GameTracker/
 │   │                               #   name); a rollback can strand an unreferenced blob for the
 │   │                               #   sweeper, never a row without its file. Hashes with no
 │   │                               #   transaction or lock held.
-│   │                               #   AG-6: RETENTION keeps each game's newest 10 unpinned
-│   │                               #   backups (pinned ones always), applied in the completing
-│   │                               #   transaction and never to a backup an OPEN command names;
+│   │                               #   AG-6: RETENTION keeps each computer's newest 10 unpinned
+│   │                               #   backups of a game, plus anything under 7 days old, pinned
+│   │                               #   ones and any an OPEN command names (commands.js's one
+│   │                               #   OPEN_COMMAND_SQL), applied in the completing transaction.
+│   │                               #   The game's newest content again is NOT a new backup;
 │   │                               #   the quota is per account (save_quotas, admin-set, else
 │   │                               #   5 GB). Quotas are DECIMAL bytes, like every size the web
 │   │                               #   app and the agent window show
@@ -563,7 +565,7 @@ GameTracker/
 │   │   ├── agentText.js            # The Computers page's words: sizes, "ago", request states
 │   │   ├── RestorePanel.jsx        # AG-5: the inline "restore this backup?" in the game dialog.
 │   │   │                           #   The server's restore-summary is the ONLY confirmation (R9)
-│   │   ├── SaveQuotaDialog.jsx     # AG-6: User Management's "Save storage" dialog (an account's
+│   │   ├── SaveQuotaDialog.jsx     # AG-6: User Management's "Backup storage" dialog (an account's
 │   │   │                           #   quota in decimal GB, or back to the default)
 │   │   ├── *.test.jsx              # COMPONENT tests: Vitest + jsdom + Testing Library
 │   │   │                           #   (`cd frontend && npm test`, run by frontend-quality).
@@ -952,10 +954,18 @@ GameTracker/
 | `save_quotas` | Migration 013 (AG-6). An account's quota in bytes, set by an administrator (`PUT /api/users/:id/save-quota`, admin tier; `{"quotaBytes": null}` deletes the row). No row = the default, 5 GB. 0 is allowed and means "no new backups". Its own table, not a `users` column, so no admin listing can put it on the wire. Lowering it deletes nothing |
 
 > **Retention (AG-6)**: `services/saves.js#applyRetention` runs inside the completing
-> transaction and deletes the game's unpinned backups beyond the newest 10
-> (`KEEP_PER_GAME`), EXCEPT any a pending or claimed command names: a restore's own safety
-> backup must not prune the backup it is about to restore. Their files go after the
-> commit, through the same `removeIfUnreferenced` as a delete. `pinned` (migration 009) is
+> transaction and deletes the completing COMPUTER's unpinned backups of that game beyond
+> its newest 10 (`KEEP_PER_GAME`). It never deletes:
+> - anything under 7 days old (`RETENTION_FLOOR_MS`): hourly backups of ransomware-encrypted
+>   saves must not push out every good one before anyone notices (CISO);
+> - another computer's backup, so one compromised PC cannot erase the others';
+> - a backup an open command names, by `commands.js#OPEN_COMMAND_SQL`, the ONE liveness
+>   rule (a lapsed command protects nothing; Architect).
+>
+> `NOT pinned` is on the OUTER DELETE as well, because a pin committing during the
+> DELETE's lock wait is only re-checked there. A completion whose content equals the
+> game's newest backup returns THAT backup instead of inserting a row. Files go after
+> the commit, through the same `removeIfUnreferenced` as a delete. `pinned` (migration 009) is
 > set by the owner through `PUT /api/user/me/backups/:id/pin` (browser-session).
 
 > **A cascade removes rows, never files.** The hourly sweeper (`services/saves.js#sweep`,

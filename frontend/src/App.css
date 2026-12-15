@@ -7246,8 +7246,9 @@ p.computer-muted { margin: 0; }
 .gdm-saves-actions { display: flex; gap: 0.5rem; flex: none; }
 .gdm-saves-notice { margin: 0.5rem 0 0; color: var(--color-fg); font-size: 0.85rem; }
 /* AG-6: the pin toggle. aria-pressed carries the state; the accent border and the icon
-   show it, so it never relies on colour alone (the label also reads Pinned). */
+   show it, and the row's own text says "Pinned", so it never relies on colour alone. */
 .gdm-saves-pin { display: inline-flex; align-items: center; gap: 0.35rem; }
+.gdm-saves-pinned { color: var(--color-fg); font-weight: 700; }
 .gdm-saves-pin svg { font-size: 0.75rem; opacity: 0.6; }
 .gdm-saves-pin--on { border-color: var(--color-accent); background: color-mix(in srgb, var(--color-accent) 14%, transparent); }
 .gdm-saves-pin--on svg { opacity: 1; }
@@ -7304,6 +7305,10 @@ p.computer-muted { margin: 0; }
    AG-6: an account's save-backup quota (User Management). Inside the shared
    user-modal window; the buttons wrap under each other at phone width.
    ========================================================================== */
+.quota-title { margin-top: 0; padding-inline: 3rem; overflow-wrap: anywhere; }
+.quota-user { display: block; margin-top: 0.25rem; font-size: 0.95rem; font-weight: 600; color: var(--color-fg-muted); }
+.quota-over { display: flex; gap: 0.45rem; align-items: center; margin: -0.4rem 0 0.85rem; color: var(--color-danger-hover); font-size: 0.88rem; font-weight: 600; }
+.quota-actions .create-user-btn { width: auto; margin-top: 0; }
 .quota-note { margin: 0 0 0.85rem; color: var(--color-fg-muted); font-size: 0.9rem; }
 .quota-note strong { color: var(--color-fg); }
 .quota-help { margin: 0.4rem 0 0; font-size: 0.82rem; }

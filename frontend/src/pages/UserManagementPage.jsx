@@ -6,20 +6,8 @@ import { api, API_BASE } from '../api'
 import { useToast } from '../contexts/ToastContext'
 import { useDialogFocus } from '../useDialogFocus'
 import SaveQuotaDialog from '../SaveQuotaDialog'
+import { userApiError } from '../userApiError'
 import { formatBytes } from '../agentText'
-
-// The message to show for a failed user-management request (FE-18). The server's own 4xx
-// text where there is one — "User already exists", the username and password rules — is
-// an `expose: true` message by construction (services/problem.js); a 403 gets a fixed
-// sentence; anything else stays generic. Hiding every reason behind "Failed to …" meant
-// an admin could not tell a taken username from an outage.
-function userApiError(err, fallback) {
-  const status = err?.response?.status
-  const reason = err?.response?.data?.error
-  if (status === 403) return 'You do not have permission to manage users.'
-  if (status >= 400 && status < 500 && typeof reason === 'string' && reason) return reason
-  return fallback
-}
 
 export default function UserManagementPage({ user }) {
   const [users, setUsers] = useState([])
@@ -265,7 +253,7 @@ export default function UserManagementPage({ user }) {
         <SaveQuotaDialog target={quotaTarget} onClose={() => setQuotaTarget(null)}
                          onSaved={(u, q) => {
                            setQuotaTarget(null)
-                           showToast('success', `${u.username}\u2019s save storage is now ${formatBytes(q.quotaBytes)}${q.custom ? '' : ' (the default)'}.`)
+                           showToast('success', `${u.username}\u2019s backup storage is now ${formatBytes(q.quotaBytes)}${q.custom ? '' : ' (the default)'}.`)
                          }} />
       )}
       {pwModalOpen && (
@@ -414,7 +402,7 @@ export default function UserManagementPage({ user }) {
                   <td>
                     <div className="user-table-actions">
                       <button className="icon-btn enhanced-icon-btn" title="Change Password" aria-label={`Change password for ${u.username}`} onClick={() => handlePasswordChange(u.id)}><FaLock /></button>
-                      <button className="icon-btn enhanced-icon-btn" title="Save storage" aria-label={`Save storage for ${u.username}`} onClick={() => setQuotaTarget({ id: u.id, username: u.username })}><FaHdd /></button>
+                      <button className="icon-btn enhanced-icon-btn" title="Backup storage" aria-label={`Backup storage for ${u.username}`} onClick={() => setQuotaTarget({ id: u.id, username: u.username })}><FaHdd /></button>
                       <button className="icon-btn enhanced-icon-btn" title="Delete User" aria-label={`Delete user ${u.username}`} onClick={() => confirmDelete(u.id)} disabled={u.username === 'root'}><FaTrash /></button>
                     </div>
                   </td>

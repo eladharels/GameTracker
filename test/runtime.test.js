@@ -2254,6 +2254,20 @@ check('text on a filled accent surface passes WCAG AA on every preset, at rest, 
   }
 });
 
+check('the web\'s copies of the retention count and the quota maximum equal the server\'s (AG-6 Architect)', () => {
+  const saves = require('../services/saves');
+  const modal = fs.readFileSync(path.join(ROOT, 'frontend/src/GameDetailModal.jsx'), 'utf8');
+  const keep = modal.match(/^const KEEP_PER_GAME = (\d+)$/m);
+  assert.ok(keep, 'GameDetailModal.jsx must declare KEEP_PER_GAME');
+  assert.strictEqual(Number(keep[1]), saves.KEEP_PER_GAME);
+  assert.ok(!/newest \d+ backups/.test(modal), 'the retention line must use KEEP_PER_GAME, not a literal');
+  const dialog = fs.readFileSync(path.join(ROOT, 'frontend/src/SaveQuotaDialog.jsx'), 'utf8');
+  const gb = dialog.match(/^const GB = 1000 \*\* 3$/m);
+  const max = dialog.match(/^const MAX_GB = (\d+)$/m);
+  assert.ok(gb && max, 'SaveQuotaDialog.jsx must declare GB = 1000 ** 3 and MAX_GB');
+  assert.strictEqual(Number(max[1]) * 1000 ** 3, saves.MAX_QUOTA_BYTES);
+});
+
 check('the Windows agent sends exactly the server\'s ERROR_CODES (AG-5 Architect review)', () => {
   // A code the server does not accept is a 400 on the report, which the agent neither retries
   // nor treats as "no longer open": the command would sit unanswered until it timed out.

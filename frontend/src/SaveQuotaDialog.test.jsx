@@ -14,7 +14,7 @@ function Harness({ onSaved = () => {} }) {
   const [open, setOpen] = useState(false)
   return (
     <>
-      <button type="button" onClick={() => setOpen(true)}>Save storage for ann</button>
+      <button type="button" onClick={() => setOpen(true)}>Backup storage for ann</button>
       {open && <SaveQuotaDialog target={{ id: 4, username: 'ann' }} onClose={() => setOpen(false)}
                                 onSaved={(u, q) => { setOpen(false); onSaved(u, q) }} />}
     </>
@@ -22,7 +22,7 @@ function Harness({ onSaved = () => {} }) {
 }
 
 const openDialog = async () => {
-  const opener = screen.getByRole('button', { name: 'Save storage for ann' })
+  const opener = screen.getByRole('button', { name: 'Backup storage for ann' })
   opener.focus()
   fireEvent.click(opener)
   return opener
@@ -74,12 +74,30 @@ describe('SaveQuotaDialog (AG-6)', () => {
 
   it('a refused save shows the server\'s message and stays open', async () => {
     vi.spyOn(api, 'get').mockResolvedValue({ data: VIEW })
-    vi.spyOn(api, 'put').mockRejectedValue({ response: { data: { error: 'User not found' } } })
+    vi.spyOn(api, 'put').mockRejectedValue({ response: { status: 404, data: { error: 'User not found' } } })
     render(<Harness />)
     await openDialog()
     fireEvent.click(await screen.findByRole('button', { name: 'Save' }))
     expect(await screen.findByText('User not found')).toBeTruthy()
     expect(document.activeElement).toBe(screen.getByLabelText('Quota in GB'))
+  })
+
+  it('a 5xx never shows the server\'s text; an account over its quota says so', async () => {
+    vi.spyOn(api, 'get').mockResolvedValue({ data: { ...VIEW, storedBytes: 6 * GB } })
+    vi.spyOn(api, 'put').mockRejectedValue({ response: { status: 500, data: { error: 'Internal server error' } } })
+    render(<Harness />)
+    await openDialog()
+    expect(await screen.findByText(/Over the quota: new backups and restores are refused/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByText(/Couldn.t save the quota/)).toBeTruthy()
+    expect(screen.queryByText('Internal server error')).toBeNull()
+  })
+
+  it('the account name is in the dialog\'s name', async () => {
+    vi.spyOn(api, 'get').mockResolvedValue({ data: VIEW })
+    render(<Harness />)
+    await openDialog()
+    expect(screen.getByRole('dialog', { name: 'Backup storage ann' })).toBeTruthy()
   })
 
   it('a failed load says so, and Try again asks again without dropping focus to <body>', async () => {

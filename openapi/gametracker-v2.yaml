@@ -1516,7 +1516,8 @@ paths:
       summary: Start uploading one save backup
       description: |
         Declares the backup's size and SHA-256 before any byte is sent, so the owner's
-        quota (5 GB) and the server's free-disk floor are checked first. The answer says
+        quota (5 GB unless an administrator set another) and the server's free-disk floor
+        are checked first. The answer says
         how many chunks to send and how large each one is; every chunk but the last is
         exactly `chunkSize` bytes.
 

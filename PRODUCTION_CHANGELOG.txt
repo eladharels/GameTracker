@@ -6,6 +6,25 @@ When you apply an entry from STAGING_CHANGELOG.txt to production, add it here
 with the date applied.
 
 ================================================================================
+  2026-12 — AG-6 part 1: save-backup retention, pinning, per-account quota
+================================================================================
+Migration 013 (save_quotas, and an index on agent_commands.backup_id). Additive:
+the previous release runs on it.
+
+  QUOTA DEFAULT : 5 GB DECIMAL (5,000,000,000 bytes). It was 5 GiB (5.37 GB).
+                  An account storing between 5.0 and 5.37 GB keeps every backup,
+                  but its new backups AND restores (a restore takes a safety backup
+                  first) are refused until it deletes some, or an administrator
+                  raises its quota (User Management -> Backup storage).
+  RETENTION     : from now on, each computer keeps its newest 10 backups of a game,
+                  plus every backup under 7 days old, every pinned backup, and any
+                  backup an open restore names. Older ones are deleted when that
+                  computer's next backup of the game completes.
+  NEW ROUTES    : PUT /api/user/me/backups/:id/pin (browser session),
+                  GET/PUT /api/users/:id/save-quota (admin). No existing response
+                  shape changed.
+
+================================================================================
   2026-07-27 — BREAKING API CHANGE affecting GameTracker-mobile (Android)
                 Admin user endpoints no longer expose or accept notification targets
 ================================================================================

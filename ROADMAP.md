@@ -3036,18 +3036,28 @@ The original notes:
 ### [ ] AG-6 Automation: schedules, retention, quota, installer, auto-update
 
 **Part 1: server and web (built).**
-- **Retention.** Each game keeps its newest 10 unpinned backups, and every pinned one.
+- **Retention.** Each computer keeps its newest 10 unpinned backups of a game.
   - It is applied in the transaction that completes a backup. Files are removed after the
     commit, only when nothing else points at them.
-  - A backup that a pending or claimed command names is never pruned, so a restore's
-    safety backup cannot prune the backup being restored. It goes at the next completion
-    after that command finishes.
-- **Pinning.** `PUT /api/user/me/backups/:id/pin` (browser-session). In the web app it is
-  a Pin toggle (`aria-pressed`) on each row of the game dialog's backups, with a line
-  saying what is kept.
+  - It never removes:
+    - a pinned backup;
+    - anything under 7 days old (CISO: hourly backups of ransomware-encrypted saves would
+      otherwise push out every good one in 10 hours);
+    - another computer's backup (CISO: one compromised PC must not erase the others');
+    - a backup an open command names, by `commands.js#OPEN_COMMAND_SQL`. A lapsed
+      (expired or timed-out) command protects nothing (Architect).
+  - The game's newest content again is not a new backup: the completion returns the
+    existing one, so re-sending one save cannot push older ones out.
+  - Residual: a compromised computer can still push ITS OWN backups older than 7 days out
+    with 10 new ones, and backups from an unpaired computer are never pruned (the quota
+    bounds them; the owner deletes them).
+- **Pinning.** `PUT /api/user/me/backups/:id/pin` (browser-session, `backupPinLimit`
+  60 per 5 min). In the web app it is a Pin toggle (`aria-pressed`) on each row of the
+  game dialog's backups, with "Pinned" in the row's text and a line saying what is kept.
 - **Quota per account.** Migration 013 adds `save_quotas`.
   - Read and set with `GET/PUT /api/users/:id/save-quota` (admin); `null` returns the
-    account to the default. In User Management it is the "Save storage" button and dialog.
+    account to the default. In User Management it is the "Backup storage" button and
+    dialog. Every change is logged with the admin's id and the old and new values.
   - 0 is allowed (no new backups). Lowering a quota deletes nothing.
   - Quotas are now **decimal** (default 5 GB = 5×10⁹ bytes, max 1000 GB). They were
     5 GiB, which the Computers page showed as "5.4 GB". That lowers the default by 7%; an
@@ -3056,7 +3066,7 @@ The original notes:
 - No v2 twin for either route: the client is the browser (the narrow door). A script
   wanting them is a follow-up with a spec change.
 
-**Part 1: the agent.** Scheduled backups (off, or every 1, 6, 12 or 24 hours) and
+**Part 1: the agent (being built in the same PR).** Scheduled backups (off, or every 1, 6, 12 or 24 hours) and
 after-exit backups, both settings in the window and the CLI. See agent/PLAN.md "As built:
 AG-6 part 1".
 
