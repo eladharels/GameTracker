@@ -2238,6 +2238,21 @@ check('text on a filled accent surface passes WCAG AA on every preset, at rest, 
   }
 });
 
+check('the Windows agent sends exactly the server\'s ERROR_CODES (AG-5 Architect review)', () => {
+  // A code the server does not accept is a 400 on the report, which the agent neither retries
+  // nor treats as "no longer open": the command would sit unanswered until it timed out.
+  const commands = require('../services/commands');
+  const src = fs.readFileSync(path.join(ROOT, 'agent/src/GameTracker.Agent.Core/Api/Models.cs'), 'utf8');
+  const block = src.match(/public static class CommandErrors\s*\{([\s\S]*?)\n\}/)?.[1] ?? '';
+  const consts = [...block.matchAll(/public const string (\w+) = "([a-z_]+)";/g)];
+  assert.ok(consts.length >= 5, 'CommandErrors not found in Models.cs');
+  const agentCodes = consts.map((m) => m[2]).sort();
+  assert.deepStrictEqual(agentCodes, [...commands.ERROR_CODES].sort());
+  const all = block.match(/All\s*=\s*\[([\s\S]*?)\]/)?.[1] ?? '';
+  const listed = all.split(',').map((x) => x.trim()).filter(Boolean).sort();
+  assert.deepStrictEqual(listed, consts.map((m) => m[1]).sort(), 'CommandErrors.All must list every constant');
+});
+
 check('command error codes: the agent cannot send a server code, every code has words, the migration uses only server codes (Architect)', () => {
   const commands = require('../services/commands');
   const agentCodes = new Set(commands.ERROR_CODES);

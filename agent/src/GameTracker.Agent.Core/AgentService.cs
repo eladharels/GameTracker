@@ -181,6 +181,9 @@ public sealed class AgentService : IDisposable
         _log = log ?? (_ => { });
     }
 
+    /// <summary>The wait between retries of a transient failure; tests make it instant.</summary>
+    internal Func<TimeSpan, CancellationToken, Task> RetryDelay { get; set; } = Task.Delay;
+
     public void Dispose()
     {
         _work.Dispose();
@@ -632,6 +635,10 @@ public sealed class AgentService : IDisposable
         SetActivity(new AgentActivity(ActivityKind.Restoring, game.Name, null));
         _log($"Restoring {game.Name} from the backup of {backup.CreatedAt.ToLocalTime():g}{(backup.AgentName is null ? "" : " made on " + backup.AgentName)}.");
 
+        // A restore killed mid-way (a crash, a shutdown) leaves its folder behind: up to the
+        // downloaded backup plus its unpacked copy. Only one restore runs at a time (_work, and
+        // AgentLock across processes), so every folder here is a leftover.
+        SweepRestoreWork();
         var work = UserOnlyDirectory.Create(_files.RestoreWorkDir);
         try
         {
@@ -698,14 +705,29 @@ public sealed class AgentService : IDisposable
             // 5. A web request: past this point it can no longer be cancelled.
             if (commandId is { } id)
             {
-                try
+                // Retried like the report: the server grants a repeated start the same answer,
+                // so a lost response is not a reason to abandon the restore.
+                for (var attempt = 1; ; attempt++)
                 {
-                    await api.StartCommandAsync(id, ct).ConfigureAwait(false);
-                }
-                catch (ApiException e) when (IsNoLongerOpen(e))
-                {
-                    _log(NotStartedOnTheWeb);
-                    return new RestoreReport(backup.GameKey, game.Name, RestoreOutcome.NoLongerOpen, safety, 0);
+                    try
+                    {
+                        await api.StartCommandAsync(id, ct).ConfigureAwait(false);
+                        break;
+                    }
+                    catch (ApiException e) when (IsNoLongerOpen(e))
+                    {
+                        _log(NotStartedOnTheWeb);
+                        return new RestoreReport(backup.GameKey, game.Name, RestoreOutcome.NoLongerOpen, safety, 0);
+                    }
+                    catch (Exception e) when (attempt < 3 && Uploader.IsTransient(e) && !ct.IsCancellationRequested)
+                    {
+                        await RetryDelay(TimeSpan.FromSeconds(5 * attempt), ct).ConfigureAwait(false);
+                    }
+                    catch (Exception e) when (e is not TokenRejectedException && e is ApiException or HttpRequestException or TaskCanceledException && !ct.IsCancellationRequested)
+                    {
+                        throw new RestoreFailedException(CommandErrors.RestoreFailed,
+                            $"The server could not be asked to start the restore, so nothing was replaced: {ApiException.Sanitize(e.Message)}", e);
+                    }
                 }
             }
 
@@ -808,6 +830,19 @@ public sealed class AgentService : IDisposable
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             // Left for the next restore's sweep of the folder: nothing in it is a credential.
+        }
+    }
+
+    private void SweepRestoreWork()
+    {
+        if (!Directory.Exists(_files.RestoreWorkDir)) return;
+        foreach (var leftover in Directory.EnumerateDirectories(_files.RestoreWorkDir))
+        {
+            TryDeleteFolder(leftover);
+        }
+        foreach (var file in Directory.EnumerateFiles(_files.RestoreWorkDir))
+        {
+            try { File.Delete(file); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
     }
 
@@ -975,7 +1010,7 @@ public sealed class AgentService : IDisposable
                     {
                         // The server closed the request before anything was replaced: there is
                         // nothing left to answer.
-                        Notice?.Invoke(RestoreNoticeTitle, $"The restore of {restored.GameName} was cancelled on the web before it started.");
+                        Notice?.Invoke(RestoreNoticeTitle, $"The restore of {restored.GameName} was cancelled or timed out on the web before it started, so nothing was replaced.");
                         return new CommandResult("failed", CommandErrors.Other);
                     }
                     Notice?.Invoke(RestoreNoticeTitle, $"{restored.GameName} was restored from a backup, as asked on the web.");
@@ -1070,7 +1105,7 @@ public sealed class AgentService : IDisposable
             }
             catch (Exception e) when (attempt < 3 && Uploader.IsTransient(e))
             {
-                await Task.Delay(TimeSpan.FromSeconds(5 * attempt), ct).ConfigureAwait(false);
+                await RetryDelay(TimeSpan.FromSeconds(5 * attempt), ct).ConfigureAwait(false);
             }
         }
     }

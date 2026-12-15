@@ -2946,8 +2946,10 @@ in the plan.
 **Done.** Every item below is addressed:
 - **Server:** migration 012 adds `agent_commands.started_at`. The computer calls
   `POST /api/v2/agent/commands/:id/start` before it replaces anything. From then on, cancel
-  answers 409, so a cancelled restore never touched the saves, and exactly one of cancel and
-  start wins on the row. Queuing a restore notifies the owner on every channel
+  answers 409, and deleting a backup whose restore has started answers 409 too (Architect
+  review: migration 011's trigger would otherwise record a restore that ran as
+  `backup_deleted`). Exactly one of cancel, delete and start wins on the row. `start` is
+  refused 20 min after the claim, so a restore that ran always has time to report. Queuing a restore notifies the owner on every channel
   (`notifications.notifyRemoteRestore`: bidi and zero-width characters are stripped; it never
   blocks the queue).
 - **Web:** `RestorePanel.jsx`, inline in the game dialog's Save backups list. You choose an
@@ -2978,6 +2980,16 @@ in the plan.
   - No detection of a running game: a locked file fails as `restore_failed`, and both
     confirmations say to close the game first.
   - Registry backups are refused rather than checked (a follow-up, if anyone needs them).
+  - A ROLLBACK to the release before 012 keeps the column, but that release's `cancel()`
+    ignores `started_at`: during that window it can cancel a started restore, recording a run
+    restore as cancelled (the old behaviour). A new agent on an old server fails safe: `/start`
+    is a 404 there, so it replaces nothing.
+  - A restore finds its backup in the newest 500 of the game's list (`MAX_LIST`); an older one
+    reads as "no longer on the server". A single-backup read (`GET /agent/backups/{id}`) would
+    need a spec operation first.
+  - The Computers page repeats the server's "cancellable" rule (pending, or claimed and not
+    started) to hide the button; the server stays authoritative (409). If the rule changes,
+    expose it from the server instead of editing two copies.
 
 The original notes:
 - From the AG-3 follow-ups review (CISO B1): the restore allow-list comes from PARSING the

@@ -28,6 +28,10 @@ const { ONLINE_WINDOW_MS } = require('./agent-presence');
 const KINDS = Object.freeze(['restore', 'backup', 'rescan']);
 const PENDING_TTL_MS = 5 * 60 * 1000;      // unclaimed for this long = never delivered
 const CLAIMED_TTL_MS = 30 * 60 * 1000;     // claimed with no result for this long = timed out
+// start() is refused this long after the claim, so a granted start always leaves the computer
+// at least 10 minutes to replace the files and report before the claim reads as `timeout`
+// (a restore that ran must never be recorded as timed out; AG-5 Architect review).
+const START_DEADLINE_MS = 20 * 60 * 1000;
 const MAX_LIST = 50;
 // What a command's `state` can read as on the wire (the spec's AgentCommandStatus.state).
 const STATES = Object.freeze(['pending', 'claimed', 'succeeded', 'failed']);
@@ -278,11 +282,31 @@ async function start(tokenId, commandId) {
     `UPDATE agent_commands c SET started_at = COALESCE(c.started_at, now())
        FROM agents a
       WHERE c.id = ? AND c.agent_id = a.id AND a.token_id = ?
-        AND c.state = 'claimed' AND c.claimed_at > now() - (? * interval '1 millisecond')
+        AND c.state = 'claimed'
+        AND (c.started_at IS NOT NULL OR c.claimed_at > now() - (? * interval '1 millisecond'))
+        AND c.claimed_at > now() - (? * interval '1 millisecond')
       RETURNING c.*`,
-    [id, tokenId, CLAIMED_TTL_MS]);
+    [id, tokenId, START_DEADLINE_MS, CLAIMED_TTL_MS]);
   if (!row) throw notFound('Command');
   return commandView(row);
+}
+
+// Inside the transaction that deletes a backup (saves.deleteForOwner), BEFORE the DELETE:
+// a restore of it that the computer has STARTED is replacing the saves right now, so the
+// delete is refused. Otherwise migration 011's trigger would fail it as `backup_deleted`
+// while the saves were in fact replaced. Every open claimed restore of the backup is locked,
+// started or not, so a start() cannot land between this check and the trigger: the two
+// have exactly one winner (a start that loses then reads the row as failed: not_found).
+async function refuseDeletingRunningRestore(tx, userId, backupId) {
+  const open = await tx.query(
+    `SELECT id, started_at FROM agent_commands
+      WHERE backup_id = ? AND user_id = ? AND kind = 'restore' AND state = 'claimed'
+        AND claimed_at > now() - (? * interval '1 millisecond')
+      FOR UPDATE`,
+    [backupId, userId, CLAIMED_TTL_MS]);
+  if (open.rows.some((r) => r.started_at)) {
+    throw serviceError(CODES.CONFLICT, 'A restore of this backup is running on a computer; it can be deleted once that finishes.');
+  }
 }
 
 // The computer's report. Once, for a command THIS computer claimed and has not timed out.
@@ -320,7 +344,8 @@ async function reportResult(tokenId, commandId, body) {
 }
 
 module.exports = {
-  KINDS, PENDING_TTL_MS, CLAIMED_TTL_MS, ERROR_CODES, SERVER_ERROR_CODES, STATES,
+  KINDS, PENDING_TTL_MS, CLAIMED_TTL_MS, START_DEADLINE_MS, ERROR_CODES, SERVER_ERROR_CODES, STATES,
   commandView, agentView,
   parseCreate, create, restoreSummary, listForOwner, cancel, start, claimForAgent, reportResult,
+  refuseDeletingRunningRestore,
 };

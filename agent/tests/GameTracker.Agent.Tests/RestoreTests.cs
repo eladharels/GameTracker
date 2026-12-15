@@ -119,6 +119,8 @@ internal sealed class FakeServer
     public FakeHandler Handler { get; }
     public AgentApi Api { get; }
     public HttpStatusCode StartStatus { get; set; } = HttpStatusCode.OK;
+    /// <summary>Answers for the next /start calls before StartStatus applies (a 503, a 429).</summary>
+    public Queue<HttpStatusCode> StartFailures { get; } = new();
     public HttpStatusCode UploadStatus { get; set; } = HttpStatusCode.Created;
     /// <summary>Changes the bytes a download sends (a tampered or swapped blob).</summary>
     public Func<byte[], byte[]>? ServeBytes { get; set; }
@@ -194,6 +196,7 @@ internal sealed class FakeServer
         }
         if (path.EndsWith("/start", StringComparison.Ordinal))
         {
+            if (StartFailures.Count > 0) return Problem(StartFailures.Dequeue(), "internal");
             return StartStatus == HttpStatusCode.OK
                 ? FakeHandler.Json(HttpStatusCode.OK, """{"id":9,"kind":"restore","state":"claimed","errorCode":null,"startedAt":"2026-12-14T00:00:00Z"}""")
                 : Problem(StartStatus, "not_found");
@@ -256,6 +259,7 @@ public class RestoreServiceTests
             {
                 Folders = RestoreFixture.Bob,
                 PathResolver = Resolver,
+                RetryDelay = (_, _) => Task.CompletedTask,
             };
             Service.Notice += (title, text) => Notices.Add(text);
         }
@@ -347,6 +351,52 @@ public class RestoreServiceTests
         // The server closed the row: there is nothing to report.
         Assert.DoesNotContain(rig.Server.Events, e => e.EndsWith("/result", StringComparison.Ordinal));
         Assert.Contains(AgentService.NotStartedOnTheWeb, rig.Log);
+    }
+
+    [Fact]
+    public async Task A_transient_failure_of_start_is_retried_and_the_restore_goes_on()
+    {
+        using var rig = new Rig();
+        var id = rig.Server.Store(RestoreFixture.Outer());
+        rig.Server.StartFailures.Enqueue(HttpStatusCode.ServiceUnavailable);
+        rig.Server.StartFailures.Enqueue(HttpStatusCode.TooManyRequests);
+
+        var result = await rig.Service.ExecuteAsync(rig.Server.Api, new AgentCommand(9, "restore", id, RestoreFixture.Key));
+
+        Assert.Equal(new CommandResult("succeeded", null), result);
+        Assert.Equal(3, rig.Server.Events.Count(e => e.EndsWith("/start", StringComparison.Ordinal)));
+        Assert.Contains(rig.Ludusavi.Restores, r => !r.Preview);
+    }
+
+    [Fact]
+    public async Task A_start_that_keeps_failing_replaces_nothing_and_reports_restore_failed()
+    {
+        using var rig = new Rig();
+        var id = rig.Server.Store(RestoreFixture.Outer());
+        rig.Server.StartStatus = HttpStatusCode.InternalServerError;
+
+        var result = await rig.Service.ExecuteAsync(rig.Server.Api, new AgentCommand(9, "restore", id, RestoreFixture.Key));
+
+        Assert.Equal(new CommandResult("failed", CommandErrors.RestoreFailed), result);
+        Assert.Equal(3, rig.Server.Events.Count(e => e.EndsWith("/start", StringComparison.Ordinal)));
+        Assert.DoesNotContain(rig.Ludusavi.Restores, r => !r.Preview);
+        Assert.Contains("before_restore", rig.Server.Triggers);
+    }
+
+    [Fact]
+    public async Task A_folder_left_by_a_killed_restore_is_removed_by_the_next_one()
+    {
+        using var rig = new Rig();
+        var leftover = Path.Combine(rig.Files.RestoreWorkDir, "0123456789abcdef0123456789abcdef");
+        Directory.CreateDirectory(Path.Combine(leftover, "staging"));
+        File.WriteAllBytes(Path.Combine(leftover, "backup.bin"), new byte[1024]);
+        var id = rig.Server.Store(RestoreFixture.Outer());
+
+        var report = await rig.Service.RestoreAsync(rig.Server.Api, id, null, null);
+
+        Assert.Equal(RestoreOutcome.Restored, report.Outcome);
+        Assert.False(Directory.Exists(leftover));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(rig.Files.RestoreWorkDir));
     }
 
     [Fact]
