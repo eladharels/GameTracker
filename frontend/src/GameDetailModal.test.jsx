@@ -129,6 +129,101 @@ describe('GameDetailModal save backups (AG-4)', () => {
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Save backups' })))
   })
 
+  // AG-5: the inline restore panel is the ONLY "are you sure?" (R9) and asks the password (R4).
+  describe('restore (AG-5)', () => {
+    const AGENTS = [
+      { id: 3, name: 'OFFICE-PC', online: true },
+      { id: 4, name: 'ANN-DESKTOP', online: true },
+      { id: 5, name: 'LAPTOP', online: false },
+    ]
+    const SUMMARY = {
+      computer: { id: 4, name: 'ANN-DESKTOP', online: true },
+      backup: { id: 9, gameKey: 'steam:1145360', gameName: 'Hades', sizeBytes: 3200000, madeOn: 'ANN-DESKTOP', createdAt: '2026-12-14T10:00:00Z' },
+      installedOnComputer: true,
+      effects: ['Hades saves on ANN-DESKTOP are replaced by this backup.', 'A safety backup is taken first.'],
+    }
+    function routes(over = {}) {
+      return vi.spyOn(api, 'get').mockImplementation((url, cfg) => {
+        if (/\/games\/igdb_1\/backups$/.test(url)) return Promise.resolve({ data: { backups: BACKUPS } })
+        if (/\/user\/me\/agents$/.test(url)) return over.agents ? over.agents() : Promise.resolve({ data: { agents: AGENTS } })
+        if (/\/restore-summary$/.test(url)) return over.summary ? over.summary(url, cfg) : Promise.resolve({ data: SUMMARY })
+        return Promise.reject(new Error(`unexpected ${url}`))
+      })
+    }
+
+    it('picks the online computer the game is installed on, shows the server summary, needs the password', async () => {
+      const get = routes()
+      const post = vi.spyOn(api, 'post').mockResolvedValue({ status: 201, data: {} })
+      open({ installedOn: ['ANN-DESKTOP'] })
+      fireEvent.click(await screen.findByRole('button', { name: /Restore the backup from/ }))
+      const heading = await screen.findByRole('heading', { name: 'Restore this backup?' })
+      expect(document.activeElement).toBe(heading)
+      expect(await screen.findByText('A safety backup is taken first.')).toBeTruthy()
+      expect(get).toHaveBeenCalledWith(expect.stringMatching(/\/user\/me\/agents\/4\/restore-summary$/), { params: { backupId: 9 } })
+      expect(screen.getByRole('radio', { name: /ANN-DESKTOP/ }).checked).toBe(true)
+      expect(screen.getByRole('radio', { name: /LAPTOP/ }).disabled).toBe(true)
+
+      const restore = screen.getByRole('button', { name: 'Restore' })
+      expect(restore.getAttribute('aria-disabled')).toBe('true')
+      fireEvent.click(restore)
+      expect(post).not.toHaveBeenCalled()
+
+      fireEvent.change(screen.getByLabelText('Your password'), { target: { value: 'hunter2' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Restore' }))
+      await waitFor(() => expect(post).toHaveBeenCalledWith(expect.stringMatching(/\/user\/me\/agents\/4\/commands$/),
+        { kind: 'restore', backupId: 9, password: 'hunter2' }))
+      expect(await screen.findByText(/Restore sent to ANN-DESKTOP/)).toBeTruthy()
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Save backups' })))
+      expect(screen.queryByLabelText('Your password')).toBeNull()
+    })
+
+    it('switching computer re-asks the server; a game not installed there is warned about', async () => {
+      routes({ summary: (url) => Promise.resolve({ data: /agents\/3\// .test(url)
+        ? { ...SUMMARY, computer: { id: 3, name: 'OFFICE-PC', online: true }, installedOnComputer: false }
+        : SUMMARY }) })
+      open({ installedOn: ['ANN-DESKTOP'] })
+      fireEvent.click(await screen.findByRole('button', { name: /Restore the backup from/ }))
+      await screen.findByText('A safety backup is taken first.')
+      expect(screen.queryByText(/hasn.t reported this game as installed/)).toBeNull()
+      fireEvent.click(screen.getByRole('radio', { name: /OFFICE-PC/ }))
+      expect(await screen.findByText(/OFFICE-PC hasn.t reported this game as installed/)).toBeTruthy()
+    })
+
+    it('a refused restore shows the server\'s reason and clears the password', async () => {
+      routes()
+      vi.spyOn(api, 'post').mockRejectedValue({ response: { status: 403, data: { error: 'Incorrect password' } } })
+      open({ installedOn: ['ANN-DESKTOP'] })
+      fireEvent.click(await screen.findByRole('button', { name: /Restore the backup from/ }))
+      await screen.findByText('A safety backup is taken first.')
+      fireEvent.change(screen.getByLabelText('Your password'), { target: { value: 'nope' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Restore' }))
+      expect(await screen.findByText('Incorrect password')).toBeTruthy()
+      expect(screen.getByLabelText('Your password').value).toBe('')
+    })
+
+    it('with every computer offline nothing can be sent, and it says why', async () => {
+      routes({ agents: () => Promise.resolve({ data: { agents: AGENTS.map((a) => ({ ...a, online: false })) } }) })
+      const get = vi.spyOn(api, 'get')
+      open()
+      fireEvent.click(await screen.findByRole('button', { name: /Restore the backup from/ }))
+      expect(await screen.findByText(/None of your computers is online/)).toBeTruthy()
+      expect(get.mock.calls.some(([u]) => /restore-summary/.test(u))).toBe(false)
+      expect(screen.getByRole('button', { name: 'Restore' }).getAttribute('aria-disabled')).toBe('true')
+    })
+
+    it('Cancel closes the panel and returns focus to the section heading', async () => {
+      routes()
+      const post = vi.spyOn(api, 'post')
+      open({ installedOn: ['ANN-DESKTOP'] })
+      fireEvent.click(await screen.findByRole('button', { name: /Restore the backup from/ }))
+      await screen.findByText('A safety backup is taken first.')
+      fireEvent.click(within(screen.getByRole('form', { name: 'Restore this backup?' })).getByRole('button', { name: 'Cancel' }))
+      expect(screen.queryByRole('heading', { name: 'Restore this backup?' })).toBeNull()
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Save backups' })))
+      expect(post).not.toHaveBeenCalled()
+    })
+  })
+
   it('a search result (no showBackups) asks for nothing', () => {
     const get = vi.spyOn(api, 'get')
     render(<GameDetailModal game={GAME} onClose={() => {}} onSetStatus={() => {}} onRemove={() => {}} />)

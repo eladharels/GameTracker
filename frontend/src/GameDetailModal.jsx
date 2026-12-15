@@ -16,6 +16,7 @@ import { FaGamepad, FaTimes, FaHourglassHalf, FaDesktop } from 'react-icons/fa'
 import { formatDurationLong, formatDateTimeReadable, statusProse } from './dateUtils'
 import { useDialogFocus } from './useDialogFocus'
 import { errorText, formatBytes } from './agentText'
+import RestorePanel from './RestorePanel'
 
 // Why a backup exists, in words (services/saves.js#TRIGGERS).
 const TRIGGER_LABEL = {
@@ -103,6 +104,10 @@ export default function GameDetailModal({ game, onClose, onSetStatus, onRemove, 
   // Set once a delete succeeded: the section stays, reading "No backups yet", so deleting
   // the LAST one does not take the heading focus is moving to away with it.
   const [deletedAny, setDeletedAny] = useState(false)
+  // AG-5: the backup whose inline "Restore on…" panel is open, and what the last one said.
+  const [restoring, setRestoring] = useState(null)
+  const [restoreNotice, setRestoreNotice] = useState(null)
+  const [restoreClosed, setRestoreClosed] = useState(0)
   // Focus follows the confirmation: to "Keep" (the safe answer) when it opens, and to the
   // section's heading once the row it was on is gone. Never left on a removed button.
   const keepRef = useRef(null)
@@ -110,8 +115,11 @@ export default function GameDetailModal({ game, onClose, onSetStatus, onRemove, 
   useEffect(() => { if (confirmDelete !== null) keepRef.current?.focus() }, [confirmDelete])
   // After the commit that removed the row, so the heading is still there to take it.
   useEffect(() => { if (deletedAny) savesHeadingRef.current?.focus() }, [deletedAny, backups])
+  // The panel is gone once it closes; focus goes to the section's heading, never <body>.
+  useEffect(() => { if (restoreClosed) savesHeadingRef.current?.focus() }, [restoreClosed])
   useEffect(() => {
     setConfirmDelete(null); setBackupError(null); setDeletedAny(false)
+    setRestoring(null); setRestoreNotice(null)
     if (!gameId || !showBackups) { setBackups(null); return }
     let cancelled = false
     setBackups(null)
@@ -249,7 +257,7 @@ export default function GameDetailModal({ game, onClose, onSetStatus, onRemove, 
                   <p className="stats-note">No backups yet. Back it up from the Computers page or GameTracker Agent.</p>
                 )}
                 {Array.isArray(backups) && backups.length > 0 && (
-                  <ul className="gdm-saves-list" role="list">
+                  <ul className={`gdm-saves-list${restoring !== null ? ' gdm-saves-list--open' : ''}`} role="list">
                     {backups.map((b) => (
                       <li key={b.id} className="gdm-saves-item">
                         <div className="gdm-saves-when">
@@ -258,7 +266,7 @@ export default function GameDetailModal({ game, onClose, onSetStatus, onRemove, 
                             {formatBytes(b.sizeBytes)} · {b.agentName || 'An unpaired computer'} · {TRIGGER_LABEL[b.trigger] || b.trigger}
                           </span>
                         </div>
-                        {confirmDelete === b.id ? (
+                        {restoring === b.id ? null : confirmDelete === b.id ? (
                           <div className="gdm-saves-confirm">
                             <button className="gdm-saves-btn gdm-saves-btn--danger" aria-disabled={deleting || undefined}
                                     onClick={() => deleteBackup(b.id)}>{deleting ? 'Deleting…' : 'Delete'}</button>
@@ -266,8 +274,17 @@ export default function GameDetailModal({ game, onClose, onSetStatus, onRemove, 
                                     onClick={() => { if (!deleting) setConfirmDelete(null) }}>Keep</button>
                           </div>
                         ) : (
-                          <button className="gdm-saves-btn" onClick={() => { setBackupError(null); setConfirmDelete(b.id) }}
-                                  aria-label={`Delete the backup from ${formatDateTimeReadable(b.createdAt)}`}>Delete…</button>
+                          <div className="gdm-saves-actions">
+                            <button className="gdm-saves-btn" onClick={() => { setBackupError(null); setRestoreNotice(null); setConfirmDelete(null); setRestoring(b.id) }}
+                                    aria-label={`Restore the backup from ${formatDateTimeReadable(b.createdAt)}`}>Restore…</button>
+                            <button className="gdm-saves-btn" onClick={() => { setBackupError(null); setRestoring(null); setConfirmDelete(b.id) }}
+                                    aria-label={`Delete the backup from ${formatDateTimeReadable(b.createdAt)}`}>Delete…</button>
+                          </div>
+                        )}
+                        {restoring === b.id && (
+                          <RestorePanel backup={b} installedOn={installedOn}
+                                        onDone={(msg) => { setRestoring(null); setRestoreNotice(msg); setRestoreClosed((n) => n + 1) }}
+                                        onCancel={() => { setRestoring(null); setRestoreClosed((n) => n + 1) }} />
                         )}
                       </li>
                     ))}
@@ -275,6 +292,7 @@ export default function GameDetailModal({ game, onClose, onSetStatus, onRemove, 
                 )}
                 <div role="status" aria-live="polite">
                   {backupError && <p className="gdm-saves-error">{backupError}</p>}
+                  {restoreNotice && <p className="gdm-saves-notice">{restoreNotice}</p>}
                 </div>
               </div>
             )}

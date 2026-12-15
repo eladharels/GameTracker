@@ -163,3 +163,17 @@ it('a cancelled request reads as muted, not as a failure; a deleted backup stays
   const rows = desktop.getAllByRole('listitem').filter((li) => li.classList.contains('computer-command'))
   expect(rows.map((li) => li.classList.contains('computer-command--cancelled'))).toEqual([true, false])
 })
+
+it('a restore the computer has started offers no Cancel and says why (AG-5)', async () => {
+  const started = { id: 13, agentId: 1, kind: 'restore', gameKey: 'steam:367520', backupId: 4, state: 'claimed',
+    errorCode: null, createdAt: NOW, startedAt: NOW }
+  const waiting = { id: 14, agentId: 2, kind: 'rescan', gameKey: null, state: 'claimed', errorCode: null, createdAt: NOW, startedAt: null }
+  serve({ '/user/me/commands': { commands: [started, waiting] } })
+  render(<ComputersPage />)
+  const desktop = within(await card('ANN-DESKTOP'))
+  expect(desktop.getByText('Started; can no longer be cancelled')).toBeTruthy()
+  expect(desktop.queryAllByRole('button', { name: /^Cancel:/ })).toEqual([])
+  const laptop = within(await card('OLD-LAPTOP'))
+  expect(laptop.getByText('Running on the computer')).toBeTruthy()
+  expect(laptop.getAllByRole('button', { name: /^Cancel:/ })).toHaveLength(1)
+})
