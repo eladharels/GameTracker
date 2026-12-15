@@ -357,10 +357,15 @@ one commit of `github.com/mtkennerly/ludusavi-manifest`, the raw URL of `data/ma
 at that commit, and the file's SHA-256. The agent refuses a URL that is not exactly that
 commit's file, a branch name, or the all-zero placeholder.
 
-Pinned 2026-12-15 to commit `38430b5` of the `data` branch. `agent.yml` checks, on every run,
-that the commit is on `mtkennerly/ludusavi-manifest`'s own `data` branch (raw.githubusercontent.com
-also serves commits that exist only in a fork's pull request) BEFORE it downloads the file, and
-then the hash. The download follows no redirect and speaks only https.
+Pinned 2026-12-15 to commit `38430b5` of the `data` branch. When a pull request or push
+CHANGES the pin, `agent.yml` checks that the commit is on `mtkennerly/ludusavi-manifest`'s own
+`data` branch (raw.githubusercontent.com also serves commits that exist only in a fork's pull
+request) BEFORE it downloads the file. Every run checks the hash. The ancestry check is not
+repeated for an unchanged pin because upstream SQUASHES the `data` branch into a single new
+commit on every update: the day after a pin is taken it is no longer on the branch (this made
+every run fail on 2026-12-15). The download follows no redirect and speaks only https.
+So a pin must be checked by CI while it is still the branch's head: re-pin in one pull
+request, the same day.
 
 To pin it, or to move to a newer manifest, on a branch:
 

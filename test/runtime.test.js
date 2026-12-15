@@ -430,6 +430,11 @@ check('the Windows agent workflow is GitHub-hosted and checks the Ludusavi pins 
   const ancestor = run.indexOf('merge-base --is-ancestor "${COMMIT}" FETCH_HEAD');
   assert.ok(ancestor >= 0 && /fetch -q --filter=\S+ https:\/\/github\.com\/mtkennerly\/ludusavi-manifest\.git data\b/.test(run),
     `${f} does not check that the manifest commit is on ludusavi-manifest's data branch`);
+  // Upstream squashes the data branch on every update, so the ancestry check runs when the
+  // pin CHANGES and is skipped only for a pin equal to the base commit's (no base = checked).
+  const skip = run.indexOf('if [ -n "${PINNED_BEFORE}" ] && [ "${PINNED_BEFORE}" = "${COMMIT}" ]; then');
+  assert.ok(skip >= 0 && skip < ancestor && /BASE_SHA: \$\{\{ github\.event\.pull_request\.base\.sha \|\| github\.event\.before \}\}/.test(text),
+    `${f} skips the manifest ancestry check other than for an unchanged pin`);
   const download = run.indexOf('-o "${M}/manifest.yaml" "${URL}"');
   assert.ok(download > ancestor, `${f} downloads the manifest before checking its commit`);
   // The manifest's curls follow no redirect and speak only https (CISO N8).

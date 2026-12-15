@@ -275,6 +275,9 @@ jobs:
       # the values to pin (the head of the manifest's `data` branch) and FAILS, like an
       # upgrade of the Ludusavi pin: agent/README.md, "The manifest pin".
       - name: Check the Ludusavi manifest pin
+        env:
+          # The commit before this change: the pull request's base, or the push's previous head.
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           set -euo pipefail
           M="${RUNNER_TEMP}/manifest"
@@ -298,10 +301,24 @@ jobs:
           # also serves a commit that only exists in a FORK's pull request, so a pin to one
           # would pass the hash check while pointing at a stranger's file. Commits only
           # (no trees, no blobs), so this costs a few megabytes.
-          git init -q "${M}/repo"
-          git -C "${M}/repo" fetch -q --filter=tree:0 https://github.com/mtkennerly/ludusavi-manifest.git data
-          git -C "${M}/repo" merge-base --is-ancestor "${COMMIT}" FETCH_HEAD \
-            || { echo "::error::the manifest pin's commit ${COMMIT} is not on mtkennerly/ludusavi-manifest's data branch"; exit 1; }
+          # Upstream SQUASHES the data branch into one new commit on every update, so a pin
+          # stops being on it the day after it was taken; CI then failed on every run, main
+          # included. The provenance is therefore checked when the pin CHANGES (the pull
+          # request or push that sets it) and not again: an unchanged pin was checked then,
+          # and its SHA-256 below still holds the file. No readable base = check (fail closed).
+          PINNED_BEFORE=""
+          if echo "${BASE_SHA}" | grep -Eq '^[0-9a-f]{40}$' && [ "${BASE_SHA}" != "0000000000000000000000000000000000000000" ] \
+             && git fetch -q --depth=1 origin "${BASE_SHA}" 2>/dev/null; then
+            PINNED_BEFORE="$(git show FETCH_HEAD:agent/ludusavi.json 2>/dev/null | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{process.stdout.write(String(JSON.parse(s).manifest.commit))}catch{}})")"
+          fi
+          if [ -n "${PINNED_BEFORE}" ] && [ "${PINNED_BEFORE}" = "${COMMIT}" ]; then
+            echo "manifest pin unchanged since ${BASE_SHA}: its commit was checked against the data branch when it was pinned"
+          else
+            git init -q "${M}/repo"
+            git -C "${M}/repo" fetch -q --filter=tree:0 https://github.com/mtkennerly/ludusavi-manifest.git data
+            git -C "${M}/repo" merge-base --is-ancestor "${COMMIT}" FETCH_HEAD \
+              || { echo "::error::the manifest pin's commit ${COMMIT} is not on mtkennerly/ludusavi-manifest's data branch"; exit 1; }
+          fi
           # No -L: the pinned URL is the file itself, and a redirect would be somewhere else.
           curl -fsS --proto =https --retry 3 --max-filesize 67108864 -o "${M}/manifest.yaml" "${URL}"
           GOT="$(sha256sum < "${M}/manifest.yaml" | cut -d' ' -f1)"

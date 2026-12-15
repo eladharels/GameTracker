@@ -3074,6 +3074,7 @@ after-exit backups, both settings in the window and the CLI. See agent/PLAN.md "
 AG-6 part 1".
 - [x] Follow-up (Architect N6), done: `Automation/BackupAutomation.cs` over a narrow `IAutomationHost`; AgentService keeps the gate, the loop, the commands and the one backup loop. Was: split the automation orchestration (the passes, the schedule and process bookkeeping, the backoff) out of `AgentService` into its own class.
 - [x] Follow-up (CISO, c07b23d note 1), done agent-side, no server change: a cut-short scheduled pass resumes from the game it stopped on (in memory per period and schedule; a restart starts over). Was: an account with >500 backups AND well over ~120 games whose last backup is older than the newest 500 can spend `saveTransferLimit` on per-game list checks every pass, so games late in the list are never reached. Fix: a server check taking several backup ids at once, or resume a cut-short pass from the game it stopped on.
+- [ ] Follow-up (manifest pin): the agent downloads the pinned manifest from raw.githubusercontent.com at a commit upstream no longer references (the `data` branch is squashed on every update). GitHub still serves it, but nothing guarantees that forever; if it stops, scans and backups fail. Fix: ship the verified manifest inside the installer's payload (about 2.4 MB compressed) and download only when a newer pin is wanted.
 
 **Part 2: built, as the owner's Option B** (an installer and NO auto-update; no signing key
 and no paid code signing, so R6 is superseded; SmartScreen's "Run anyway" once is accepted).
