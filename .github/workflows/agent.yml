@@ -329,6 +329,22 @@ jobs:
           test ! -e "${OUTSIDE}"
           test "$(tr -d '\r' < "${GAME}/slot1/save.dat")" = "level 4"
           test "$(psqlq "select count(*) from save_backups where trigger = 'before_restore'")" = "1"
+          # Refused by the GUARD, by name and naming the outside path: an archive the agent
+          # merely could not read is also unsafe_archive, and would pass the checks above.
+          grep -i "not a save location of this game" "${W}/agent/agent.log" | grep -qi "elsewhere"
+
+          # "Unchanged" protects the saves only while that backup is still on the server: back
+          # the current saves up, delete that backup on the web, restore. The safety backup is
+          # uploaded again instead of being skipped, so the saves the restore replaces exist.
+          "${A[@]}" backup "${KEY}"
+          OUT="$("${A[@]}" backup "${KEY}")"
+          case "${OUT}" in *Unchanged*) ;; *) echo "expected an unchanged backup: ${OUT}"; exit 1 ;; esac
+          LAST="$(psqlq "select id from save_backups where game_key = '${KEY}' order by id desc limit 1")"
+          curl "${WEB[@]}" -X DELETE "http://localhost:3000/api/user/me/backups/${LAST}"
+          CMD2="$(queue_restore "${BID}")"
+          "${A[@]}" run --once
+          test "$(psqlq "select state from agent_commands where id = ${CMD2}")" = "succeeded"
+          test "$(psqlq "select count(*) from save_backups where trigger = 'before_restore'")" = "2"
 
           # Revoking the token stops the agent (exit 3), and it says so.
           psqlq "delete from api_tokens where id = (select token_id from agents where id = ${AID})"

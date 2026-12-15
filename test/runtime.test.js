@@ -446,6 +446,22 @@ check('the Windows agent workflow is GitHub-hosted and checks the Ludusavi pins 
   assert.ok(/trigger = 'before_restore' and b\.created_at < c\.started_at/.test(run),
     `${f} does not check that the safety backup came before the restore started`);
   assert.ok(/= "failed,unsafe_archive"/.test(run), `${f} does not check that a tampered backup is refused`);
+  // ...refused by the GUARD (an unreadable archive is unsafe_archive too), and a safety backup
+  // whose "unchanged" twin was deleted on the web is uploaded again (CISO review of AG-5).
+  assert.ok(/grep -i "not a save location of this game" "\$\{W\}\/agent\/agent\.log"/.test(run),
+    `${f} does not check that the tampered backup was refused by the restore guard`);
+  assert.ok(/trigger = 'before_restore'"\)" = "2"/.test(run),
+    `${f} does not check that a deleted "unchanged" backup is replaced by a new safety backup`);
+  // The real link resolver runs on Windows: the tests that make real junctions are run, not
+  // skipped, by the job's dotnet test (WindowsFact skips only off Windows).
+  assert.ok(/runs-on: windows-latest/.test(fs.readFileSync(path.join(ROOT, '.github/workflows/agent.yml'), 'utf8')));
+  assert.ok(/dotnet test GameTracker\.Agent\.sln/.test(run), `${f} does not run the agent's tests`);
+  const linkTests = fs.readFileSync(path.join(ROOT, 'agent/tests/GameTracker.Agent.Tests/WindowsLinkTests.cs'), 'utf8');
+  for (const name of ['A_junction_inside_the_save_folder_that_leads_outside_is_refused', 'A_dangling_directory_junction_is_refused',
+    'A_dangling_file_symlink_as_the_save_file_is_refused', 'A_profile_folder_that_is_a_junction_is_allowed']) {
+    assert.ok(linkTests.includes(`public void ${name}()`), `WindowsLinkTests.cs lost ${name}`);
+  }
+  assert.ok(/if \(!OperatingSystem\.IsWindows\(\)\) Skip =/.test(linkTests), 'WindowsFact must skip only off Windows');
 });
 
 // The agent window's six accents are the web app's (Architect N7): one product, one set of

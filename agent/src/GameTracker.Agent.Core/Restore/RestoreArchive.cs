@@ -93,18 +93,125 @@ public static partial class RestoreArchive
         if (left != 0) throw Unsafe("a file in the backup is shorter than it says");
     }
 
+    /// <summary>Ludusavi's zip: no registry, and what it REALLY expands to is bounded (CISO
+    /// review of AG-5). .NET's reader stops each entry at the size its header declares, so
+    /// counting through it cannot see a header that understates a deflate entry, while
+    /// Ludusavi's own unzip may write every byte. So the entries' raw data is located from the
+    /// central directory and decompressed HERE, and the real bytes are counted against the
+    /// declared size and the cap.</summary>
     private static void CheckInner(string zipPath)
     {
-        using var zip = ZipFile.OpenRead(zipPath);
-        if (zip.Entries.Count > MaxInnerEntries) throw Unsafe("the backup holds too many files");
-        long total = 0;
-        foreach (var e in zip.Entries)
+        using (var zip = ZipFile.OpenRead(zipPath))
         {
-            var leaf = e.FullName.Replace('\\', '/').TrimEnd('/');
-            leaf = leaf[(leaf.LastIndexOf('/') + 1)..];
-            if (leaf.Equals("registry.yaml", StringComparison.OrdinalIgnoreCase)) throw Unsafe("the backup holds registry entries");
-            if (e.Length < 0 || (total += e.Length) > MaxInnerBytes) throw Unsafe("the backup expands to more than a backup may");
+            if (zip.Entries.Count > MaxInnerEntries) throw Unsafe("the backup holds too many files");
+            foreach (var e in zip.Entries)
+            {
+                var leaf = e.FullName.Replace('\\', '/').TrimEnd('/');
+                leaf = leaf[(leaf.LastIndexOf('/') + 1)..];
+                if (leaf.Equals("registry.yaml", StringComparison.OrdinalIgnoreCase)) throw Unsafe("the backup holds registry entries");
+            }
         }
+        CountRealBytes(zipPath);
+    }
+
+    private static void CountRealBytes(string zipPath)
+    {
+        using var file = new FileStream(zipPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        var (count, cdOffset, cdSize) = EndOfCentralDirectory(file);
+        if (count > MaxInnerEntries) throw Unsafe("the backup holds too many files");
+        if (cdOffset + cdSize > file.Length) throw Unsafe("the backup's save archive is damaged");
+        var cd = new byte[cdSize];
+        file.Position = cdOffset;
+        file.ReadExactly(cd);
+        long declaredTotal = 0;
+        long realTotal = 0;
+        var buffer = new byte[81920];
+        var at = 0;
+        for (var n = 0; n < count; n++)
+        {
+            if (at + 46 > cd.Length || BitConverter.ToUInt32(cd, at) != 0x02014b50) throw Unsafe("the backup's save archive is damaged");
+            var flags = BitConverter.ToUInt16(cd, at + 8);
+            var method = BitConverter.ToUInt16(cd, at + 10);
+            long compressed = BitConverter.ToUInt32(cd, at + 20);
+            long declared = BitConverter.ToUInt32(cd, at + 24);
+            int nameLen = BitConverter.ToUInt16(cd, at + 28), extraLen = BitConverter.ToUInt16(cd, at + 30), commentLen = BitConverter.ToUInt16(cd, at + 32);
+            long local = BitConverter.ToUInt32(cd, at + 42);
+            at += 46 + nameLen + extraLen + commentLen;
+            if ((flags & 1) != 0) throw Unsafe("the backup's save archive is encrypted");
+            if (compressed == 0xFFFFFFFF || declared == 0xFFFFFFFF || local == 0xFFFFFFFF) throw Unsafe("a file in the backup's saves is too large");
+            if ((declaredTotal += declared) > MaxInnerBytes) throw Unsafe("the backup expands to more than a backup may");
+
+            var header = new byte[30];
+            if (local + 30 > file.Length) throw Unsafe("the backup's save archive is damaged");
+            file.Position = local;
+            file.ReadExactly(header);
+            if (BitConverter.ToUInt32(header, 0) != 0x04034b50) throw Unsafe("the backup's save archive is damaged");
+            var data = local + 30 + BitConverter.ToUInt16(header, 26) + BitConverter.ToUInt16(header, 28);
+            if (data + compressed > file.Length) throw Unsafe("the backup's save archive is damaged");
+
+            long real = 0;
+            file.Position = data;
+            using (var raw = new Window(file, compressed))
+            using (Stream input = method switch
+            {
+                0 => raw,
+                8 => new DeflateStream(raw, CompressionMode.Decompress, leaveOpen: true),
+                _ => throw Unsafe("the backup's save archive uses a compression it should not"),
+            })
+            {
+                int read;
+                while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    real += read;
+                    if (real > declared) throw Unsafe("a file in the backup's saves is larger than it says");
+                    if ((realTotal += read) > MaxInnerBytes) throw Unsafe("the backup expands to more than a backup may");
+                }
+            }
+            if (real != declared) throw Unsafe("a file in the backup's saves is shorter than it says");
+        }
+    }
+
+    /// <summary>The entry count, offset and size of the central directory. ZIP64 is refused:
+    /// a save archive never needs 65,535 files or 4 GB in one file.</summary>
+    private static (int Count, long Offset, long Size) EndOfCentralDirectory(FileStream file)
+    {
+        var tail = (int)Math.Min(file.Length, 22 + 65535);
+        var buf = new byte[tail];
+        file.Position = file.Length - tail;
+        file.ReadExactly(buf);
+        for (var i = tail - 22; i >= 0; i--)
+        {
+            if (BitConverter.ToUInt32(buf, i) != 0x06054b50) continue;
+            int count = BitConverter.ToUInt16(buf, i + 10);
+            long size = BitConverter.ToUInt32(buf, i + 12);
+            long offset = BitConverter.ToUInt32(buf, i + 16);
+            if (count == 0xFFFF || size == 0xFFFFFFFF || offset == 0xFFFFFFFF) throw Unsafe("the backup's save archive is too large");
+            return (count, offset, size);
+        }
+        throw Unsafe("the backup's save archive is damaged");
+    }
+
+    /// <summary>Reads at most <c>length</c> bytes from the stream's current position: a deflate
+    /// stream that never ends cannot read past its own entry.</summary>
+    private sealed class Window(Stream inner, long length) : Stream
+    {
+        private long _left = length;
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            if (_left <= 0) return 0;
+            var n = inner.Read(buffer, offset, (int)Math.Min(count, _left));
+            _left -= n;
+            return n;
+        }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
     private static RestoreFailedException Unsafe(string why, Exception? inner = null) =>

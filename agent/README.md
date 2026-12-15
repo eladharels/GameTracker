@@ -147,16 +147,22 @@ So the agent decides what may be written, before anything is:
    names, no `registry.yaml`, sizes capped. The mapping must name the game.
 3. It builds the game's allow-list from the pinned manifest: the game's save locations on
    Windows, with `<home>`, `<winAppData>`, `<base>` and the rest resolved on this PC, and the
-   game's custom folders. Entries `manifest-rules.json` matches are dropped first.
+   game's custom folders. Entries `manifest-rules.json` matches are dropped first, among them
+   every `C:\Users\Public` and `C:\ProgramData` path: a game that keeps its saves there backs
+   up, but the agent will not restore it.
 4. It runs `ludusavi restore --preview` with a config of its own for this restore. Every file
    Ludusavi would write must be inside the allow-list, after junctions and symlinks are
-   followed. Executables, device names, alternate data streams, short names, registry
-   entries, and files of another game all refuse the WHOLE backup (`unsafe_archive`). Nothing
+   followed; a link that leads nowhere is refused. Executables, device names, alternate data
+   streams, short names, registry entries, a save zip whose entries are not the size they
+   claim, and files of another game all refuse the WHOLE backup (`unsafe_archive`). Nothing
    is written.
-5. It backs up the current saves first (`before_restore`). If that fails, nothing is restored.
+5. It backs up the current saves first (`before_restore`). Unchanged saves are skipped only
+   while their last backup is still on the server. If that fails, nothing is restored.
 6. It tells the server the restore is starting (`POST .../commands/{id}/start`). A request the
    web app cancelled before this point is left alone.
-7. It runs `ludusavi restore --force` with the SAME config and staging folder as the preview.
+7. It checks the targets again, links resolved, and refuses if any changed (a folder swapped
+   for a junction meanwhile). Then it runs `ludusavi restore --force` with the SAME config and
+   staging folder as the preview.
 
 A backup made under another Windows profile is redirected to this one. Restoring while the
 game runs can fail on locked files; the agent reports `restore_failed`, so close the game first.

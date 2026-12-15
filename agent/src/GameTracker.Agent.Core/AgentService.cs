@@ -498,7 +498,11 @@ public sealed class AgentService : IDisposable
             game.LastLocalZipSha256 = zipSha;
             // The local backup now matches the saves, so "changed since the last backup" is
             // over for this game until the next scan says otherwise.
-            if (zipSha == game.LastUploadedZipSha256)
+            // Before a restore, "the same as the last upload" is enough only while that upload
+            // is still ON THE SERVER (CISO review of AG-5): the owner may have deleted it, and
+            // the restore is about to overwrite the only other copy.
+            if (zipSha == game.LastUploadedZipSha256
+                && (trigger != SaveTriggers.BeforeRestore || await StillStoredAsync(api, gameKey, game, ct).ConfigureAwait(false)))
             {
                 game.Change = "Same";
                 return Record(state, gameKey, game, new BackupReport(gameKey, BackupOutcome.Unchanged, null), null);
@@ -731,7 +735,18 @@ public sealed class AgentService : IDisposable
                 }
             }
 
-            // 6. The restore: the same config and staging folder the checked preview used.
+            // 6. Checked AGAIN, every target re-resolved, right before the write: the safety
+            //    backup and /start took time, and a folder on the way may have been swapped for
+            //    a junction meanwhile (CISO review). Narrows that window to the moment between
+            //    this check and Ludusavi's own write; it cannot close it.
+            var again = guard.Check(preview, title);
+            if (!again.SetEquals(targets))
+            {
+                throw new RestoreFailedException(CommandErrors.UnsafeArchive,
+                    "This backup was refused, and nothing was restored: the save folders changed while the restore was being prepared.");
+            }
+
+            // 7. The restore: the same config and staging folder the checked preview used.
             var result = await _ludusavi.RestoreAsync(configDir, staging, title, ct).ConfigureAwait(false);
             if (!result.Games.TryGetValue(title, out var restored))
             {
@@ -831,6 +846,13 @@ public sealed class AgentService : IDisposable
         {
             // Left for the next restore's sweep of the folder: nothing in it is a credential.
         }
+    }
+
+    private static async Task<bool> StillStoredAsync(AgentApi api, string gameKey, GameState game, CancellationToken ct)
+    {
+        if (game.LastBackupId is not { } id) return false;
+        var list = await api.ListBackupsAsync(gameKey, ct).ConfigureAwait(false);
+        return list.Any(b => b.Id == id);
     }
 
     private void SweepRestoreWork()

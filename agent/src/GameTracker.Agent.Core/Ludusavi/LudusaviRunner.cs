@@ -56,7 +56,8 @@ public interface ILudusavi
     Task<LudusaviResult> PreviewRestoreAsync(string configDir, string restorePath, string title, CancellationToken ct = default);
 
     /// <summary>Restores <paramref name="title"/>: the SAME config and folder as the preview
-    /// that was checked (PLAN R5: no time-of-check gap).</summary>
+    /// that was checked. The archive cannot change between the two; the folders it writes to
+    /// can, so the agent checks the targets again right before calling this (PLAN R5).</summary>
     Task<LudusaviResult> RestoreAsync(string configDir, string restorePath, string title, CancellationToken ct = default);
 }
 

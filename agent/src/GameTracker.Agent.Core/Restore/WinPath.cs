@@ -9,12 +9,22 @@ namespace GameTracker.Agent.Restore;
 /// </summary>
 public static partial class WinPath
 {
-    /// <summary>R5's list: a restore never writes a file a user could run or Windows would.</summary>
+    /// <summary>R5's list: a restore never writes a file a user could run or Windows would,
+    /// including the shell's own launchers (.url, .scf, .settingcontent-ms ...) and what a game
+    /// or Windows LOADS (.asi plugin loaders, .ocx, .sys, .drv). CISO review of AG-5.</summary>
     public static readonly IReadOnlySet<string> ExecutableExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
-        ".exe", ".dll", ".bat", ".cmd", ".ps1", ".psm1", ".vbs", ".js", ".jse", ".wsf", ".hta",
-        ".lnk", ".scr", ".msi", ".com", ".cpl", ".msc", ".jar", ".reg",
+        ".exe", ".dll", ".bat", ".cmd", ".ps1", ".psm1", ".psd1", ".psc1", ".vbs", ".vbe", ".js", ".jse",
+        ".wsf", ".wsh", ".ws", ".sct", ".hta", ".lnk", ".url", ".website", ".pif", ".scr", ".msi", ".msp",
+        ".mst", ".com", ".cpl", ".msc", ".jar", ".reg", ".inf", ".chm", ".xll", ".gadget", ".scf",
+        ".appref-ms", ".application", ".settingcontent-ms", ".library-ms", ".searchconnector-ms",
+        ".asi", ".ocx", ".sys", ".drv",
     };
+
+    /// <summary>Longer than any save path, and a bound on the allow-list's matching, which
+    /// recurses once per segment (CISO review: a 16k-segment target overflowed the stack).</summary>
+    public const int MaxLength = 1024;
+    public const int MaxSegments = 128;
 
     private static readonly HashSet<string> DeviceNames = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -49,7 +59,7 @@ public static partial class WinPath
     {
         segments = [];
         if (string.IsNullOrEmpty(raw)) return "an empty path";
-        if (raw.Length > 32767) return "a path that is too long";
+        if (raw.Length > MaxLength) return "a path that is too long";
         foreach (var c in raw)
         {
             if (c < 0x20 || c is '<' or '>' or '"' or '|' or '?' or '*' or (char)0x7f) return "a character Windows does not allow in a path";
@@ -68,6 +78,7 @@ public static partial class WinPath
             if (DeviceNames.Contains(stem) || IsNumberedDevice(stem)) return "a device name";
             if (ShortName().IsMatch(seg)) return "a short (8.3) name";
             segments.Add(seg);
+            if (segments.Count > MaxSegments) return "a path that is too deep";
         }
         return null;
     }

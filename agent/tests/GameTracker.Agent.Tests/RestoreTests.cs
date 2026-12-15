@@ -95,6 +95,20 @@ internal static class RestoreFixture
         return ms.ToArray();
     }
 
+    /// <summary>The zip with every entry's uncompressed size rewritten to 10 bytes, in the
+    /// local header and the central directory: a header that lies about what it expands to.</summary>
+    public static byte[] Understated(byte[] zip)
+    {
+        var b = (byte[])zip.Clone();
+        for (var i = 0; i + 30 <= b.Length; i++)
+        {
+            var sig = BitConverter.ToUInt32(b, i);
+            if (sig == 0x04034b50) BitConverter.GetBytes(10u).CopyTo(b, i + 22);
+            else if (sig == 0x02014b50 && i + 28 <= b.Length) BitConverter.GetBytes(10u).CopyTo(b, i + 24);
+        }
+        return b;
+    }
+
     public static string Sha(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
 
     public static LudusaviResult Preview(params string[] paths) => Preview(Title, 0, paths);
@@ -139,6 +153,12 @@ internal sealed class FakeServer
         _backups[id] = (bytes, Json(id, gameKey, bytes, sourceRoot, trigger));
         return id;
     }
+
+    /// <summary>The owner deleted a backup on the web.</summary>
+    public void Delete(long id) => _backups.Remove(id);
+
+    /// <summary>Runs when /start is asked, before it answers (a folder swapped meanwhile).</summary>
+    public Action? OnStart { get; set; }
 
     public IEnumerable<string> Triggers => _backups.Values.Select(b => JsonDocument.Parse(b.Json).RootElement.GetProperty("trigger").GetString()!);
 
@@ -197,6 +217,7 @@ internal sealed class FakeServer
         if (path.EndsWith("/start", StringComparison.Ordinal))
         {
             if (StartFailures.Count > 0) return Problem(StartFailures.Dequeue(), "internal");
+            OnStart?.Invoke();
             return StartStatus == HttpStatusCode.OK
                 ? FakeHandler.Json(HttpStatusCode.OK, """{"id":9,"kind":"restore","state":"claimed","errorCode":null,"startedAt":"2026-12-14T00:00:00Z"}""")
                 : Problem(StartStatus, "not_found");
@@ -559,6 +580,65 @@ public class RestoreServiceTests
     }
 
     [Fact]
+    public async Task Unchanged_saves_are_not_uploaded_again_while_their_backup_is_on_the_server()
+    {
+        using var rig = new Rig();
+        var made = await rig.Service.BackupAsync(rig.Server.Api, RestoreFixture.Key, SaveTriggers.Manual);
+        Assert.Equal(BackupOutcome.Uploaded, made.Outcome);
+        var id = rig.Server.Store(RestoreFixture.Outer());
+
+        var report = await rig.Service.RestoreAsync(rig.Server.Api, id, null, null);
+
+        Assert.Equal(RestoreOutcome.Restored, report.Outcome);
+        Assert.Equal(BackupOutcome.Unchanged, report.SafetyBackup);
+        Assert.DoesNotContain("before_restore", rig.Server.Triggers);
+    }
+
+    [Fact]
+    public async Task Unchanged_saves_whose_backup_was_deleted_are_backed_up_before_the_restore()
+    {
+        // CISO review: the owner deletes the newest backup, then restores an older one. The
+        // saves equal the deleted upload, and the restore is about to overwrite the only copy.
+        using var rig = new Rig();
+        var made = await rig.Service.BackupAsync(rig.Server.Api, RestoreFixture.Key, SaveTriggers.Manual);
+        rig.Server.Delete(made.Backup!.Id);
+        var id = rig.Server.Store(RestoreFixture.Outer());
+
+        var report = await rig.Service.RestoreAsync(rig.Server.Api, id, null, null);
+
+        Assert.Equal(RestoreOutcome.Restored, report.Outcome);
+        Assert.Equal(BackupOutcome.Uploaded, report.SafetyBackup);
+        Assert.Contains("before_restore", rig.Server.Triggers);
+    }
+
+    [Fact]
+    public async Task A_folder_swapped_for_a_junction_after_the_check_is_caught_before_the_write()
+    {
+        using var rig = new Rig();
+        var id = rig.Server.Store(RestoreFixture.Outer());
+        // The safety backup and /start take time; meanwhile the save folder becomes a junction.
+        rig.Server.OnStart = () => rig.Resolver.Links[@"C:\Users\bob\AppData\Roaming\EldenRing"] = @"C:\Users\bob\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup";
+
+        var result = await rig.Service.ExecuteAsync(rig.Server.Api, new AgentCommand(9, "restore", id, RestoreFixture.Key));
+
+        Assert.Equal(new CommandResult("failed", CommandErrors.UnsafeArchive), result);
+        Assert.DoesNotContain(rig.Ludusavi.Restores, r => !r.Preview);
+        Assert.Contains(rig.Server.Events, e => e.EndsWith("/start", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_save_file_whose_header_understates_its_size_is_refused()
+    {
+        using var rig = new Rig();
+        var id = rig.Server.Store(RestoreFixture.Outer(inner: RestoreFixture.Understated(RestoreFixture.InnerZip(new string('x', 200_000)))));
+
+        var result = await rig.Service.ExecuteAsync(rig.Server.Api, new AgentCommand(9, "restore", id, RestoreFixture.Key));
+
+        Assert.Equal(new CommandResult("failed", CommandErrors.UnsafeArchive), result);
+        Assert.Empty(rig.Ludusavi.Restores);
+    }
+
+    [Fact]
     public async Task A_junction_under_the_save_folder_that_leads_elsewhere_is_refused()
     {
         using var rig = new Rig();
@@ -714,6 +794,14 @@ public class RestoreGuardTests
     [InlineData(".msc")]
     [InlineData(".jar")]
     [InlineData(".reg")]
+    [InlineData(".url")]
+    [InlineData(".scf")]
+    [InlineData(".settingcontent-ms")]
+    [InlineData(".asi")]
+    [InlineData(".ocx")]
+    [InlineData(".sys")]
+    [InlineData(".vbe")]
+    [InlineData(".appref-ms")]
     public void Executables_are_refused_even_inside_the_save_folder(string ext)
     {
         var why = Refusal($"C:/Users/bob/AppData/Roaming/EldenRing/1/payload{ext}");
@@ -835,6 +923,19 @@ public class WinPathTests
     [InlineData(@"C:\a", @"C:\a", true)]
     public void Is_under_is_on_a_segment_boundary(string path, string folder, bool under) =>
         Assert.Equal(under, WinPath.IsUnder(path, folder));
+
+    [Fact]
+    public void A_path_too_long_or_too_deep_is_refused_before_anything_matches_it()
+    {
+        // 16k segments once overflowed the allow-list's recursive match (CISO review).
+        var deep = "C:/Users/bob/AppData/Roaming/EldenRing/" + string.Join('/', Enumerable.Repeat("a", 200));
+        Assert.False(WinPath.TryNormalise(deep, out _, out var why));
+        Assert.Contains("too deep", why, StringComparison.Ordinal);
+        var huge = "C:/Users/bob/AppData/Roaming/EldenRing/" + string.Join('/', Enumerable.Repeat("a", 16_000));
+        Assert.False(WinPath.TryNormalise(huge, out _, out why));
+        Assert.Contains("too long", why, StringComparison.Ordinal);
+        Assert.True(WinPath.TryNormalise("C:/" + string.Join('/', Enumerable.Repeat("abc", 100)), out _, out _));
+    }
 }
 
 public class RestoreConfigTests

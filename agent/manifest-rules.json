@@ -46,6 +46,16 @@
       "regex": "^<(home|winAppData|winLocalAppData|winDocuments|winPublic|winProgramData)>(/?$|/([*?]+|<storeUserId>|<osUserName>)(/|$))"
     },
     {
+      "id": "shared-folder",
+      "why": "<winPublic> and <winProgramData> are writable by every user of the PC: another user can swap a folder there for a junction between the check and the write (CISO review of AG-5). Such saves are backed up, never restored.",
+      "regex": "^<(winPublic|winProgramData)>(/|$)"
+    },
+    {
+      "id": "whole-install-folder",
+      "why": "Nothing but wildcards after the game's install folder (<base>/**/*.*, <base>/********): every file of the game, its programs and plugin loaders included.",
+      "regex": "^(<base>|<root>/<game>)(/[*?.]*)*/?$"
+    },
+    {
       "id": "whole-root",
       "why": "No literal folder after a library root: every game installed there.",
       "regex": "^<root>(/?$|/([*?]+|<storeUserId>|<osUserName>)(/|$))"
@@ -89,7 +99,13 @@
       "<winAppData>/Microsoft/Windows/Start Menu/Programs/Startup",
       "<winAppData>/Microsoft/Protect",
       "<home>/AppData/Roaming/Microsoft/Windows/Start Menu/x",
-      "<winAppData>/Game/x:stream"
+      "<winAppData>/Game/x:stream",
+      "<winPublic>/Documents/X",
+      "<winProgramData>/X/Saves",
+      "<base>",
+      "<base>/**/*.*",
+      "<base>/********",
+      "<root>/<game>/**"
     ],
     "keep": [
       "<winAppData>/EldenRing/<storeUserId>",
@@ -102,8 +118,8 @@
       "<winLocalAppData>/Microsoft Games/Hearts",
       "<winLocalAppData>/Microsoft/Halo 2/Saved Games",
       "<winAppData>/[ New Reality Games ] - [ Data Hacker ]/Saves",
-      "<winPublic>/Documents/X",
-      "<winProgramData>/X/Saves"
+      "<base>/**/*.sav",
+      "<root>/<game>/Saves/*"
     ]
   }
 }
