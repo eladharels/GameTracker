@@ -81,6 +81,8 @@ internal sealed partial class App : Application, IDisposable
         vm.Rendered += () => _tray.Show(vm.Level, vm.Tooltip, vm.TrayStatus);
         _tray.Show(vm.Level, vm.Tooltip, vm.TrayStatus);
         _tray.Visible = true;
+        // A restore the web app asked for is news on this PC even with the window closed (AG-5).
+        _service.Notice += (title, text) => Dispatcher.BeginInvoke(() => _tray?.Balloon(title, text));
         // Once per computer, not once per start: it is a hint, not news.
         _window.HiddenToTray += () =>
         {
@@ -248,5 +250,37 @@ internal sealed partial class App : Application, IDisposable
         public bool Confirm(string title, string message) =>
             MessageBox.Show(owner()!, message, title, MessageBoxButton.OKCancel, MessageBoxImage.Question, MessageBoxResult.Cancel)
                 == MessageBoxResult.OK;
+
+        /// <summary>A small modal list: the prompt, the choices, OK and Cancel. Built in code
+        /// (no bindings) and styled by the application's implicit styles.</summary>
+        public int? PickOne(string title, string prompt, System.Collections.Generic.IReadOnlyList<string> choices, string okLabel)
+        {
+            var list = new System.Windows.Controls.ListBox { MinHeight = 160, MaxHeight = 320, Margin = new Thickness(0, 8, 0, 12) };
+            System.Windows.Automation.AutomationProperties.SetName(list, prompt);
+            foreach (var c in choices) list.Items.Add(c);
+            list.SelectedIndex = 0;
+            var ok = new System.Windows.Controls.Button { Content = okLabel, IsDefault = true, Margin = new Thickness(0, 0, 10, 0), MinWidth = 96 };
+            if (TryFindResource("PrimaryButton") is Style primary) ok.Style = primary;
+            var cancel = new System.Windows.Controls.Button { Content = "Cancel", IsCancel = true, MinWidth = 96 };
+            var buttons = new System.Windows.Controls.StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+            buttons.Children.Add(ok);
+            buttons.Children.Add(cancel);
+            var panel = new System.Windows.Controls.StackPanel { Margin = new Thickness(16) };
+            panel.Children.Add(new System.Windows.Controls.TextBlock { Text = prompt, TextWrapping = TextWrapping.Wrap });
+            panel.Children.Add(list);
+            panel.Children.Add(buttons);
+            var dialog = new System.Windows.Window
+            {
+                Title = title, Content = panel, Owner = owner(), Width = 520, SizeToContent = SizeToContent.Height,
+                WindowStartupLocation = WindowStartupLocation.CenterOwner, ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false,
+            };
+            if (TryFindResource("Surface0") is System.Windows.Media.Brush bg) dialog.Background = bg;
+            ok.Click += (_, _) => dialog.DialogResult = list.SelectedIndex >= 0;
+            list.MouseDoubleClick += (_, _) => { if (list.SelectedIndex >= 0) dialog.DialogResult = true; };
+            dialog.Loaded += (_, _) => list.Focus();
+            return dialog.ShowDialog() == true ? list.SelectedIndex : null;
+        }
+
+        private static object? TryFindResource(string key) => Application.Current?.TryFindResource(key);
     }
 }

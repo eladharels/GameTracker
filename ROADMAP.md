@@ -49,11 +49,11 @@ Severity: **P0** means fix first. After that, sections are ordered by impact.
 | FE — Frontend | 24 | 24 |
 | UP — Tidying & upkeep | 26 | 25 |
 | REV — Review, 2026-12 | 14 | 14 |
-| AG — Game-save agent | 7 | 3 |
-| **Total** | **110** | **104** |
+| AG — Game-save agent | 7 | 4 |
+| **Total** | **110** | **105** |
 
 AG-2b and AG-3 are built, shipped and deployed (PRs #36 to #40), and stay open only for the
-follow-ups listed under them. AG-5 and AG-6 are not started.
+follow-ups listed under them. AG-5 (restore) is built; AG-6 is not started.
 
 ---
 
@@ -2942,7 +2942,71 @@ in the plan.
   coded white now uses the token. `test/runtime.test.js` computes all eighteen ratios from
   App.css and App.jsx, and refuses a literal white on an accent fill.
 
-### [ ] AG-5 Restore: local, and from the web only while the agent is online
+### [x] AG-5 Restore: local, and from the web only while the agent is online
+**Done.** Every item below is addressed:
+- **Server:** migration 012 adds `agent_commands.started_at`. The computer calls
+  `POST /api/v2/agent/commands/:id/start` before it replaces anything. From then on, cancel
+  answers 409, and deleting a backup whose restore has started answers 409 too (Architect
+  review: migration 011's trigger would otherwise record a restore that ran as
+  `backup_deleted`). Exactly one of cancel, delete and start wins on the row. `start` is
+  refused 20 min after the claim, so a restore that ran always has time to report. Queuing a restore notifies the owner on every channel
+  (`notifications.notifyRemoteRestore`: bidi and zero-width characters are stripped; it never
+  blocks the queue).
+- **Web:** `RestorePanel.jsx`, inline in the game dialog's Save backups list. You choose an
+  online computer, read the server's summary (the one "are you sure?", R9) and re-enter the
+  password (R4).
+- **Agent:**
+  - It downloads the backup into a private folder and checks its hash and size.
+  - It unpacks the outer archive under limits: `mapping.yaml` plus one zip, no registry, and
+    the mapping must name the game.
+  - It builds an allow-list from the PARSED pinned manifest (`agent/manifest-rules.json`
+    decides which locations are never writable, junctions are resolved) and checks
+    `restore --preview` against it.
+  - Then it takes a `before_restore` safety backup, calls `/start`, and runs
+    `restore --force` with the same config.
+  - Any refusal is `unsafe_archive`, and nothing is written.
+  - Library roots are escaped globs.
+  - Local restore is `gt-agent restore <id>` or the window's Games tab (no `/start`).
+- **CI:**
+  - `agent.yml` restores end to end through the web route (cookie, CSRF, password). It asserts
+    the save came back, that the safety backup was stored before `started_at`, and that a
+    tampered backup is refused.
+  - `agent/ci/audit-manifest.js` reports the pinned manifest's contents on every run, so on
+    every pin move. It is a REPORT: the agent's drop is the enforcement, and a pin move is a
+    reviewed PR.
+- **Residual risks, recorded:**
+  - The gap between `SecondaryManifests` and Ludusavi's own search (only something writing
+    into an install folder at that moment can use it).
+  - No detection of a running game: a locked file fails as `restore_failed`, and both
+    confirmations say to close the game first.
+  - Registry backups are refused rather than checked (a follow-up, if anyone needs them).
+  - CISO review fixes: dangling and unfollowable links refused, tested on real junctions on
+    Windows (B1); a safety backup is never skipped when its predecessor was deleted (B2);
+    targets re-checked right before the write (N1); more code-running extensions refused
+    (N2); shared folders and whole install folders never restored (N4); zip entries counted,
+    not trusted (N5); length and depth caps (N6); a backup deleted during its started
+    restore is a 409 (N3); every format character stripped from the notice (N7).
+  - A same-user process can still swap a folder between the second check and Ludusavi's
+    write; it could write that folder directly anyway.
+  - About 190 games keep saves in Public or ProgramData: they back up, but are not restored.
+  - A backup with more than 65,535 files (ZIP64) cannot be restored.
+  - The safety step checks once that the newest backup is still on the server. If the owner
+    deletes it in the seconds to minutes before the restore finishes, the replaced saves have
+    no copy on the server. Only the owner's own session can do that (CISO re-review note);
+    a follow-up could refuse deleting a game's newest backup while a started restore of that
+    game is open.
+  - A ROLLBACK to the release before 012 keeps the column, but that release's `cancel()`
+    ignores `started_at`: during that window it can cancel a started restore, recording a run
+    restore as cancelled (the old behaviour). A new agent on an old server fails safe: `/start`
+    is a 404 there, so it replaces nothing.
+  - A restore finds its backup in the newest 500 of the game's list (`MAX_LIST`); an older one
+    reads as "no longer on the server". A single-backup read (`GET /agent/backups/{id}`) would
+    need a spec operation first.
+  - The Computers page repeats the server's "cancellable" rule (pending, or claimed and not
+    started) to hide the button; the server stays authoritative (409). If the rule changes,
+    expose it from the server instead of editing two copies.
+
+The original notes:
 - From the AG-3 follow-ups review (CISO B1): the restore allow-list comes from PARSING the
   pinned `manifest.yaml` (the agent's own copy, hash-checked), never from Ludusavi's view of
   it, and never from a secondary `.ludusavi.yaml`, which the agent already refuses to run

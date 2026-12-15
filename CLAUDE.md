@@ -203,7 +203,12 @@ GameTracker/
 │   │                               #   once, from a closed set of error codes. Unclaimed for 5
 │   │                               #   min reads `expired`, claimed for 30 `timeout`.
 │   │                               #   cancel() lets the OWNER fail an open one (`cancelled`);
-│   │                               #   the computer's late result is then a 404.
+│   │                               #   the computer's late result is then a 404. start() (AG-5)
+│   │                               #   is the computer saying it is about to change files:
+│   │                               #   it sets started_at, and from then cancel() is a
+│   │                               #   conflict. Exactly one of the two wins on the row.
+│   │                               #   Queuing a restore notifies the owner on every channel
+│   │                               #   (notifications.notifyRemoteRestore; never blocks it)
 │   │                               #   restoreSummary() is the web's "are you sure?" (R9: no
 │   │                               #   confirmation on the PC)
 │   ├── session.js                  # The BROWSER session (SEC-14): issue/verify the 12h JWT,
@@ -403,7 +408,8 @@ GameTracker/
 │   └── v1-shapes.js                # The published v1 key sets, ONE copy shared by the pins,
 │                                   #   the Android gate and library-shape.test.js
 ├── schema-migrate.js               # Ordered transactional migration runner (fatal on error)
-├── migrations/                     # Numbered .sql schema migrations. 011 makes a
+├── migrations/                     # Numbered .sql schema migrations. 012 adds
+│                                   #   agent_commands.started_at (AG-5). 011 makes a
 │                                   #   finished restore outlive its backup (SET NULL +
 │                                   #   a trigger failing OPEN restores). 010 adds
 │                                   #   agent_commands. 009 adds save_backups
@@ -460,7 +466,12 @@ GameTracker/
 │                                   #   and drives the real gt-agent: pair, scan (Ludusavi must
 │                                   #   find the custom game's saves), backup, an
 │                                   #   unchanged re-backup, a two-chunk backup checked from the
-│                                   #   stored blob, a queued rescan, a revoked token (exit 3).
+│                                   #   stored blob, a queued rescan, a revoked token (exit 3),
+│                                   #   and a RESTORE queued through the web route (cookie, CSRF,
+│                                   #   password): the save comes back, the safety backup
+│                                   #   predates started_at, a tampered backup is unsafe_archive.
+│                                   #   The pin step also runs the manifest AUDIT on the verified
+│                                   #   file: a report, not a gate (the agent's drop enforces).
 │                                   #   The manifest pin: commit on the official `data` branch
 │                                   #   (checked first), then the hash; no redirects, https only
 ├── .github/scripts/
@@ -543,6 +554,8 @@ GameTracker/
 │   │   │   ├── AccountPage.jsx         #   My Account: channels, reminders, API tokens
 │   │   │   └── ComputersPage.jsx       #   paired computers, their games, requests (AG-4)
 │   │   ├── agentText.js            # The Computers page's words: sizes, "ago", request states
+│   │   ├── RestorePanel.jsx        # AG-5: the inline "restore this backup?" in the game dialog.
+│   │   │                           #   The server's restore-summary is the ONLY confirmation (R9)
 │   │   ├── *.test.jsx              # COMPONENT tests: Vitest + jsdom + Testing Library
 │   │   │                           #   (`cd frontend && npm test`, run by frontend-quality).
 │   │   │                           #   They replace test/runtime.test.js's source-text shape
@@ -603,7 +616,27 @@ GameTracker/
 │   │                               #   Ludusavi/ILudusavi (the seam the tests stub),
 │   │                               #   ManifestStore (the pinned manifest: hash-checked, HELD
 │   │                               #   open for the run), SecondaryManifests (finds a planted
-│   │                               #   .ludusavi.yaml and stops every run). FileLog: agent.log,
+│   │                               #   .ludusavi.yaml and stops every run). Restore/ (AG-5):
+│   │                               #   Ludusavi does not confine a restore, so the agent unpacks
+│   │                               #   the outer archive itself, builds an allow-list from the
+│   │                               #   PARSED pinned manifest (placeholders resolved, junctions
+│   │                               #   followed), checks `restore --preview` against it, takes a
+│   │                               #   `before_restore` safety backup, calls /start, then runs
+│   │                               #   `restore --force` with the SAME config and staging. Any
+│   │                               #   refusal is `unsafe_archive`, nothing written.
+│   │                               #   agent/manifest-rules.json is the ONE rule for which
+│   │                               #   manifest locations a restore may never write; the agent
+│   │                               #   embeds it, ci/audit-manifest.js reports what it drops.
+│   │                               #   A restore also refuses: a link on the way to a target
+│   │                               #   that leads nowhere or cannot be followed; a save zip
+│   │                               #   whose entries are not the size they claim (the agent
+│   │                               #   counts them itself), ZIP64 or encrypted; any
+│   │                               #   <winPublic>/<winProgramData> or whole-install-folder
+│   │                               #   target. Targets are checked twice: at the preview and,
+│   │                               #   links resolved, right before `restore --force`. The
+│   │                               #   safety backup skips unchanged saves only while their
+│   │                               #   last backup is still on the server
+│   │                               #   FileLog: agent.log,
 │   │                               #   1 MB + one rotation, tokens/cookies/JWTs masked
 │   ├── src/GameTracker.Agent.Cli   # gt-agent: a thin host. Exit 0 ok, 1 failed, 2 usage, 3 not paired
 │   ├── src/GameTracker.Agent.Window # GameTrackerAgent.exe: WPF window + tray over AgentRuntime.
@@ -637,7 +670,7 @@ GameTracker/
 │                                   #   node:18-slim /health answered 200 while EVERY MCP
 │                                   #   call returned -32700 for a full deploy cycle
 ├── openapi/
-│   └── gametracker-v2.yaml         # The v2 contract, OpenAPI 3.1, 45 operations, ALL of them
+│   └── gametracker-v2.yaml         # The v2 contract, OpenAPI 3.1, 46 operations, ALL of them
 │                                   #   now live (`x-implemented: true`). It is the SOURCE for
 │                                   #   the routes, not a description of them: the drift gate in
 │                                   #   api-surface.test.js fails if an operation is marked
@@ -709,7 +742,7 @@ GameTracker/
 >
 > The spec is the SOURCE: an operation marked `x-implemented: true` in
 > `openapi/gametracker-v2.yaml` must exist on the router, and every v2 route must be such an
-> operation. Both directions are enforced. All 45 are now implemented, so the practical
+> operation. Both directions are enforced. All 46 are now implemented, so the practical
 > effect is that a NEW v2 route requires a spec change first.
 >
 > **`requireAdminScope` is repeated per admin route, never applied with a path-scoped
@@ -736,7 +769,7 @@ GameTracker/
 > it would silently demote a game already in the library on every re-add.
 
 > **Every new route must be added to `test/api-surface.test.js`.** It walks the live Express
-> router and asserts the authorization tier of all 107 routes — public / auth / browser-session /
+> router and asserts the authorization tier of all 108 routes — public / auth / browser-session /
 > owner-or-admin / admin / self-only / pat / pat-library / pat-agent / pat-admin — derived from the middleware chain, not from the path. CI
 > fails on a route that is not in the inventory, on a tier that changed, and on any
 > unauthenticated route outside the two-item allowlist (`GET /api/health`,
@@ -922,6 +955,7 @@ GameTracker/
 | `backup_id` | FK `save_backups` **ON DELETE SET NULL** (migration 011): a FINISHED restore keeps its history row. An unfinished restore naming the backup is failed by a BEFORE DELETE trigger on `save_backups` (`backup_deleted`, or the `expired`/`timeout` it already read as), so even the previous release never delivers a restore with no backup. The CHECK allows a NULL only on a finished restore |
 | `user_id`, `agent_id` | Both cascade: unpairing or deleting the account drops its commands |
 | `state` | `pending` → `claimed` (by a heartbeat) → `succeeded` / `failed`. `expires_at` (5 min) bounds `pending`; a claim older than 30 min reads as `timeout`. Neither is written back: `commandView` folds them on read |
+| `started_at` | Migration 012 (AG-5). Set by `POST /api/v2/agent/commands/:id/start`, which a computer sends before it replaces any file. A started command cannot be cancelled (a 409 `{error}`), and its backup cannot be deleted while it runs (`commands.refuseDeletingRunningRestore`, called inside `saves.deleteForOwner`'s transaction, 409), so a restore recorded as cancelled or `backup_deleted` never touched the saves. `start` is refused 20 min after the claim (`START_DEADLINE_MS`), leaving a granted start at least 10 min to report before `timeout`. `startedAt` joined the v1 command view: `/api/user/me/commands` and the cancel route are browser-session routes whose only client is the SPA, so this added field breaks no client (pinned in api-contract) |
 | `error_code` | CHECK `^[a-z_]{1,40}$`; from the agent, the service accepts only `commands.ERROR_CODES`. The server writes its own: `cancelled` (the owner), `backup_deleted` (the trigger); `expired`/`timeout` are folded on read (`SERVER_ERROR_CODES`) |
 
 ### `user_shares`
@@ -1190,7 +1224,12 @@ The `resolveApiKey(envName)` helper checks `settings.json → apikeys` first, th
   atomically so it is delivered once; the computer answers on
   `POST /api/v2/agent/commands/:commandId/result` (`pat-agent`), as its OWN token's computer.
   The owner withdraws an open one with `POST /api/user/me/commands/:commandId/cancel`
-  (browser-session); a claimed one may still run on the computer, and the page says so
+  (browser-session) until the computer STARTS it: before replacing anything the agent calls
+  `POST /api/v2/agent/commands/:commandId/start` (`pat-agent`), after which cancel is a
+  409 (AG-5). The web's restore is an inline panel in the game dialog's Save backups list
+  (`frontend/src/RestorePanel.jsx`): an online computer, the server's summary, the password.
+  Queuing a restore notifies the owner on every configured channel, so a stolen session
+  cannot restore silently
 - **CORS**: deny-by-default allowlist via `CORS_ORIGINS` (same-origin app needs none)
 - **Security headers**: X-Frame-Options, X-Content-Type-Options, X-XSS-Protection, Referrer-Policy from the Node app; CSP + Permissions-Policy from `frontend/nginx.conf`. **HSTS is not set anywhere in this repo** — it belongs on the TLS-terminating edge proxy.
 - **Root user**: seeded from `ROOT_PASSWORD`, else a random password printed once at first boot (no hardcoded default; existing DBs keep their current root password)

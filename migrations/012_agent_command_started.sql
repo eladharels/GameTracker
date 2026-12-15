@@ -1,0 +1,12 @@
+-- When the computer STARTED the destructive part of a command (ROADMAP AG-5).
+--
+-- A claimed command could be cancelled from the web while the computer was already running
+-- it, and a cancelled restore that did overwrite saves was then recorded as "Cancelled"
+-- (Architect, PR #42). Now the agent asks the server for permission right before it
+-- replaces anything (POST /api/v2/agent/commands/{id}/start), which sets started_at; a
+-- cancel refuses a started command, and a start refuses a cancelled one. Exactly one of
+-- the two wins, on the row lock.
+--
+-- A nullable column, not a new `state` value, so the previous release keeps running on this
+-- schema: it never reads or writes the column, and none of its CHECKs change.
+ALTER TABLE agent_commands ADD COLUMN IF NOT EXISTS started_at TIMESTAMPTZ;

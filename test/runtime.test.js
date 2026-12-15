@@ -432,6 +432,36 @@ check('the Windows agent workflow is GitHub-hosted and checks the Ludusavi pins 
   // Ludusavi itself found the custom game's saves end to end (Architect B2).
   assert.ok(/select has_saves from agent_games where game_key = '\$\{KEY\}'"\)" = "t"/.test(run),
     `${f} does not check that Ludusavi found the custom game's saves`);
+  // AG-5: the restore rules are audited against the pinned manifest on every run, on the
+  // checksum-verified file (after the hash check, before it is deleted). A report, not a
+  // gate: the agent's drop is the enforcement, and a pin move is a reviewed change.
+  const audit = run.indexOf('node agent/ci/audit-manifest.js "${M}/manifest.yaml"');
+  const hashCheck = run.indexOf('does not match agent/ludusavi.json manifest.sha256');
+  assert.ok(hashCheck >= 0 && audit > hashCheck, `${f} does not audit the manifest after checking its hash`);
+  assert.ok(run.indexOf('rm -rf "${M}"', hashCheck) > audit, `${f} deletes the manifest before auditing it`);
+  assert.ok(fs.existsSync(path.join(ROOT, 'agent/ci/audit-manifest.js')), 'agent/ci/audit-manifest.js is missing');
+  // AG-5 end to end: a restore queued from the web restores the save, after a safety backup
+  // stored BEFORE the command started, and a tampered backup is refused by name.
+  assert.ok(/"\$\{GAME\}\/slot1\/save\.dat"\)" = "level 4"/.test(run), `${f} does not check that a restore restored the save`);
+  assert.ok(/trigger = 'before_restore' and b\.created_at < c\.started_at/.test(run),
+    `${f} does not check that the safety backup came before the restore started`);
+  assert.ok(/= "failed,unsafe_archive"/.test(run), `${f} does not check that a tampered backup is refused`);
+  // ...refused by the GUARD (an unreadable archive is unsafe_archive too), and a safety backup
+  // whose "unchanged" twin was deleted on the web is uploaded again (CISO review of AG-5).
+  assert.ok(/grep -i "not a save location of this game" "\$\{W\}\/agent\/agent\.log"/.test(run),
+    `${f} does not check that the tampered backup was refused by the restore guard`);
+  assert.ok(/trigger = 'before_restore'"\)" = "2"/.test(run),
+    `${f} does not check that a deleted "unchanged" backup is replaced by a new safety backup`);
+  // The real link resolver runs on Windows: the tests that make real junctions are run, not
+  // skipped, by the job's dotnet test (WindowsFact skips only off Windows).
+  assert.ok(/runs-on: windows-latest/.test(fs.readFileSync(path.join(ROOT, '.github/workflows/agent.yml'), 'utf8')));
+  assert.ok(/dotnet test GameTracker\.Agent\.sln/.test(run), `${f} does not run the agent's tests`);
+  const linkTests = fs.readFileSync(path.join(ROOT, 'agent/tests/GameTracker.Agent.Tests/WindowsLinkTests.cs'), 'utf8');
+  for (const name of ['A_junction_inside_the_save_folder_that_leads_outside_is_refused', 'A_dangling_directory_junction_is_refused',
+    'A_dangling_file_symlink_as_the_save_file_is_refused', 'A_profile_folder_that_is_a_junction_is_allowed']) {
+    assert.ok(linkTests.includes(`public void ${name}()`), `WindowsLinkTests.cs lost ${name}`);
+  }
+  assert.ok(/if \(!OperatingSystem\.IsWindows\(\)\) Skip =/.test(linkTests), 'WindowsFact must skip only off Windows');
 });
 
 // The agent window's six accents are the web app's (Architect N7): one product, one set of
@@ -2222,6 +2252,21 @@ check('text on a filled accent surface passes WCAG AA on every preset, at rest, 
         `${path.relative(ROOT, f)}: an inline accent fill does not use var(--color-accent-contrast): ${m[1].slice(0, 120)}`);
     }
   }
+});
+
+check('the Windows agent sends exactly the server\'s ERROR_CODES (AG-5 Architect review)', () => {
+  // A code the server does not accept is a 400 on the report, which the agent neither retries
+  // nor treats as "no longer open": the command would sit unanswered until it timed out.
+  const commands = require('../services/commands');
+  const src = fs.readFileSync(path.join(ROOT, 'agent/src/GameTracker.Agent.Core/Api/Models.cs'), 'utf8');
+  const block = src.match(/public static class CommandErrors\s*\{([\s\S]*?)\n\}/)?.[1] ?? '';
+  const consts = [...block.matchAll(/public const string (\w+) = "([a-z_]+)";/g)];
+  assert.ok(consts.length >= 5, 'CommandErrors not found in Models.cs');
+  const agentCodes = consts.map((m) => m[2]).sort();
+  assert.deepStrictEqual(agentCodes, [...commands.ERROR_CODES].sort());
+  const all = block.match(/All\s*=\s*\[([\s\S]*?)\]/)?.[1] ?? '';
+  const listed = all.split(',').map((x) => x.trim()).filter(Boolean).sort();
+  assert.deepStrictEqual(listed, consts.map((m) => m[1]).sort(), 'CommandErrors.All must list every constant');
 });
 
 check('command error codes: the agent cannot send a server code, every code has words, the migration uses only server codes (Architect)', () => {

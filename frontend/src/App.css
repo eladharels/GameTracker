@@ -7242,6 +7242,38 @@ p.computer-muted { margin: 0; }
 .gdm-saves-btn--danger { color: var(--color-danger-hover); border-color: color-mix(in srgb, var(--color-danger) 60%, transparent); }
 .gdm-saves-btn--danger:hover { border-color: var(--color-danger); background: color-mix(in srgb, var(--color-danger) 14%, transparent); }
 .gdm-saves-error { margin: 0.5rem 0 0; color: var(--color-danger-hover); font-size: 0.85rem; }
+.gdm-saves-item { flex-wrap: wrap; }
+.gdm-saves-actions { display: flex; gap: 0.5rem; flex: none; }
+.gdm-saves-notice { margin: 0.5rem 0 0; color: var(--color-fg); font-size: 0.85rem; }
+/* AG-5: the inline restore panel. The list drops its scroll cap while it is open, so the
+   password field and the buttons are never inside a 220px scroller. */
+.gdm-saves-list--open { max-height: none; overflow: visible; }
+.gdm-restore { text-align: left; flex: 1 1 100%; margin: 0.25rem 0 0.25rem; padding: 0.85rem; border: 1px solid color-mix(in srgb, var(--color-danger) 45%, var(--color-border)); border-radius: 10px; background: var(--color-bg-muted); display: flex; flex-direction: column; gap: 0.65rem; font-size: 0.88rem; }
+.gdm-restore h4 { margin: 0; font-size: 0.95rem; }
+.gdm-restore h4:focus { outline: none; }
+.gdm-restore h4:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+.gdm-restore p, .gdm-restore ul { margin: 0; }
+.gdm-restore ul { padding-left: 1.1rem; color: var(--color-fg); display: flex; flex-direction: column; gap: 0.2rem; }
+.gdm-restore-computers { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.3rem; }
+.gdm-restore-computers legend { padding: 0; margin-bottom: 0.3rem; color: var(--color-fg-muted); }
+.gdm-restore-computer { display: flex; align-items: center; gap: 0.5rem; min-height: 44px; padding: 0 0.6rem; border: 1px solid var(--color-border); border-radius: 8px; cursor: pointer; }
+.gdm-restore-computer:has(input:checked) { border-color: var(--color-accent); }
+.gdm-restore-computer:has(input:focus-visible) { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+.gdm-restore-computer input { accent-color: var(--color-accent); margin: 0; }
+.gdm-restore-computer--offline { cursor: not-allowed; color: var(--color-fg-muted); }
+.gdm-restore-state { margin-left: auto; font-size: 0.8rem; color: var(--color-fg-muted); }
+.gdm-restore-warn { color: var(--color-status-backlog); }
+.gdm-restore-password { display: flex; flex-direction: column; gap: 0.3rem; }
+.gdm-restore-password .ent-input { min-height: 44px; }
+.gdm-restore .gdm-saves-btn { min-height: 44px; }
+/* Never display:none: a hidden live region is not in the accessibility tree, and a message
+   shown and filled in one render is skipped by some screen readers. Just cancel the gap. */
+.gdm-restore-status:empty { margin-top: -0.65rem; }
+.gdm-restore .gdm-saves-error .gdm-saves-btn { margin-left: 0.4rem; }
+/* The row's Restore…/Delete… (and Keep) sit side by side: full tap targets on touch. */
+@media (max-width: 768px), (pointer: coarse) {
+  .gdm-saves-btn { min-height: 44px; }
+}
 
 /* ==========================================================================
    PRESS on filled accent buttons (UI/UX, follow-ups PR). Hover brightens to

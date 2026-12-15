@@ -128,7 +128,9 @@ internal sealed class StubLudusavi : Ludusavi.ILudusavi
             var dir = System.IO.Path.Combine(backupPath, "g-" + Math.Abs(title.GetHashCode(StringComparison.Ordinal)));
             Directory.CreateDirectory(dir);
             File.WriteAllText(System.IO.Path.Combine(dir, "mapping.yaml"), $"name: \"{title}\"\n");
-            File.WriteAllText(System.IO.Path.Combine(dir, "backup-20260101T000000Z.zip"), ZipContent);
+            var zip = System.IO.Path.Combine(dir, "backup-20260101T000000Z.zip");
+            if (ZipBytes is not null) File.WriteAllBytes(zip, ZipBytes);
+            else File.WriteAllText(zip, ZipContent);
             games.Add(new Ludusavi.LudusaviGame(title, "Processed", "New", ZipContent.Length, 1, false));
         }
         return Task.FromResult(Result([.. games]));
@@ -136,4 +138,37 @@ internal sealed class StubLudusavi : Ludusavi.ILudusavi
 
     public Task<string?> FindBySteamIdAsync(string steamAppId, CancellationToken ct = default) =>
         Failure is null ? Task.FromResult<string?>(null) : Task.FromException<string?>(Failure);
+
+    /// <summary>The bytes a backup's zip holds, when a test needs a real zip (a restore
+    /// opens it). Null: <see cref="ZipContent"/> as text.</summary>
+    public byte[]? ZipBytes { get; set; }
+
+    /// <summary>What `restore --preview` answers, given the restore folder.</summary>
+    public Func<string, Ludusavi.LudusaviResult>? RestorePreview { get; set; }
+
+    /// <summary>What `restore --force` answers; null: the preview's answer.</summary>
+    public Func<string, Ludusavi.LudusaviResult>? RestoreResult { get; set; }
+
+    /// <summary>Every restore call: (preview?, config folder, restore folder, title).</summary>
+    public List<(bool Preview, string ConfigDir, string RestorePath, string Title)> Restores { get; } = [];
+
+    /// <summary>The config.yaml each restore call found (the TOCTOU rule: the same twice).</summary>
+    public List<string> RestoreConfigs { get; } = [];
+
+    public Task<Ludusavi.LudusaviResult> PreviewRestoreAsync(string configDir, string restorePath, string title, CancellationToken ct = default)
+    {
+        if (Failure is not null) return Task.FromException<Ludusavi.LudusaviResult>(Failure);
+        Restores.Add((true, configDir, restorePath, title));
+        RestoreConfigs.Add(File.ReadAllText(System.IO.Path.Combine(configDir, "config.yaml")));
+        return Task.FromResult(RestorePreview?.Invoke(restorePath) ?? Result());
+    }
+
+    public Task<Ludusavi.LudusaviResult> RestoreAsync(string configDir, string restorePath, string title, CancellationToken ct = default)
+    {
+        if (Failure is not null) return Task.FromException<Ludusavi.LudusaviResult>(Failure);
+        Restores.Add((false, configDir, restorePath, title));
+        RestoreConfigs.Add(File.ReadAllText(System.IO.Path.Combine(configDir, "config.yaml")));
+        var answer = RestoreResult ?? RestorePreview;
+        return Task.FromResult(answer?.Invoke(restorePath) ?? Result());
+    }
 }

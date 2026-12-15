@@ -59,6 +59,8 @@ internal interface IViewServices
 {
     string? PickFolder(string title);
     bool Confirm(string title, string message);
+    /// <summary>One of <paramref name="choices"/> (its index), or null when cancelled.</summary>
+    int? PickOne(string title, string prompt, IReadOnlyList<string> choices, string okLabel);
     /// <summary>Re-colours the open window with the chosen accent.</summary>
     void ApplyAccent(string accent);
     /// <summary>Shows a folder in Explorer (already checked by AgentSetup.SaveFolderToOpen).</summary>
@@ -105,6 +107,7 @@ internal sealed class MainViewModel : ObservableObject
         BackupCommand = new AsyncCommand(_ => BackUpSelected(), _ => SelectedKeys().Count > 0 && _pairing.Paired);
         BackupAllCommand = new AsyncCommand(_ => BackUpAllThatNeedIt(), _ => _pairing.Paired && _snapshot.Games.Any(AgentService.NeedsBackup));
         OpenFolderCommand = new AsyncCommand(_ => OpenSaveFolder(), _ => _selectedGames.Count <= 1 && SelectedGame?.SaveFolder is not null);
+        RestoreCommand = new AsyncCommand(_ => Restore(), _ => _selectedGames.Count <= 1 && SelectedGame is not null && _pairing.Paired);
         OpenLogFolderCommand = new AsyncCommand(_ => OpenLogFolder());
         PairCommand = new AsyncCommand(p => Pair((p as System.Windows.Controls.PasswordBox)?.Password ?? ""), _ => !string.IsNullOrWhiteSpace(PairServer) && !string.IsNullOrWhiteSpace(PairUser));
         ForgetCommand = new AsyncCommand(_ => Forget());
@@ -258,6 +261,7 @@ internal sealed class MainViewModel : ObservableObject
             if (!Set(ref _selectedGame, value)) return;
             BackupCommand.Refresh();
             OpenFolderCommand.Refresh();
+            RestoreCommand.Refresh();
         }
     }
 
@@ -270,6 +274,7 @@ internal sealed class MainViewModel : ObservableObject
         _selectedGames = rows.ToList();
         BackupCommand.Refresh();
         OpenFolderCommand.Refresh();
+        RestoreCommand.Refresh();
         Notify(nameof(OpenFolderTip));
     }
 
@@ -323,6 +328,39 @@ internal sealed class MainViewModel : ObservableObject
             results.Count(r => r.Report?.Outcome == BackupOutcome.Unchanged),
             results.Count(r => r.Report?.Outcome == BackupOutcome.NoSaves),
             results.Count(r => r.Error is not null));
+    }
+
+    public AsyncCommand RestoreCommand { get; }
+
+    /// <summary>Restore… on the Games tab (AG-5): the game's backups on the server, one
+    /// chosen, an "are you sure?" stating what happens, then the same restore a web request
+    /// runs (its checks and its safety backup), without asking the web app to start it.</summary>
+    private async Task Restore()
+    {
+        if (SelectedGame is not { } game) return;
+        var (listed, backups) = await Run(() => _runtime.ListBackupsAsync(game.Key), m => GamesMessage = m).ConfigureAwait(true);
+        if (!listed || backups is null) return;
+        if (backups.Count == 0)
+        {
+            GamesMessage = $"There are no backups of {game.Name} on the server yet.";
+            return;
+        }
+        var now = _clock.GetUtcNow();
+        var pick = _view.PickOne($"Restore {game.Name}", $"Choose the backup of {game.Name} to restore:",
+            backups.Select(b => StatusText.BackupChoice(b, now)).ToList(), "Restore…");
+        if (pick is not { } i || i < 0 || i >= backups.Count) return;
+        var backup = backups[i];
+        if (!_view.Confirm($"Restore {game.Name}?", StatusText.RestoreConfirmation(game.Name, backup))) return;
+        GamesMessage = null;
+        try
+        {
+            var (ok, report) = await Run(() => _runtime.RestoreNowAsync(backup.Id, game.Key), m => GamesMessage = m).ConfigureAwait(true);
+            if (ok && report is not null) GamesMessage = StatusText.RestoreDone(report);
+        }
+        catch (GameTracker.Agent.Restore.RestoreFailedException e)
+        {
+            GamesMessage = e.Message;
+        }
     }
 
     private Task OpenSaveFolder()
@@ -700,6 +738,7 @@ internal sealed class MainViewModel : ObservableObject
             : "No games were found. Add a game folder or a custom game in Settings.";
         BackupCommand.Refresh();
         BackupAllCommand.Refresh();
+        RestoreCommand.Refresh();
         OpenFolderCommand.Refresh();
         Rendered?.Invoke();
     }

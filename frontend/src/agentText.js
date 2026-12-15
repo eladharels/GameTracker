@@ -58,7 +58,8 @@ const FAILURE = {
 export function commandStateText(command) {
   switch (command?.state) {
     case 'pending': return 'Waiting for the computer'
-    case 'claimed': return 'Running on the computer'
+    // startedAt (AG-5): the computer has begun; past that point it cannot be cancelled.
+    case 'claimed': return command.startedAt ? 'Running \u2014 can no longer be cancelled' : 'Running on the computer'
     case 'succeeded': return 'Done'
     case 'failed': return FAILURE[command.errorCode] || FAILURE.other
     default: return ''

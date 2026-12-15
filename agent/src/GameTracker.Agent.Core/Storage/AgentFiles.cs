@@ -80,6 +80,8 @@ public sealed class AgentFiles
     public string LogPath => Path.Combine(Root, "agent.log");
     public string BackupWorkDir => Path.Combine(Root, "work", "backups");
     public string PackDir => Path.Combine(Root, "work", "outgoing");
+    /// <summary>One folder per restore (download, staging, its Ludusavi config), deleted after.</summary>
+    public string RestoreWorkDir => Path.Combine(Root, "work", "restores");
 
     public AgentFiles(string root)
     {

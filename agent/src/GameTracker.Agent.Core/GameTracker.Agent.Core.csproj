@@ -8,11 +8,15 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.0" />
+    <PackageReference Include="YamlDotNet" Version="16.3.0" />
   </ItemGroup>
   <ItemGroup>
     <!-- The Ludusavi build this agent is allowed to run: version and SHA-256 (PLAN: bundled,
          pinned). ONE copy, read by the runner at run time and by CI when it fetches it. -->
     <EmbeddedResource Include="..\..\ludusavi.json" LogicalName="ludusavi.json" />
+    <!-- Which manifest save locations a restore may write to: ONE copy, also read by
+         agent/ci/audit-manifest.js (AG-5). -->
+    <EmbeddedResource Include="..\..\manifest-rules.json" LogicalName="manifest-rules.json" />
     <InternalsVisibleTo Include="GameTracker.Agent.Tests" />
   </ItemGroup>
 </Project>

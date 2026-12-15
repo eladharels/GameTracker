@@ -207,10 +207,24 @@
                 </TextBlock.Style>
               </TextBlock>
               <StackPanel Grid.Column="2" Orientation="Horizontal">
-                <!-- Access keys: Alt+V, Alt+N and Alt+B here; Alt+O/G/A/T are the tabs
+                <!-- Access keys: Alt+V, Alt+R, Alt+N and Alt+B here; Alt+O/G/A/T are the tabs
                      (WindowXamlTests holds every tab free of duplicates). -->
                 <Button Content="Open sa_ve folder" Command="{Binding OpenFolderCommand}" Margin="0,0,10,0"
                         ToolTip="{Binding OpenFolderTip}" ToolTipService.ShowOnDisabled="True"/>
+                <Button Command="{Binding RestoreCommand}" Margin="0,0,10,0"
+                        ToolTip="Choose one of the selected game's backups and put it back on this computer (its current saves are backed up first)"
+                        ToolTipService.ShowOnDisabled="True">
+                  <Button.Style>
+                    <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                      <Setter Property="Content" Value="_Restore…"/>
+                      <Style.Triggers>
+                        <DataTrigger Binding="{Binding RestoreCommand.IsRunning}" Value="True">
+                          <Setter Property="Content" Value="Restoring…"/>
+                        </DataTrigger>
+                      </Style.Triggers>
+                    </Style>
+                  </Button.Style>
+                </Button>
                 <Button Command="{Binding BackupAllCommand}" Margin="0,0,10,0"
                         ToolTip="Back up every game whose saves changed, were never backed up, or failed last time"
                         ToolTipService.ShowOnDisabled="True">

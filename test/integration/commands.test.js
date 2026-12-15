@@ -7,6 +7,9 @@
 // migration 010's CHECKs refuse a restore without a backup, and that deleting a backup
 // cancels the restore that named it.
 const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const db = require('../../db');
 const authService = require('../../services/auth');
 const agents = require('../../services/agents');
@@ -215,6 +218,92 @@ async function check(label, fn) { try { await fn(); ok(label); } catch (e) { fai
       assert.strictEqual(next.state, 'pending', 'a cancelled command still blocks the computer');
       await commands.cancel(owner, next.id);
       await assert.rejects(commands.cancel(owner, 999999999), (e) => e.code === 'not_found');
+    });
+
+    console.log('\nstarting (AG-5: the restore asks before it replaces anything):');
+    await check('a started command cannot be cancelled; a cancelled one cannot be started', async () => {
+      const notifications = require('../../services/notifications');
+      const sent = [];
+      const real = notifications.notifyRemoteRestore;
+      notifications.notifyRemoteRestore = async (username, details) => { sent.push({ username, details }); return {}; };
+      try {
+        const b = await backupOf(owner, 'steam:404');
+        const cmd = await restore(owner, pc.id, b);
+        await new Promise((r) => setImmediate(r));
+        await new Promise((r) => setTimeout(r, 50));
+        assert.strictEqual(sent.length, 1, 'a queued restore notifies the owner once');
+        assert.strictEqual(sent[0].username, 'cmdowner');
+        assert.strictEqual(sent[0].details.computerName, 'Gaming PC');
+        assert.strictEqual(sent[0].details.gameName, 'G');
+        // Not started before it is claimed, nor by another computer.
+        await assert.rejects(commands.start(pc.tokenId, cmd.id), (e) => e.code === 'not_found');
+        const [claimed] = (await agents.heartbeat(pc.tokenId, {})).commands;
+        assert.strictEqual(claimed.id, cmd.id);
+        await assert.rejects(commands.start(laptop.tokenId, cmd.id), (e) => e.code === 'not_found');
+        const started = await commands.start(pc.tokenId, cmd.id);
+        assert.ok(started.startedAt, 'startedAt is set');
+        const again = await commands.start(pc.tokenId, cmd.id);
+        assert.strictEqual(again.startedAt, started.startedAt, 'a retried start keeps the first time');
+        await assert.rejects(commands.cancel(owner, cmd.id), (e) => e.code === 'conflict' && /started/.test(e.message));
+        const done = await commands.reportResult(pc.tokenId, cmd.id, { state: 'succeeded' });
+        assert.strictEqual(done.state, 'succeeded');
+        // The other way round: cancelled first, then the computer's start is refused.
+        const rescan = await commands.create(owner, pc.id, { kind: 'rescan' });
+        await agents.heartbeat(pc.tokenId, {});
+        await commands.cancel(owner, rescan.id);
+        await assert.rejects(commands.start(pc.tokenId, rescan.id), (e) => e.code === 'not_found');
+        // A backup or rescan notifies nobody.
+        assert.strictEqual(sent.length, 1);
+      } finally {
+        notifications.notifyRemoteRestore = real;
+      }
+    });
+
+    await check('a backup whose restore has STARTED cannot be deleted; one deleted first cannot be started', async () => {
+      const saves = require('../../services/saves');
+      // deleteForOwner needs a storage folder; the suite must not depend on one being set.
+      const previousDir = process.env.SAVES_DIR;
+      process.env.SAVES_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-cmd-saves-'));
+      try {
+      // claim, start, delete: the delete is refused and the restore stays open.
+      const b1 = await backupOf(owner, 'steam:405');
+      const c1 = await restore(owner, pc.id, b1);
+      await agents.heartbeat(pc.tokenId, {});
+      await commands.start(pc.tokenId, c1.id);
+      await assert.rejects(saves.deleteForOwner(owner, b1), (e) => e.code === 'conflict' && /running/.test(e.message));
+      const still = await db.promises.get('SELECT state, backup_id FROM agent_commands WHERE id = ?', [c1.id]);
+      assert.deepStrictEqual([still.state, still.backup_id], ['claimed', b1]);
+      await commands.reportResult(pc.tokenId, c1.id, { state: 'succeeded' });
+      await saves.deleteForOwner(owner, b1);   // finished: deletable, and the history keeps the success
+      const kept = await db.promises.get('SELECT state FROM agent_commands WHERE id = ?', [c1.id]);
+      assert.strictEqual(kept.state, 'succeeded');
+      // claim, delete, start: the trigger failed it, so the computer replaces nothing.
+      const b2 = await backupOf(owner, 'steam:406');
+      const c2 = await restore(owner, pc.id, b2);
+      await agents.heartbeat(pc.tokenId, {});
+      await saves.deleteForOwner(owner, b2);
+      await assert.rejects(commands.start(pc.tokenId, c2.id), (e) => e.code === 'not_found');
+      const failedRow = await db.promises.get('SELECT state, error_code FROM agent_commands WHERE id = ?', [c2.id]);
+      assert.deepStrictEqual([failedRow.state, failedRow.error_code], ['failed', 'backup_deleted']);
+      } finally {
+        await finishAll(pc.id);   // one failure here must not leave the computer busy for the next check
+        if (previousDir === undefined) delete process.env.SAVES_DIR; else process.env.SAVES_DIR = previousDir;
+      }
+    });
+
+    await check('start is refused late in the claim, so a granted start can always report in time', async () => {
+      const b = await backupOf(owner, 'steam:407');
+      const late = await restore(owner, pc.id, b);
+      await agents.heartbeat(pc.tokenId, {});
+      await db.promises.run(`UPDATE agent_commands SET claimed_at = now() - interval '21 minutes' WHERE id = ?`, [late.id]);
+      await assert.rejects(commands.start(pc.tokenId, late.id), (e) => e.code === 'not_found');
+      // A start that ALREADY landed is still answered the same when retried (a lost response).
+      await db.promises.run(`UPDATE agent_commands SET claimed_at = now(), started_at = NULL WHERE id = ?`, [late.id]);
+      const first = await commands.start(pc.tokenId, late.id);
+      await db.promises.run(`UPDATE agent_commands SET claimed_at = now() - interval '21 minutes' WHERE id = ?`, [late.id]);
+      const retried = await commands.start(pc.tokenId, late.id);
+      assert.strictEqual(retried.startedAt, first.startedAt);
+      await commands.reportResult(pc.tokenId, late.id, { state: 'succeeded' });
     });
 
     await check('the restore summary describes the same backup and computer, and owner-only', async () => {

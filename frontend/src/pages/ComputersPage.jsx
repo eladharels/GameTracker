@@ -332,7 +332,8 @@ function ComputerCard({ agent, games, commands, nameOf, pending, onScan, onBacku
           <ul className="computer-commands" role="list">
             {commands.map((c) => {
               const title = commandTitle(c, nameOf(c.gameKey))
-              const open = c.state === 'pending' || c.state === 'claimed'
+              // A started command (AG-5 startedAt) can no longer be cancelled: the server refuses it.
+              const open = c.state === 'pending' || (c.state === 'claimed' && !c.startedAt)
               const busy = !!pending[`cancel-${c.id}`]
               return (
                 <li key={c.id} className={`computer-command computer-command--${c.state}${c.errorCode === 'cancelled' ? ' computer-command--cancelled' : ''}`}>

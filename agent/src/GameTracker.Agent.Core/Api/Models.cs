@@ -43,6 +43,10 @@ public sealed record SaveBackup(
 
 public sealed record CommandResult(string State, string? ErrorCode);
 
+/// <summary>A command as the server describes it after /start or /result (the spec's
+/// AgentCommandStatus; only what the agent reads).</summary>
+public sealed record AgentCommandStatus(long Id, string Kind, string State, string? ErrorCode, DateTimeOffset? StartedAt);
+
 /// <summary>The closed set the server accepts (services/commands.js ERROR_CODES).</summary>
 public static class CommandErrors
 {

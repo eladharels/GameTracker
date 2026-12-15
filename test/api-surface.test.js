@@ -365,6 +365,7 @@ const EXPECTED_V2 = {
   'DELETE /api/v2/agent/uploads/:uploadId': 'pat-agent',
   'GET /api/v2/agent/backups': 'pat-agent',
   'GET /api/v2/agent/backups/:backupId/content': 'pat-agent',
+  'POST /api/v2/agent/commands/:commandId/start': 'pat-agent',
   'POST /api/v2/agent/commands/:commandId/result': 'pat-agent',
   'GET /api/v2/jobs/:jobId': 'pat',
   'POST /api/v2/jobs': 'pat-admin:can_manage_users',
