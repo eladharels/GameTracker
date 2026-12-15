@@ -2877,6 +2877,30 @@ in the plan.
     - Pairing shows no "Pairing…" text.
     - The "still running in the tray" balloon shows once per process, not once ever.
     - "Idle" could say when the next scan is due.
+- [x] **Follow-ups review** of the manifest pin and the part-2 follow-ups (CISO, Architect,
+  UI/UX). Every blocking finding fixed:
+  - CISO B1: secondary manifests (`.ludusavi.yaml` in a game folder) are found before every
+    Ludusavi run and stop it, named (`SecondaryManifests`, `UntrustedManifest`). B2: agent.yml
+    checks the pinned commit is on the official `data` branch before downloading
+    (runtime.test.js pins it). N8: the manifest download follows no redirect, https only.
+  - Architect B1: a scan that cannot run Ludusavi keeps what the last scan knew about saves,
+    so a failed scan no longer turns every game into "no saves". B2: agent.yml checks that
+    Ludusavi itself found the custom game's saves (`has_saves`).
+  - UI/UX 1-3: primary buttons are the web app's (the accent with dark ink, +20% white on
+    hover); access keys unique per tab (a test reads MainWindow.xaml); the Games tab shows
+    what is running and the clicked button says "Backing up…".
+  - Non-blocking, done: the manifest is held open (read-only to others) for the whole run, a
+    stalled download times out, write failures are game-list failures; the save-folder and
+    log-folder opens accept a local drive only; a cancelled-command 404 must be the server's
+    own `not_found`; session cookies and JWTs are masked in the log, which never grows past
+    twice its cap; `NeedsBackup` moved to `AgentService`; the window draws Palette's tested
+    surfaces; runtime.test.js holds the window's accents equal to the web's; the window's words
+    and "ago" match agentText.js; "Open log folder"; HC selected border 2px and GrayText for
+    disabled controls; an AccentText token; the tray's status line opens the window, its items
+    have mnemonics, and its icon is redrawn on a display change.
+  - Not done: Architect N3's mtime cache for the manifest check (every Ludusavi run re-hashes
+    the file; that is safe because the `_work` lock serialises runs, and cheap next to a
+    Ludusavi run).
 
 ### [x] AG-4 Web app: Computers page, installed badges, backups per game
 - **Computers page** (`frontend/src/pages/ComputersPage.jsx`, `/computers`): each paired
@@ -2919,6 +2943,11 @@ in the plan.
   App.css and App.jsx, and refuses a literal white on an accent fill.
 
 ### [ ] AG-5 Restore: local, and from the web only while the agent is online
+- From the AG-3 follow-ups review (CISO B1): the restore allow-list comes from PARSING the
+  pinned `manifest.yaml` (the agent's own copy, hash-checked), never from Ludusavi's view of
+  it, and never from a secondary `.ludusavi.yaml`, which the agent already refuses to run
+  next to. A content audit of the pinned manifest (which paths and registry keys it can
+  name, especially outside the user's profile) is a PREREQUISITE of shipping restore.
 - Carried from the AG-2b part 3 reviews (CISO):
   - The restore round-trip test asserts the `before_restore` backup exists before anything is
     replaced; the restore summary promises it.

@@ -98,6 +98,16 @@ gt-agent forget                                      # delete the token here
     puts it where Ludusavi looks (`<config>/manifest.yaml`). A copy that no longer matches is
     replaced. Until `ludusavi.json` holds a real pin, the agent refuses to use any manifest:
     scans report the games without saves and say why, and backups fail.
+  - The pin covers the PRIMARY manifest only. Ludusavi also merges a SECONDARY manifest, a
+    `.ludusavi.yaml` in a game's own folder (`<steam>/steamapps/common/*/` and `<root>/*/`),
+    whatever its flags say, and any program that can write a game folder could plant one.
+    So before every Ludusavi run the agent looks for them in exactly those folders and, if
+    one exists, refuses to run Ludusavi at all and names the file (`UntrustedManifest`): a
+    scan keeps what the last good scan knew about each game's saves, and a backup fails.
+    Delete the file (or the game's folder from Settings) and scan again.
+  - The checked manifest is held open, readable but not writable, for the whole Ludusavi
+    run, so it cannot be swapped between the check and the read. A download that stalls
+    ends after 10 minutes as a game-list failure.
   - When Ludusavi is missing or fails, a scan still reports the launcher games, with
     `hasSaves: false`, and the error shows in `status`, Overview and Activity.
   - `--ludusavi-unpinned` skips the hash check. It exists for development only.
@@ -181,9 +191,10 @@ one commit of `github.com/mtkennerly/ludusavi-manifest`, the raw URL of `data/ma
 at that commit, and the file's SHA-256. The agent refuses a URL that is not exactly that
 commit's file, a branch name, or the all-zero placeholder.
 
-**TODO (owner): the pin is still the all-zero placeholder.** The commit could not be looked
-up when this was written. Until it is filled, `agent.yml` fails at "Check the Ludusavi
-manifest pin" and the agent checks no saves. That step prints the values to put in.
+Pinned 2026-12-15 to commit `38430b5` of the `data` branch. `agent.yml` checks, on every run,
+that the commit is on `mtkennerly/ludusavi-manifest`'s own `data` branch (raw.githubusercontent.com
+also serves commits that exist only in a fork's pull request) BEFORE it downloads the file, and
+then the hash. The download follows no redirect and speaks only https.
 
 To pin it, or to move to a newer manifest, on a branch:
 

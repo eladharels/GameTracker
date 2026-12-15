@@ -165,7 +165,7 @@ jobs:
           if [ "${COMMIT}" = "0000000000000000000000000000000000000000" ]; then
             HEAD="$(git ls-remote https://github.com/mtkennerly/ludusavi-manifest.git refs/heads/data | cut -f1)"
             echo "${HEAD}" | grep -Eq '^[0-9a-f]{40}$' || { echo "could not resolve the manifest's data branch"; exit 1; }
-            curl -fsSL --retry 3 --max-filesize 67108864 -o "${M}/manifest.yaml" "${PREFIX}${HEAD}/data/manifest.yaml"
+            curl -fsS --proto =https --retry 3 --max-filesize 67108864 -o "${M}/manifest.yaml" "${PREFIX}${HEAD}/data/manifest.yaml"
             echo "::error::agent/ludusavi.json has no manifest pin. To pin the current one, set:"
             echo "  commit: ${HEAD}"
             echo "  url:    ${PREFIX}${HEAD}/data/manifest.yaml"
@@ -174,7 +174,16 @@ jobs:
           fi
           echo "${COMMIT}" | grep -Eq '^[0-9a-f]{40}$' || { echo "the manifest pin's commit is not a commit"; exit 1; }
           test "${URL}" = "${PREFIX}${COMMIT}/data/manifest.yaml" || { echo "the manifest pin's url is not that commit's manifest"; exit 1; }
-          curl -fsSL --retry 3 --max-filesize 67108864 -o "${M}/manifest.yaml" "${URL}"
+          # The commit must be on the manifest's own `data` branch: raw.githubusercontent.com
+          # also serves a commit that only exists in a FORK's pull request, so a pin to one
+          # would pass the hash check while pointing at a stranger's file. Commits only
+          # (no trees, no blobs), so this costs a few megabytes.
+          git init -q "${M}/repo"
+          git -C "${M}/repo" fetch -q --filter=tree:0 https://github.com/mtkennerly/ludusavi-manifest.git data
+          git -C "${M}/repo" merge-base --is-ancestor "${COMMIT}" FETCH_HEAD \
+            || { echo "::error::the manifest pin's commit ${COMMIT} is not on mtkennerly/ludusavi-manifest's data branch"; exit 1; }
+          # No -L: the pinned URL is the file itself, and a redirect would be somewhere else.
+          curl -fsS --proto =https --retry 3 --max-filesize 67108864 -o "${M}/manifest.yaml" "${URL}"
           GOT="$(sha256sum < "${M}/manifest.yaml" | cut -d' ' -f1)"
           echo "manifest sha256: ${GOT}"
           test "${GOT}" = "${SHA}" || { echo "the downloaded manifest does not match agent/ludusavi.json manifest.sha256"; exit 1; }
@@ -232,6 +241,9 @@ jobs:
           "${A[@]}" status
           KEY='custom:My Game [GOTY]'
           test "$(psqlq "select save_bytes from agent_games where game_key = '${KEY}'")" = "8"
+          # Ludusavi itself found the saves (not only the agent's own folder walk): the
+          # custom game reached its config and the pinned manifest was usable.
+          test "$(psqlq "select has_saves from agent_games where game_key = '${KEY}'")" = "t"
 
           "${A[@]}" backup "${KEY}"
           OUT="$("${A[@]}" backup "${KEY}")"

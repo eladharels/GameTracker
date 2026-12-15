@@ -417,6 +417,40 @@ check('the Windows agent workflow is GitHub-hosted and checks the Ludusavi pins 
   assert.strictEqual(/[1-9a-f]/.test(m.commit), /[1-9a-f]/.test(m.sha256), 'the manifest pin is half-filled');
   assert.ok(/manifest\.sha256/.test(run) && /does not match agent\/ludusavi\.json manifest\.sha256/.test(run),
     `${f} does not check the manifest against its pin`);
+  // The pinned commit must be on the official repository's `data` branch, checked BEFORE the
+  // file is downloaded: raw.githubusercontent.com also serves commits that exist only in a
+  // fork's pull request (CISO B2).
+  const ancestor = run.indexOf('merge-base --is-ancestor "${COMMIT}" FETCH_HEAD');
+  assert.ok(ancestor >= 0 && /fetch -q --filter=\S+ https:\/\/github\.com\/mtkennerly\/ludusavi-manifest\.git data\b/.test(run),
+    `${f} does not check that the manifest commit is on ludusavi-manifest's data branch`);
+  const download = run.indexOf('-o "${M}/manifest.yaml" "${URL}"');
+  assert.ok(download > ancestor, `${f} downloads the manifest before checking its commit`);
+  // The manifest's curls follow no redirect and speak only https (CISO N8).
+  for (const line of run.split('\n').filter(l => /curl\b.*manifest\.yaml/.test(l))) {
+    assert.ok(/--proto =https/.test(line) && !/\s-[a-zA-Z]*L/.test(line), `${f}: a manifest download may follow a redirect: ${line.trim()}`);
+  }
+  // Ludusavi itself found the custom game's saves end to end (Architect B2).
+  assert.ok(/select has_saves from agent_games where game_key = '\$\{KEY\}'"\)" = "t"/.test(run),
+    `${f} does not check that Ludusavi found the custom game's saves`);
+});
+
+// The agent window's six accents are the web app's (Architect N7): one product, one set of
+// colours. Core's Presentation/Palette.cs is the window's copy; App.jsx ACCENT_PRESETS the web's.
+check('the agent window offers exactly the web app\'s accent presets, in the same order', () => {
+  const web = [...fs.readFileSync(path.join(ROOT, 'frontend/src/App.jsx'), 'utf8')
+    .match(/const ACCENT_PRESETS = \[([\s\S]*?)\]/)[1]
+    .matchAll(/name:\s*'(\w+)',\s*value:\s*'(#[0-9a-fA-F]{6})'/g)].map(m => `${m[1]} ${m[2].toLowerCase()}`);
+  const palette = fs.readFileSync(path.join(ROOT, 'agent/src/GameTracker.Agent.Core/Presentation/Palette.cs'), 'utf8');
+  const list = palette.match(/IReadOnlyList<AccentPreset> All =\s*\[([\s\S]*?)\];/)[1];
+  const violet = palette.match(/AccentPreset Violet = new\("Violet", Rgb\.Parse\("(#[0-9a-fA-F]{6})"\)\)/)[1];
+  const agent = list.split('\n').map(x => x.trim().replace(/,$/, '')).filter(Boolean).map(x => {
+    if (x === 'Violet') return `Violet ${violet.toLowerCase()}`;
+    const m = /^new\("(\w+)", Rgb\.Parse\("(#[0-9a-fA-F]{6})"\)\)$/.exec(x);
+    assert.ok(m, `Palette.cs Accents.All has an entry this check cannot read: ${x}`);
+    return `${m[1]} ${m[2].toLowerCase()}`;
+  });
+  assert.strictEqual(web.length, 6, `found ${web.length} web accent presets`);
+  assert.deepStrictEqual(agent, web, 'the agent window\'s accents are not the web app\'s');
 });
 
 // The agent's .NET, like the images' Node: a supported LTS, never one past its end of

@@ -41,10 +41,18 @@ GameTracker is a self-hosted, multi-user **game library management web applicati
   2026-11-10. Retarget before 2028-11, as `MIN_SUPPORTED_MAJOR` is for Node
 - Core library + two hosts over the SAME `AgentRuntime`/`AgentService`/`AgentSetup` (never a
   second copy of their rules): the `gt-agent` CLI and `GameTrackerAgent.exe`, the WPF window +
-  tray (AG-3 part 2). The window's words and colours are `Presentation/StatusText.cs` in Core,
-  unit-tested on Linux; the WPF project only renders. One agent per data folder (`AgentLock`)
+  tray (AG-3 part 2). The window's words are `Presentation/StatusText.cs` and its colours
+  `Presentation/Palette.cs` in Core, unit-tested on Linux (WCAG contrast for every accent);
+  the WPF project only renders, and `Theme.cs` emits Palette's values, never its own copies.
+  The six accents equal the web's `ACCENT_PRESETS` (runtime.test.js). One agent per data
+  folder (`AgentLock`)
 - Bundles **Ludusavi 0.31.0**, pinned by zip AND exe SHA-256 in `agent/ludusavi.json` (the ONE
   pin: embedded in the agent, checked by CI, held equal by runtime.test.js)
+- Ludusavi's **manifest** is pinned in the same file (one commit of
+  `mtkennerly/ludusavi-manifest`'s `data` branch + SHA-256). The agent downloads it itself from
+  **raw.githubusercontent.com** (its one outbound host besides the GameTracker server) and
+  never lets Ludusavi fetch one. A SECONDARY manifest (`.ludusavi.yaml` in a game folder) is
+  refused: the agent will not run Ludusavi next to one (AG-5's restore allow-list depends on it)
 - NuGet: `nuget.org` only, lock files, locked-mode restore in CI
 
 ### Infrastructure
@@ -329,6 +337,10 @@ GameTracker/
 │   │                               #   keyed on `currentGames`, FE-1; every page passes the
 │   │                               #   detail dialog a focus fallback, FE-7). The component
 │   │                               #   fixes themselves are tested in *.test.jsx (UP-20, FE-10)
+│   │                               #   AND the Windows agent: agent.yml GitHub-hosted with its
+│   │                               #   pins (Ludusavi zip/exe, the manifest and its ancestor
+│   │                               #   check), the .NET floor, and the window's six accents
+│   │                               #   equal to App.jsx's ACCENT_PRESETS
 │   ├── api-surface.test.js         # Enforced route + authorization inventory. Walks the LIVE
 │   │                               #   Express router and asserts every route's auth tier.
 │   │                               #   Adding a route without recording its tier FAILS CI
@@ -445,9 +457,12 @@ GameTracker/
 │                                   #   GitHub's own asset digest) BEFORE extracting and the exe
 │                                   #   pin after, then runs the backend + a throwaway Postgres ON
 │                                   #   THE RUNNER (the smoke stack lives on the production host)
-│                                   #   and drives the real gt-agent: pair, scan, backup, an
+│                                   #   and drives the real gt-agent: pair, scan (Ludusavi must
+│                                   #   find the custom game's saves), backup, an
 │                                   #   unchanged re-backup, a two-chunk backup checked from the
-│                                   #   stored blob, a queued rescan, a revoked token (exit 3)
+│                                   #   stored blob, a queued rescan, a revoked token (exit 3).
+│                                   #   The manifest pin: commit on the official `data` branch
+│                                   #   (checked first), then the hash; no redirects, https only
 ├── .github/scripts/
 │   └── wait-stack-healthy.sh       # The deploy's AND the rollback's health gate: every
 │                                   #   compose service healthy, then / and /api/health
@@ -582,8 +597,14 @@ GameTracker/
 │   │                               #   folders as ESCAPED globs), Backup/ (deterministic pack,
 │   │                               #   chunked upload), Storage/ (%LOCALAPPDATA%, DPAPI token,
 │   │                               #   flushed atomic JSON), AgentService (scan, backup, the
-│   │                               #   heartbeat loop; a claimed command is ALWAYS answered),
-│   │                               #   AgentSetup (pairing and folder rules, shared by hosts)
+│   │                               #   heartbeat loop; a claimed command is ALWAYS answered;
+│   │                               #   a failed scan keeps the last known saves),
+│   │                               #   AgentSetup (pairing and folder rules, shared by hosts).
+│   │                               #   Ludusavi/ILudusavi (the seam the tests stub),
+│   │                               #   ManifestStore (the pinned manifest: hash-checked, HELD
+│   │                               #   open for the run), SecondaryManifests (finds a planted
+│   │                               #   .ludusavi.yaml and stops every run). FileLog: agent.log,
+│   │                               #   1 MB + one rotation, tokens/cookies/JWTs masked
 │   ├── src/GameTracker.Agent.Cli   # gt-agent: a thin host. Exit 0 ok, 1 failed, 2 usage, 3 not paired
 │   ├── src/GameTracker.Agent.Window # GameTrackerAgent.exe: WPF window + tray over AgentRuntime.
 │   │                               #   --self-test renders it over sample data and fails on any
@@ -1441,7 +1462,11 @@ cleanup-pr-images  (needs: build-images + the 3 Trivy jobs + smoke-test + deploy
 > **The Windows agent job (`agent.yml`) is the one workflow that runs a third-party binary on
 > purpose (Ludusavi), so it runs on GitHub-hosted `windows-latest` and NEVER on this host.**
 > `test/runtime.test.js` pins that, plus `permissions: contents: read`, no `secrets.`, and its
-> `LUDUSAVI_ZIP_SHA256` equal to `agent/ludusavi.json` (neither may be the zero placeholder).
+> `LUDUSAVI_ZIP_SHA256` equal to `agent/ludusavi.json` (neither may be the zero placeholder),
+> the manifest pin's commit checked to be on `mtkennerly/ludusavi-manifest`'s `data` branch
+> BEFORE the file is fetched (raw.githubusercontent.com also serves commits that exist only in
+> a fork's pull request), a manifest download with no redirects and https only, and the E2E
+> check that Ludusavi found the custom game's saves.
 > Its end-to-end step starts the backend and a throwaway Postgres on the runner instead of the
 > smoke stack, which lives here. The Ludusavi pin was taken by trust on first use (the release
 > publishes no checksum files); every run also compares it with GitHub's own digest of the
