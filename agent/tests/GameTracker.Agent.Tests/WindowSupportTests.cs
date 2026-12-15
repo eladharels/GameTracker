@@ -55,10 +55,10 @@ public class ActivityLogTests
 
 public class SnapshotTests
 {
-    private static AgentService Service(TempDir t, out AgentFiles files, string? ludusavi = null)
+    private static AgentService Service(TempDir t, out AgentFiles files, ILudusavi? ludusavi = null)
     {
         files = new AgentFiles(t.Combine("data"));
-        return new AgentService(files, new LudusaviRunner(ludusavi ?? t.Combine("none"), files.LudusaviConfigDir, null), null, null);
+        return new AgentService(files, ludusavi ?? new LudusaviRunner(t.Combine("none"), files.LudusaviConfigDir, null), null, null);
     }
 
     [Fact]
@@ -87,14 +87,15 @@ public class SnapshotTests
     }
 
     [Fact]
-    public async Task A_failed_scan_ends_idle_and_every_change_carries_a_snapshot()
+    public async Task A_scan_without_ludusavi_ends_idle_and_every_change_carries_a_snapshot()
     {
         using var t = new TempDir();
         using var svc = Service(t, out _);
         var seen = new List<AgentSnapshot>();
         svc.Changed += s => { lock (seen) seen.Add(s); };
 
-        await Assert.ThrowsAsync<LudusaviException>(() => svc.ScanAsync(null));
+        await svc.ScanAsync(null);   // Ludusavi is missing: recorded, not thrown (FollowUpTests)
+        Assert.StartsWith("Ludusavi is missing", svc.Snapshot().LastScanError, StringComparison.Ordinal);
 
         Assert.Equal(ActivityKind.Scanning, seen[0].Activity.Kind);
         Assert.Equal(ActivityKind.Idle, seen[^1].Activity.Kind);
@@ -104,11 +105,8 @@ public class SnapshotTests
     [Fact]
     public async Task A_backup_reports_its_upload_progress_then_goes_idle()
     {
-        if (OperatingSystem.IsWindows()) return;   // the stand-in Ludusavi is a POSIX script
         using var t = new TempDir();
-        var exe = t.Write("ludusavi", CommandTimeoutTests.FakeLudusavi.Replace("\r", "", StringComparison.Ordinal));
-        File.SetUnixFileMode(exe, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        using var svc = Service(t, out var files, exe);
+        using var svc = Service(t, out var files, new StubLudusavi());
         var state = new AgentState();
         state.Games["custom:G"] = new GameState { Name = "G", Source = "custom", HasSaves = true, LudusaviTitle = "G" };
         files.SaveState(state);

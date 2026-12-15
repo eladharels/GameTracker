@@ -18,6 +18,18 @@ public enum FixAction
     Retry,
 }
 
+/// <summary>The tray badge's SHAPE: each level differs by shape as well as colour, so the
+/// state reads without colour vision (UI/UX, AG-3 part 2).</summary>
+public enum BadgeShape
+{
+    /// <summary>A round dot: all is well.</summary>
+    Dot,
+    /// <summary>A triangle: look when you can.</summary>
+    Triangle,
+    /// <summary>A square with a cross: something is broken.</summary>
+    Cross,
+}
+
 public sealed record ConnectionView(string Title, string Detail, StatusLevel Level, FixAction Fix, string? FixLabel);
 
 /// <summary>
@@ -60,6 +72,68 @@ public static class StatusText
             ActivityKind.BackingUp => $"Backing up {a.GameName}…",
             _ => "Idle",
         };
+    }
+
+    /// <summary>The activity, and while idle under a running loop, when the next scan is due.</summary>
+    public static string Activity(AgentActivity a, DateTimeOffset? nextScanAt, DateTimeOffset now)
+    {
+        ArgumentNullException.ThrowIfNull(a);
+        if (a.Kind != ActivityKind.Idle || nextScanAt is not { } next) return Activity(a);
+        var d = next - now;
+        var when = d < TimeSpan.FromMinutes(1) ? "in a moment"
+            : d < TimeSpan.FromMinutes(90) ? $"in {Math.Max(1, (int)Math.Round(d.TotalMinutes))} min"
+            : $"in {(int)Math.Round(d.TotalHours)} h";
+        return $"Idle · next scan {when}";
+    }
+
+    public static BadgeShape Badge(StatusLevel level) => level switch
+    {
+        StatusLevel.Good => BadgeShape.Dot,
+        StatusLevel.Attention => BadgeShape.Triangle,
+        _ => BadgeShape.Cross,
+    };
+
+    /// <summary>The first line of the tray menu: the state, and what is happening.</summary>
+    public static string TrayStatusLine(AgentSnapshot s, PairingInfo pairing)
+    {
+        ArgumentNullException.ThrowIfNull(s);
+        var line = Connection(s, pairing).Title;
+        if (s.Activity.Kind != ActivityKind.Idle) line += " · " + Activity(s.Activity);
+        return line.Length <= 80 ? line : line[..79] + "…";
+    }
+
+    /// <summary>What Quit asks first, or null when quitting loses nothing. Only an upload is
+    /// worth a question: a scan is simply run again.</summary>
+    public static string? QuitWarning(AgentActivity a)
+    {
+        ArgumentNullException.ThrowIfNull(a);
+        return a.Kind == ActivityKind.BackingUp
+            ? $"{a.GameName} is being backed up right now. Quitting stops it, and the backup starts over the next time.\n\nQuit anyway?"
+            : null;
+    }
+
+    public const string TrayHintTitle = "GameTracker Agent is still running";
+    public const string TrayHintText =
+        "It keeps backing up in the background. Open it again from this icon, or quit it from the icon's menu.";
+
+    public static string PairButton(bool pairing) => pairing ? "Pairing…" : "Pair";
+
+    /// <summary>A game worth backing up now: it has saves and is not up to date.</summary>
+    public static bool NeedsBackup(GameView g)
+    {
+        ArgumentNullException.ThrowIfNull(g);
+        return g.HasSaves && g.Status is GameStatus.Changed or GameStatus.NeverBackedUp or GameStatus.Failed;
+    }
+
+    /// <summary>One sentence for a backup of several games.</summary>
+    public static string BackupSummary(int uploaded, int unchanged, int noSaves, int failed)
+    {
+        var parts = new List<string>();
+        if (uploaded > 0) parts.Add($"{Count(uploaded, "game")} backed up");
+        if (unchanged > 0) parts.Add($"{unchanged} unchanged");
+        if (noSaves > 0) parts.Add($"{noSaves} without saves");
+        if (failed > 0) parts.Add($"{failed} failed (the Games list shows why)");
+        return parts.Count == 0 ? "Nothing was backed up." : string.Join(", ", parts) + ".";
     }
 
     /// <summary>The tray tooltip. Windows cuts a NotifyIcon's text at 127 characters.</summary>

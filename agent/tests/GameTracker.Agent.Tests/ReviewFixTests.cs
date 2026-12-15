@@ -167,34 +167,12 @@ public class ReviewFixTests
 
 public class CommandTimeoutTests
 {
-    // A stand-in for Ludusavi (POSIX shell): `backup --path P -- G` lays out what the real one
-    // writes for game G; anything else answers an empty preview.
-    internal const string FakeLudusavi = """
-        #!/bin/sh
-        path=""; title=""; prev=""; after=0
-        for a in "$@"; do
-          if [ "$after" = 1 ]; then title="$a"; fi
-          [ "$a" = "--" ] && after=1
-          [ "$prev" = "--path" ] && path="$a"
-          prev="$a"
-        done
-        if [ -n "$path" ]; then
-          mkdir -p "$path/G"
-          printf 'name: G\n' > "$path/G/mapping.yaml"
-          printf 'zipdata' > "$path/G/backup-20260101T000000Z.zip"
-          printf '{"errors":{},"games":{"G":{"decision":"Processed","change":"New","files":{"/s/a":{"bytes":7}}}}}'
-        else
-          printf '{"errors":{},"games":{}}'
-        fi
-        """;
-
+    // Ludusavi is a stub (StubLudusavi): this ran only on Linux while it was a POSIX script,
+    // and the only CI that runs these tests is windows-latest (Architect, AG-3 part 1).
     [Fact]
     public async Task A_backup_whose_upload_times_out_is_still_answered_backup_failed()
     {
-        if (OperatingSystem.IsWindows()) return;   // the script is POSIX; agent.yml runs the real Ludusavi
         using var t = new TempDir();
-        var exe = t.Write("ludusavi", FakeLudusavi.Replace("\r", "", StringComparison.Ordinal));
-        File.SetUnixFileMode(exe, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         var files = new AgentFiles(t.Combine("data"));
         var state = new AgentState();
         state.Games["custom:G"] = new GameState { Name = "G", Source = "custom", HasSaves = true, LudusaviTitle = "G" };
@@ -211,7 +189,7 @@ public class CommandTimeoutTests
             if (r.Path.EndsWith("/result", StringComparison.Ordinal)) report = r.Body;
             return r.Method == HttpMethod.Delete ? FakeHandler.Empty(HttpStatusCode.NoContent) : FakeHandler.Json(HttpStatusCode.OK, """{"id":9}""");
         });
-        using var svc = new AgentService(files, new LudusaviRunner(exe, files.LudusaviConfigDir, null), null, null);
+        using var svc = new AgentService(files, new StubLudusavi(), null, null);
         var api = new AgentApi(new HttpClient(handler), ServerAddress.Parse("https://gt.example"), "gt_pat_t");
 
         var result = await svc.ExecuteAsync(api, new AgentCommand(9, "backup", null, "custom:G"));

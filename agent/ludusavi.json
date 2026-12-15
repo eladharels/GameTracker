@@ -2,5 +2,11 @@
   "version": "0.31.0",
   "zipUrl": "https://github.com/mtkennerly/ludusavi/releases/download/v0.31.0/ludusavi-v0.31.0-win64.zip",
   "zipSha256": "f47a8ad8c708f01d2eb124704973beffab205e292f5287a10fc4a101f8d68706",
-  "exeSha256": "5192fd1ef31b5718cdb787d3f41abdcca8682ba4cbad31812d44ca6630ec2c0c"
+  "exeSha256": "5192fd1ef31b5718cdb787d3f41abdcca8682ba4cbad31812d44ca6630ec2c0c",
+  "manifest": {
+    "todo": "TODO(owner): NOT PINNED YET. The all-zero commit and hash are placeholders the agent and CI refuse. agent/README.md 'The manifest pin' says how CI prints the values to put here.",
+    "commit": "0000000000000000000000000000000000000000",
+    "url": "https://raw.githubusercontent.com/mtkennerly/ludusavi-manifest/0000000000000000000000000000000000000000/data/manifest.yaml",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  }
 }

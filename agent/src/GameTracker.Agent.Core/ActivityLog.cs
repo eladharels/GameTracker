@@ -23,7 +23,8 @@ public sealed class ActivityLog
     {
         ArgumentNullException.ThrowIfNull(text);
         // One printable line of at most 300 characters: some of it is the server's words.
-        var clean = Api.ApiException.Sanitize(text);
+        // Token-shaped text is masked here too, so neither the window nor agent.log shows one.
+        var clean = FileLog.Clean(text);
         if (clean is null) return;
         var entry = new ActivityEntry(_clock.GetUtcNow(), clean);
         lock (_lock)

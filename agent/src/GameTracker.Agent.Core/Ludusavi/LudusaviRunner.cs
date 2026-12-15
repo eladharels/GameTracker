@@ -4,7 +4,9 @@ using System.Text.Json;
 namespace GameTracker.Agent.Ludusavi;
 
 /// <summary>One game in a Ludusavi `--api` answer.</summary>
-public sealed record LudusaviGame(string Title, string Decision, string Change, long Bytes, int Files, bool Failed);
+/// <param name="SaveFolder">The deepest folder holding every one of the game's save files, or
+/// null when they share none (different drives). What "Open save folder" opens.</param>
+public sealed record LudusaviGame(string Title, string Decision, string Change, long Bytes, int Files, bool Failed, string? SaveFolder = null);
 
 /// <summary>A parsed `--api` answer.</summary>
 public sealed record LudusaviResult(IReadOnlyDictionary<string, LudusaviGame> Games, bool SomeGamesFailed, IReadOnlyList<string> UnknownGames);
@@ -15,6 +17,31 @@ public enum LudusaviFailure
     Failed,
     /// <summary>The program is not there, or is not the pinned build.</summary>
     Missing,
+    /// <summary>The pinned game list (the manifest) is not pinned, not downloadable, or not
+    /// the pinned file.</summary>
+    GameList,
+}
+
+/// <summary>
+/// What the agent asks of Ludusavi. <see cref="LudusaviRunner"/> is the real one; tests (and
+/// the window's self-test) stand in for it, so the service is tested on every OS without a
+/// process (Architect, AG-3 part 1).
+/// </summary>
+public interface ILudusavi
+{
+    /// <summary>The pinned manifest's identity (its SHA-256), or null when there is none.</summary>
+    string? ManifestId { get; }
+
+    /// <summary>Puts the pinned manifest in place before a run that needs it.</summary>
+    Task PrepareAsync(CancellationToken ct = default);
+
+    Task<string> VersionAsync(CancellationToken ct = default);
+
+    Task<LudusaviResult> PreviewBackupAsync(CancellationToken ct = default);
+
+    Task<LudusaviResult> BackupAsync(string backupPath, IReadOnlyList<string> titles, CancellationToken ct = default);
+
+    Task<string?> FindBySteamIdAsync(string steamAppId, CancellationToken ct = default);
 }
 
 /// <summary>Ludusavi could not be run, or did not answer as documented.</summary>
@@ -25,7 +52,8 @@ public sealed class LudusaviException : Exception
     public LudusaviException(string message, LudusaviFailure reason) : base(message) => Reason = reason;
     public LudusaviException(string message) : this(message, LudusaviFailure.Failed) { }
     public LudusaviException() : this("Ludusavi failed.") { }
-    public LudusaviException(string message, Exception inner) : base(message, inner) { }
+    public LudusaviException(string message, Exception inner) : this(message, LudusaviFailure.Failed, inner) { }
+    public LudusaviException(string message, LudusaviFailure reason, Exception inner) : base(message, inner) => Reason = reason;
 }
 
 /// <summary>
@@ -35,24 +63,32 @@ public sealed class LudusaviException : Exception
 /// whole process tree. Arguments go through ArgumentList, never a command line, so a game
 /// name cannot become a flag or a second command; game names also follow a `--`.
 /// </summary>
-public sealed class LudusaviRunner
+public sealed class LudusaviRunner : ILudusavi
 {
     private readonly string _exe;
     private readonly string _configDir;
     private readonly string? _expectedSha256;
+    private readonly ManifestStore? _manifest;
 
     /// <param name="exe">The ludusavi executable.</param>
     /// <param name="configDir">The agent's own Ludusavi config folder (--config).</param>
     /// <param name="expectedSha256">The pinned hash; null only for a development build
     /// pointed at an unpinned binary on purpose (the CLI's --ludusavi-unpinned).</param>
-    public LudusaviRunner(string exe, string configDir, string? expectedSha256)
+    /// <param name="manifest">Where the pinned manifest comes from; null only in tests,
+    /// which never run a real Ludusavi.</param>
+    public LudusaviRunner(string exe, string configDir, string? expectedSha256, ManifestStore? manifest = null)
     {
         _exe = exe;
         _configDir = configDir;
         _expectedSha256 = expectedSha256;
+        _manifest = manifest;
     }
 
     public string ConfigDir => _configDir;
+
+    public string? ManifestId => _manifest?.Id;
+
+    public Task PrepareAsync(CancellationToken ct = default) => _manifest?.EnsureAsync(ct) ?? Task.CompletedTask;
 
     public static TimeSpan DefaultTimeout { get; } = TimeSpan.FromMinutes(10);
 
@@ -63,10 +99,6 @@ public sealed class LudusaviRunner
         var parts = stdout.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
         return parts.Length == 2 ? parts[1] : stdout.Trim();
     }
-
-    /// <summary>Downloads the manifest (the only command allowed to touch the network).</summary>
-    public Task ManifestUpdateAsync(CancellationToken ct = default) =>
-        RunAsync(["--config", _configDir, "manifest", "update"], TimeSpan.FromMinutes(5), ct);
 
     /// <summary>What a backup of every game would contain: titles, sizes, New/Different/Same.</summary>
     public async Task<LudusaviResult> PreviewBackupAsync(CancellationToken ct = default)
@@ -107,7 +139,8 @@ public sealed class LudusaviRunner
 
     /// <summary>The agent's config and NO manifest download, then the command. Both are
     /// Ludusavi's GLOBAL options, so they go before the sub-command (0.31 refuses them after
-    /// it). Only <see cref="ManifestUpdateAsync"/> may touch the network.</summary>
+    /// it). EVERY command goes through here: Ludusavi never downloads a manifest; the pinned
+    /// one is put in place by <see cref="ManifestStore"/>.</summary>
     private List<string> Offline(params string[] command)
     {
         var args = new List<string> { "--config", _configDir, "--no-manifest-update" };
@@ -134,17 +167,19 @@ public sealed class LudusaviRunner
                     long bytes = 0;
                     int files = 0;
                     var failed = false;
+                    var paths = new List<string>();
                     if (g.Value.TryGetProperty("files", out var filesEl) && filesEl.ValueKind == JsonValueKind.Object)
                     {
                         foreach (var f in filesEl.EnumerateObject())
                         {
                             files++;
+                            paths.Add(f.Name);
                             if (f.Value.TryGetProperty("bytes", out var b) && b.TryGetInt64(out var n)) bytes += n;
                             if (f.Value.TryGetProperty("failed", out var fl) && fl.ValueKind == JsonValueKind.True) failed = true;
                         }
                     }
                     games[g.Name] = new LudusaviGame(
-                        g.Name, Str(g.Value, "decision") ?? "", Str(g.Value, "change") ?? "", bytes, files, failed);
+                        g.Name, Str(g.Value, "decision") ?? "", Str(g.Value, "change") ?? "", bytes, files, failed, CommonFolder(paths));
                 }
             }
             var someFailed = false;
@@ -163,6 +198,29 @@ public sealed class LudusaviRunner
         {
             throw new LudusaviException("Ludusavi's answer was not the JSON it documents.", e);
         }
+    }
+
+    /// <summary>The deepest folder that contains every file: "C:/a/b/x.sav" and "C:/a/c/y.sav"
+    /// give "C:\a" (in the OS's separators). Null for no files or no common folder.</summary>
+    internal static string? CommonFolder(IReadOnlyList<string> files)
+    {
+        if (files.Count == 0) return null;
+        string[] Parts(string p) => p.Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries);
+        var common = Parts(files[0]);
+        var length = common.Length - 1;   // the first file's folder
+        foreach (var f in files.Skip(1))
+        {
+            var parts = Parts(f);
+            var n = 0;
+            while (n < length && n < parts.Length - 1 && string.Equals(parts[n], common[n], StringComparison.OrdinalIgnoreCase)) n++;
+            length = n;
+        }
+        if (length == 0) return null;
+        var folder = string.Join(Path.DirectorySeparatorChar, common.Take(length));
+        // A drive ("C:") alone is not a save folder, and a POSIX path keeps its root.
+        if (length == 1 && folder.EndsWith(':')) return null;
+        var first = files[0].Replace('\\', '/');
+        return first.StartsWith('/') ? Path.DirectorySeparatorChar + folder : folder;
     }
 
     private static string? Str(JsonElement e, string name) =>
