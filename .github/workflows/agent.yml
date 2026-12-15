@@ -676,7 +676,7 @@ jobs:
 
           [ ! -L "${AGENT_PUBLISH_DIR}" ] || { echo "::error::${AGENT_PUBLISH_DIR} is a symlink; refusing to publish"; exit 1; }
           mkdir -p "${AGENT_PUBLISH_DIR}"
-          chmod 755 "${AGENT_PUBLISH_DIR}"
+          # Never a lower version than the one published: that FAILS the job (below).
           # Never a lower version than the one published (a re-run of an older run).
           PUBLISHED_JSON="${AGENT_PUBLISH_DIR}/${AGENT_JSON_NAME}"
           if [ -f "${PUBLISHED_JSON}" ] && [ ! -L "${PUBLISHED_JSON}" ]; then
