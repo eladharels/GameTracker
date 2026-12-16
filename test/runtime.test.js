@@ -451,6 +451,13 @@ check('the Windows agent workflow is GitHub-hosted and checks the Ludusavi pins 
   const hashCheck = run.indexOf('does not match agent/ludusavi.json manifest.sha256');
   assert.ok(hashCheck >= 0 && audit > hashCheck, `${f} does not audit the manifest after checking its hash`);
   assert.ok(run.indexOf('rm -rf "${M}"', hashCheck) > audit, `${f} deletes the manifest before auditing it`);
+  // The verified manifest the end-to-end step puts next to ludusavi.exe must outlive the pin
+  // step, which deletes its own folder: exported from OUTSIDE ${M} (Architect, the manifest PR).
+  const exported = run.split('\n').filter((l) => /LUDUSAVI_MANIFEST=\S/.test(l));
+  assert.ok(exported.length === 1 && !/\$\{M\}/.test(exported[0]) && /\$\{RUNNER_TEMP\}\/manifest-verified\//.test(exported[0]),
+    `${f} exports a verified manifest the pin step then deletes`);
+  assert.ok(run.indexOf('cp "${M}/manifest.yaml" "${RUNNER_TEMP}/manifest-verified/manifest.yaml"') < run.indexOf('rm -rf "${M}"', hashCheck),
+    `${f} deletes the manifest before keeping the verified copy`);
   assert.ok(fs.existsSync(path.join(ROOT, 'agent/ci/audit-manifest.js')), 'agent/ci/audit-manifest.js is missing');
   // AG-5 end to end: a restore queued from the web restores the save, after a safety backup
   // stored BEFORE the command started, and a tampered backup is refused by name.
