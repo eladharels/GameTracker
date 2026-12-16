@@ -361,7 +361,7 @@ jobs:
           node agent/ci/audit-manifest.js "${M}/manifest.yaml" "${GITHUB_STEP_SUMMARY}"
           # Keep the verified file for the end-to-end step (the agent's installed copy), and
           # nothing else of this step's folder (the provenance clone).
-          mkdir -p "${RUNNER_TEMP}/manifest-verified"
+          rm -rf "${RUNNER_TEMP}/manifest-verified" && mkdir -p "${RUNNER_TEMP}/manifest-verified"
           cp "${M}/manifest.yaml" "${RUNNER_TEMP}/manifest-verified/manifest.yaml"
           echo "LUDUSAVI_MANIFEST=${RUNNER_TEMP}/manifest-verified/manifest.yaml" >> "$GITHUB_ENV"
           rm -rf "${M}"

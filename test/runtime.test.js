@@ -456,7 +456,8 @@ check('the Windows agent workflow is GitHub-hosted and checks the Ludusavi pins 
   const exported = run.split('\n').filter((l) => /LUDUSAVI_MANIFEST=\S/.test(l));
   assert.ok(exported.length === 1 && !/\$\{M\}/.test(exported[0]) && /\$\{RUNNER_TEMP\}\/manifest-verified\//.test(exported[0]),
     `${f} exports a verified manifest the pin step then deletes`);
-  assert.ok(run.indexOf('cp "${M}/manifest.yaml" "${RUNNER_TEMP}/manifest-verified/manifest.yaml"') < run.indexOf('rm -rf "${M}"', hashCheck),
+  const keptAt = run.indexOf('cp "${M}/manifest.yaml" "${RUNNER_TEMP}/manifest-verified/manifest.yaml"');
+  assert.ok(keptAt >= 0 && keptAt < run.indexOf('rm -rf "${M}"', hashCheck),
     `${f} deletes the manifest before keeping the verified copy`);
   assert.ok(fs.existsSync(path.join(ROOT, 'agent/ci/audit-manifest.js')), 'agent/ci/audit-manifest.js is missing');
   // AG-5 end to end: a restore queued from the web restores the save, after a safety backup
