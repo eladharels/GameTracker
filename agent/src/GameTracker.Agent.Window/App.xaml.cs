@@ -61,10 +61,14 @@ internal sealed partial class App : Application, IDisposable
         Microsoft.Win32.SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
 
         _http = AgentHttp.Create();
+        var log = new ActivityLog();
+        // agent.log in the data folder: the Activity tab, kept across restarts (bounded).
+        var toFile = AgentHost.FileLogSink(files);
+        log.Added += entry => toFile(entry.Text);
         LudusaviRunner ludusavi;
         try
         {
-            ludusavi = AgentHost.Ludusavi(files, _http, args.Ludusavi, args.Unpinned);
+            ludusavi = AgentHost.Ludusavi(files, _http, args.Ludusavi, args.Unpinned, log.Add);
         }
         catch (LudusaviException ex)
         {
@@ -73,10 +77,6 @@ internal sealed partial class App : Application, IDisposable
             return;
         }
 
-        var log = new ActivityLog();
-        // agent.log in the data folder: the Activity tab, kept across restarts (bounded).
-        var toFile = AgentHost.FileLogSink(files);
-        log.Added += entry => toFile(entry.Text);
         _service = AgentHost.Service(files, ludusavi, log.Add);
         _runtime = new AgentRuntime(files, AgentHost.TokenStore(files), _http, _service, log);
         var autostart = new RunKeyAutostart(AgentHost.StartupCommand(Environment.ProcessPath, args.DataDir is null ? null : files.Root));

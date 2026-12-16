@@ -126,11 +126,19 @@ jobs:
       # squashes the manifest's history on every update, and the commit is on no branch soon
       # after it is pinned. Its SHA-256 is the authority here (windows-agent checks the commit's
       # provenance); the installer re-checks it before it installs anything.
+      # The all-zero placeholder (the first step of a re-pin) builds an installer WITHOUT a
+      # manifest, which its setup refuses to install, so that windows-agent still runs and
+      # prints the values to pin; it then fails, and nothing is published.
       - name: Download the Ludusavi manifest and check its pin
         run: |
           set -euo pipefail
           pin() { pwsh -NoProfile -Command "(Get-Content -Raw agent/ludusavi.json | ConvertFrom-Json).manifest.$1" | tr -d '\r'; }
           COMMIT="$(pin commit)"; URL="$(pin url)"; SHA="$(pin sha256)"
+          if [ "${COMMIT}" = "0000000000000000000000000000000000000000" ]; then
+            echo "::warning::agent/ludusavi.json has no manifest pin: this installer carries none and its setup refuses to install. windows-agent prints the values to pin."
+            echo "LUDUSAVI_MANIFEST=" >> "$GITHUB_ENV"
+            exit 0
+          fi
           echo "${COMMIT}" | grep -Eq '^[0-9a-f]{40}$' || { echo "the manifest pin's commit is not a commit"; exit 1; }
           test "${URL}" = "https://raw.githubusercontent.com/mtkennerly/ludusavi-manifest/${COMMIT}/data/manifest.yaml" \
             || { echo "the manifest pin's url is not that commit's manifest"; exit 1; }
@@ -157,8 +165,9 @@ jobs:
           dotnet publish src/GameTracker.Agent.Cli "${COMMON[@]}" -p:AgentBuildNumber="${GITHUB_RUN_NUMBER}" -o "${I}/payload" > /dev/null
           dotnet publish src/GameTracker.Agent.Window "${COMMON[@]}" -p:AgentBuildNumber="${GITHUB_RUN_NUMBER}" -o "${I}/payload" > /dev/null
           cp "${LUDUSAVI_EXE}" "${I}/payload/ludusavi.exe"
-          cp "${LUDUSAVI_MANIFEST}" "${I}/payload/ludusavi-manifest.yaml"
-          for f in GameTrackerAgent.exe gt-agent.exe ludusavi.exe ludusavi-manifest.yaml; do test -f "${I}/payload/${f}"; done
+          # No manifest only for the all-zero placeholder (the step above); never published.
+          if [ -n "${LUDUSAVI_MANIFEST}" ]; then cp "${LUDUSAVI_MANIFEST}" "${I}/payload/ludusavi-manifest.yaml"; fi
+          for f in GameTrackerAgent.exe gt-agent.exe ludusavi.exe; do test -f "${I}/payload/${f}"; done
           zipdir() {
             SRC="$(cygpath -w "${I}/payload")" DST="$(cygpath -w "$1")" pwsh -NoProfile -Command \
               'Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::CreateFromDirectory($env:SRC, $env:DST, [IO.Compression.CompressionLevel]::Optimal, $false)'
@@ -290,8 +299,9 @@ jobs:
 
       # The Ludusavi MANIFEST (its list of games and their save locations) is pinned too:
       # one commit of mtkennerly/ludusavi-manifest and the file's SHA-256, in the same
-      # agent/ludusavi.json. The agent downloads exactly that file, checks the hash before
-      # Ludusavi may read it, and never lets Ludusavi download one. This step checks the pin
+      # agent/ludusavi.json. The installer ships exactly that file and the agent copies it into
+      # place (downloading it only when the installed copy is missing or not the pin), checks
+      # the hash before Ludusavi may read it, and never lets Ludusavi download one. This step checks the pin
       # itself, hash before anything uses the file. With the all-zero placeholder it prints
       # the values to pin (the head of the manifest's `data` branch) and FAILS, like an
       # upgrade of the Ludusavi pin: agent/README.md, "The manifest pin".
@@ -349,6 +359,7 @@ jobs:
           # allow-list (log and job summary). It fails only if it cannot read the manifest or
           # the rules' own examples do not hold; the agent's drop is the enforcement.
           node agent/ci/audit-manifest.js "${M}/manifest.yaml" "${GITHUB_STEP_SUMMARY}"
+          echo "LUDUSAVI_MANIFEST=${M}/manifest.yaml" >> "$GITHUB_ENV"
           rm -rf "${M}"
 
       # AG-6 part 2: build-installer's file, checked against ITS hash, installed here BEFORE
@@ -490,9 +501,13 @@ jobs:
           # agent run behind a DEAD https proxy: Ludusavi finding the custom game's saves below
           # (has_saves = t) then proves the agent used that copy and downloaded nothing. The
           # backend is plain http on localhost, which the https proxy does not touch.
+          # The proof rests on the agent failing CLOSED: a game list it cannot place fails the
+          # manifest lease, taken before Ludusavi runs, and a first scan in a fresh data folder
+          # then reports no saves (unit test A_game_list_failure_on_a_first_scan_reports_no_saves).
+          # .NET reads HTTPS_PROXY from the environment on Windows (AgentHttp: default proxy).
           # (Exported, not an `env` prefix: the background runs are stopped by their own PID.
           # Nothing after this line in the step needs https.)
-          cp "${RUNNER_TEMP}/manifest/manifest.yaml" "$(dirname "${LUDUSAVI_EXE}")/ludusavi-manifest.yaml"
+          cp "${LUDUSAVI_MANIFEST}" "$(dirname "${LUDUSAVI_EXE}")/ludusavi-manifest.yaml"
           export HTTPS_PROXY=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9
           A=("${W}/bin/gt-agent.exe" --data-dir "${W}/agent" --ludusavi "${LUDUSAVI_EXE}")
           # Native psql prints CRLF; strip the CR so `test "$(psqlq ...)" = "8"` compares text.

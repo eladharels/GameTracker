@@ -56,7 +56,8 @@ GameTracker is a self-hosted, multi-user **game library management web applicati
   setup), because upstream squashes that branch and the pinned commit is soon on no branch.
   The agent copies that file into place and downloads from **raw.githubusercontent.com** (its
   one outbound host besides the GameTracker server) only when it is missing or not the pin.
-  After the pin lands only its SHA-256 protects the content. It never lets Ludusavi fetch one. A SECONDARY manifest (`.ludusavi.yaml` in a game folder) is
+  After the pin lands only its SHA-256 protects the content.
+  It never lets Ludusavi fetch one. A SECONDARY manifest (`.ludusavi.yaml` in a game folder) is
   refused: the agent will not run Ludusavi next to one (AG-5's restore allow-list depends on it)
 - NuGet: `nuget.org` only, lock files, locked-mode restore in CI
 

@@ -38,13 +38,17 @@ public sealed class ManifestStore
     private readonly string _configDir;
     private readonly TimeSpan _downloadTimeout;
     private readonly string? _bundledPath;
+    private readonly Action<string>? _log;
 
     /// <param name="bundledPath">The installer's copy of the manifest (null: none, always
     /// download). Used only when its hash is the pin's.</param>
-    public ManifestStore(HttpClient http, ManifestPin? pin, string configDir, TimeSpan? downloadTimeout = null, string? bundledPath = null)
+    /// <param name="log">Where a fallback from that copy to the download is reported: a
+    /// damaged or edited install must not stay invisible until the download stops working.</param>
+    public ManifestStore(HttpClient http, ManifestPin? pin, string configDir, TimeSpan? downloadTimeout = null, string? bundledPath = null, Action<string>? log = null)
     {
         _downloadTimeout = downloadTimeout ?? DefaultDownloadTimeout;
         _bundledPath = bundledPath;
+        _log = log;
         _http = http ?? throw new ArgumentNullException(nameof(http));
         _pin = pin;
         _configDir = configDir ?? throw new ArgumentNullException(nameof(configDir));
@@ -108,25 +112,29 @@ public sealed class ManifestStore
     }
 
     /// <summary>Copies the installer's manifest into place when it is the pinned one; false
-    /// (nothing placed) when there is none, it cannot be read, or it does not match.</summary>
+    /// (nothing placed, and said in the log) when there is none, it cannot be read, or it does
+    /// not match. Anything but a cancellation falls back to the download, which is checked
+    /// the same way and reports its own failure as a <see cref="LudusaviException"/>.</summary>
     private async Task<bool> TryCopyBundledAsync(ManifestPin pin, CancellationToken ct)
     {
-        if (_bundledPath is null || !File.Exists(_bundledPath)) return false;
+        if (_bundledPath is null) return false;
+        if (!File.Exists(_bundledPath))
+        {
+            _log?.Invoke($"The installed game list ({_bundledPath}) is missing; downloading the pinned one.");
+            return false;
+        }
         try
         {
             await using var source = new FileStream(_bundledPath, FileMode.Open, FileAccess.Read, FileShare.Read);
-            if (source.Length > MaxBytes) return false;
+            if (source.Length > MaxBytes) throw TooLarge();
             await WriteVerifiedAsync(source, pin, ct).ConfigureAwait(false);
             return true;
         }
-        catch (LudusaviException)
+        catch (Exception e) when (e is not OperationCanceledException)
         {
-            // Not the pinned file (an old install's copy, damaged): download the pinned one.
-            return false;
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            // Unreadable (antivirus, permissions): the download is checked the same way.
+            // Not the pinned file (an old or edited copy), unreadable, or an odd file: never
+            // used. The download is held to the same pin.
+            _log?.Invoke($"The installed game list ({_bundledPath}) was not used ({e.Message}); downloading the pinned one.");
             return false;
         }
     }

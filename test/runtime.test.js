@@ -841,6 +841,13 @@ check('agent.yml publishes exactly one tested installer, from main only, never r
   const mCopy = b.indexOf('cp "${LUDUSAVI_MANIFEST}" "${I}/payload/ludusavi-manifest.yaml"');
   assert.ok(mCheck >= 0 && mCopy > mCheck && mCopy < b.indexOf('zipdir "${I}/payload.zip"'),
     'build-installer does not put the pin-checked manifest into the payload');
+  // The all-zero placeholder (a re-pin's first push) must not fail build-installer before the
+  // manifest is downloaded: windows-agent `needs:` it, and it is windows-agent that prints the
+  // values to pin (Architect, the manifest PR).
+  const zero = b.indexOf('if [ "${COMMIT}" = "0000000000000000000000000000000000000000" ]; then');
+  assert.ok(zero >= 0 && zero < b.indexOf('curl -fsS --proto =https --retry 3 --max-filesize 67108864 -o "${M}/manifest.yaml"')
+    && /LUDUSAVI_MANIFEST=" >> "\$GITHUB_ENV"\n\s*exit 0/.test(b),
+    'build-installer fails on the all-zero manifest placeholder, so windows-agent never prints the values to pin');
   const mCurls = b.split('\n').filter((l) => /curl\b.*manifest\.yaml/.test(l));
   assert.ok(mCurls.length > 0, 'build-installer does not download the manifest');
   for (const line of mCurls) {

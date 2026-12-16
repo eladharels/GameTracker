@@ -108,7 +108,9 @@ gt-agent forget                                      # delete the token here
     before Ludusavi may read it. It copies it from the one the installer shipped
     (`ludusavi-manifest.yaml` next to `ludusavi.exe`), and downloads it from the pin's URL
     only when that copy is missing or does not match (a development build, a damaged
-    install). A copy that no longer matches is replaced. Until `ludusavi.json` holds a real pin, the agent refuses to use any manifest:
+    install). A copy that no longer matches is replaced, and a fallback from the installed
+    copy to the download is written to the agent's log. The installed copy is looked for next
+    to the `ludusavi.exe` in use, so `--ludusavi <elsewhere>` (development) downloads instead. Until `ludusavi.json` holds a real pin, the agent refuses to use any manifest:
     scans report the games without saves and say why, and backups fail.
   - The pin covers the PRIMARY manifest only. Ludusavi also merges a SECONDARY manifest, a
     `.ludusavi.yaml` in a game's own folder (`<steam>/steamapps/common/*/` and `<root>/*/`),

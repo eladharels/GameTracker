@@ -33,8 +33,9 @@ public enum UninstallOutcome { Removed, AgentRunning }
 /// <item>Never under a running agent: the window or <c>gt-agent run</c> holding the data
 /// folder, or any program started from the install folder. The person is asked to close it.</item>
 /// <item>The payload is checked whole before it replaces anything: every entry stays inside
-/// the staging folder, the size is counted (not trusted from the zip), the three programs are
-/// there, ludusavi.exe is the pinned build, and the bundled manifest is the pinned one.</item>
+/// the staging folder, the size is counted (not trusted from the zip), every file in
+/// <see cref="InstallLayout.RequiredFiles"/> is there, ludusavi.exe is the pinned build, and the
+/// bundled manifest is the pinned one.</item>
 /// <item>The swap is two renames in one parent folder; a failure puts the old install back.</item>
 /// <item>The data folder (pairing, settings, log) is never written: an upgrade keeps it, and
 /// an uninstall removes it only when asked.</item>
