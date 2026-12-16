@@ -121,10 +121,30 @@ jobs:
           test "${EXE_SHA}" = "$(pin exeSha256)" || { echo "ludusavi.exe does not match agent/ludusavi.json exeSha256"; exit 1; }
           echo "LUDUSAVI_EXE=${L}/bin/ludusavi.exe" >> "$GITHUB_ENV"
 
+      # The pinned Ludusavi MANIFEST ships in the payload (ludusavi-manifest.yaml), so an
+      # installed agent never depends on GitHub still serving the pinned commit: upstream
+      # squashes the manifest's history on every update, and the commit is on no branch soon
+      # after it is pinned. Its SHA-256 is the authority here (windows-agent checks the commit's
+      # provenance); the installer re-checks it before it installs anything.
+      - name: Download the Ludusavi manifest and check its pin
+        run: |
+          set -euo pipefail
+          pin() { pwsh -NoProfile -Command "(Get-Content -Raw agent/ludusavi.json | ConvertFrom-Json).manifest.$1" | tr -d '\r'; }
+          COMMIT="$(pin commit)"; URL="$(pin url)"; SHA="$(pin sha256)"
+          echo "${COMMIT}" | grep -Eq '^[0-9a-f]{40}$' || { echo "the manifest pin's commit is not a commit"; exit 1; }
+          test "${URL}" = "https://raw.githubusercontent.com/mtkennerly/ludusavi-manifest/${COMMIT}/data/manifest.yaml" \
+            || { echo "the manifest pin's url is not that commit's manifest"; exit 1; }
+          M="${RUNNER_TEMP}/manifest"
+          rm -rf "${M}" && mkdir -p "${M}"
+          curl -fsS --proto =https --retry 3 --max-filesize 67108864 -o "${M}/manifest.yaml" "${URL}"
+          GOT="$(sha256sum < "${M}/manifest.yaml" | cut -d' ' -f1)"
+          test "${GOT}" = "${SHA}" || { echo "the downloaded manifest does not match agent/ludusavi.json manifest.sha256"; exit 1; }
+          echo "LUDUSAVI_MANIFEST=${M}/manifest.yaml" >> "$GITHUB_ENV"
+
       # The payload is the window and gt-agent, both self-contained (no .NET install needed on
-      # the PC), published into ONE folder, plus the pinned ludusavi.exe and version.txt. The
-      # setup embeds it and refuses it unless ludusavi.exe is the pin and version.txt is its
-      # own version. Version 0.2.<run number>, ONE build number for every part. A second
+      # the PC), published into ONE folder, plus the pinned ludusavi.exe, the pinned manifest and
+      # version.txt. The setup embeds it and refuses it unless ludusavi.exe and the manifest are
+      # the pins and version.txt is its own version. Version 0.2.<run number>, ONE build number for every part. A second
       # setup, 0.2.0 (version.txt rewritten to match), plays "the previous release" for the
       # upgrade and downgrade checks; it is never published.
       - name: Build the installer
@@ -137,7 +157,8 @@ jobs:
           dotnet publish src/GameTracker.Agent.Cli "${COMMON[@]}" -p:AgentBuildNumber="${GITHUB_RUN_NUMBER}" -o "${I}/payload" > /dev/null
           dotnet publish src/GameTracker.Agent.Window "${COMMON[@]}" -p:AgentBuildNumber="${GITHUB_RUN_NUMBER}" -o "${I}/payload" > /dev/null
           cp "${LUDUSAVI_EXE}" "${I}/payload/ludusavi.exe"
-          for f in GameTrackerAgent.exe gt-agent.exe ludusavi.exe; do test -f "${I}/payload/${f}"; done
+          cp "${LUDUSAVI_MANIFEST}" "${I}/payload/ludusavi-manifest.yaml"
+          for f in GameTrackerAgent.exe gt-agent.exe ludusavi.exe ludusavi-manifest.yaml; do test -f "${I}/payload/${f}"; done
           zipdir() {
             SRC="$(cygpath -w "${I}/payload")" DST="$(cygpath -w "$1")" pwsh -NoProfile -Command \
               'Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::CreateFromDirectory($env:SRC, $env:DST, [IO.Compression.CompressionLevel]::Optimal, $false)'
@@ -374,6 +395,8 @@ jobs:
           test "$(setup "${OLD}")" = "0"
           test "$(reg_version)" = "0.2.0"
           test -f "${INST}/GameTrackerAgent.exe" && test -f "${INST}/gt-agent.exe" && test -f "${INST}/ludusavi.exe"
+          # The pinned manifest is installed next to ludusavi.exe (the agent's offline copy).
+          test "$(sha256sum < "${INST}/ludusavi-manifest.yaml" | cut -d' ' -f1)" = "$(node -e "process.stdout.write(require('./agent/ludusavi.json').manifest.sha256)")"
           test -f "${LNK}"
           "${INST}/gt-agent.exe" config --schedule 12 > /dev/null
           echo "kept" > "${DATA}/upgrade-marker.txt"
@@ -463,6 +486,14 @@ jobs:
 
           cd agent
           dotnet publish src/GameTracker.Agent.Cli -c Release --no-restore -o "${W}/bin" > /dev/null
+          # The pinned manifest next to ludusavi.exe, where the installer puts it, and every
+          # agent run behind a DEAD https proxy: Ludusavi finding the custom game's saves below
+          # (has_saves = t) then proves the agent used that copy and downloaded nothing. The
+          # backend is plain http on localhost, which the https proxy does not touch.
+          # (Exported, not an `env` prefix: the background runs are stopped by their own PID.
+          # Nothing after this line in the step needs https.)
+          cp "${RUNNER_TEMP}/manifest/manifest.yaml" "$(dirname "${LUDUSAVI_EXE}")/ludusavi-manifest.yaml"
+          export HTTPS_PROXY=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9
           A=("${W}/bin/gt-agent.exe" --data-dir "${W}/agent" --ludusavi "${LUDUSAVI_EXE}")
           # Native psql prints CRLF; strip the CR so `test "$(psqlq ...)" = "8"` compares text.
           psqlq() { "${PGBIN}/psql" -Atqc "$1" | tr -d '\r'; }

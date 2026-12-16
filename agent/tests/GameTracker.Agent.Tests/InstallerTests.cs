@@ -51,8 +51,11 @@ internal sealed class FakeInstallSystem : IInstallSystem
 public sealed class InstallerTests : IDisposable
 {
     private static readonly byte[] Ludusavi = Encoding.UTF8.GetBytes("pinned ludusavi build");
+    private static readonly byte[] Manifest = Encoding.UTF8.GetBytes("Some Game:\n  files: {}\n");
+    private const string ManifestCommit = "0123456789abcdef0123456789abcdef01234567";
     private static readonly LudusaviPin Pin = new("0.31.0", "https://example.invalid/l.zip", new string('a', 64),
-        Convert.ToHexString(SHA256.HashData(Ludusavi)).ToLowerInvariant());
+        Convert.ToHexString(SHA256.HashData(Ludusavi)).ToLowerInvariant(),
+        new ManifestPin(ManifestCommit, ManifestPin.UrlFor(ManifestCommit), Convert.ToHexString(SHA256.HashData(Manifest)).ToLowerInvariant()));
 
     private readonly TempDir _temp = new();
     private readonly InstallLayout _layout;
@@ -63,7 +66,7 @@ public sealed class InstallerTests : IDisposable
 
     public void Dispose() => _temp.Dispose();
 
-    private static MemoryStream Payload(Action<ZipArchive>? also = null, byte[]? ludusavi = null, string? omit = null, string marker = "v1", string? version = null)
+    private static MemoryStream Payload(Action<ZipArchive>? also = null, byte[]? ludusavi = null, string? omit = null, string marker = "v1", string? version = null, byte[]? manifest = null)
     {
         var ms = new MemoryStream();
         using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
@@ -77,6 +80,7 @@ public sealed class InstallerTests : IDisposable
             Add(InstallLayout.WindowExe, Encoding.UTF8.GetBytes("window " + marker));
             Add(InstallLayout.CliExe, Encoding.UTF8.GetBytes("cli " + marker));
             Add(InstallLayout.LudusaviExe, ludusavi ?? Ludusavi);
+            Add(InstallLayout.ManifestFile, manifest ?? Manifest);
             // The version the test installs, as agent.yml writes it (with a line ending).
             Add(InstallLayout.VersionFile, Encoding.UTF8.GetBytes((version ?? "0.2.10") + "\r\n"));
             Add("runtimes/win-x64/native/thing.dll", Encoding.UTF8.GetBytes("native"));
@@ -213,6 +217,32 @@ public sealed class InstallerTests : IDisposable
 
         Assert.Equal("window v1", File.ReadAllText(Program(InstallLayout.WindowExe)));
         Assert.Equal(new Version(0, 2, 10), _system.Installed);
+    }
+
+    [Fact]
+    public void A_payload_without_the_pinned_game_list_refuses_and_keeps_the_old_install()
+    {
+        Install("0.2.10");
+        var missing = Install("0.2.11", Payload(omit: InstallLayout.ManifestFile, version: "0.2.11"));
+        Assert.Equal(InstallOutcome.InvalidPayload, missing.Outcome);
+        Assert.Contains(InstallLayout.ManifestFile, missing.Detail, StringComparison.Ordinal);
+
+        var other = Install("0.2.11", Payload(manifest: "Evil:\n  files: {}\n"u8.ToArray(), version: "0.2.11"));
+        Assert.Equal(InstallOutcome.InvalidPayload, other.Outcome);
+        Assert.Contains("game list", other.Detail, StringComparison.Ordinal);
+
+        var noPin = Installer.Install(Payload(version: "0.2.11"), new Version(0, 2, 11), _layout, _system, Pin with { Manifest = null });
+        Assert.Equal(InstallOutcome.InvalidPayload, noPin.Outcome);
+
+        Assert.Equal("window v1", File.ReadAllText(Program(InstallLayout.WindowExe)));
+        Assert.Equal(new Version(0, 2, 10), _system.Installed);
+    }
+
+    [Fact]
+    public void The_pinned_game_list_is_installed_next_to_ludusavi()
+    {
+        Assert.True(Install("0.2.10").Succeeded);
+        Assert.Equal(Manifest, File.ReadAllBytes(Program(InstallLayout.ManifestFile)));
     }
 
     [Fact]

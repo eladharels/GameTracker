@@ -833,6 +833,19 @@ check('agent.yml publishes exactly one tested installer, from main only, never r
   assert.strictEqual(build['runs-on'], 'windows-latest');
   assert.ok(/ludusavi\.exe does not match agent\/ludusavi\.json exeSha256/.test(b), 'build-installer does not check ludusavi.exe against its pin');
   assert.ok(!/\$\{LUDUSAVI_EXE\}"?\s+(--|[a-z])/m.test(b), 'build-installer runs Ludusavi');
+  // The pinned MANIFEST ships in the payload, so an installed agent never depends on GitHub
+  // still serving the pinned commit (upstream squashes its history on every update). It is
+  // checked against the pin BEFORE it is copied in, the copy is zipped, and its download
+  // follows no redirect and speaks only https, like windows-agent's (CISO, the manifest PR).
+  const mCheck = b.indexOf('does not match agent/ludusavi.json manifest.sha256');
+  const mCopy = b.indexOf('cp "${LUDUSAVI_MANIFEST}" "${I}/payload/ludusavi-manifest.yaml"');
+  assert.ok(mCheck >= 0 && mCopy > mCheck && mCopy < b.indexOf('zipdir "${I}/payload.zip"'),
+    'build-installer does not put the pin-checked manifest into the payload');
+  const mCurls = b.split('\n').filter((l) => /curl\b.*manifest\.yaml/.test(l));
+  assert.ok(mCurls.length > 0, 'build-installer does not download the manifest');
+  for (const line of mCurls) {
+    assert.ok(/--proto =https/.test(line) && !/\s-[a-zA-Z]*L/.test(line), `build-installer: a manifest download may follow a redirect: ${line.trim()}`);
+  }
   // ONE build number for every part, and the payload's version.txt from the same number,
   // which the setup checks against its own version (Architect).
   const numbered = b.match(/dotnet publish src\/GameTracker\.Agent\.(Cli|Window|Setup)\b[^\n]*-p:AgentBuildNumber="\$\{GITHUB_RUN_NUMBER\}"/g) || [];
@@ -854,9 +867,19 @@ check('agent.yml publishes exactly one tested installer, from main only, never r
     ['the installed window is self-tested', /"\$\{INST\}\/GameTrackerAgent\.exe" --self-test/],
     ['a downgrade is refused', /test "\$\(setup "\$\{OLD\}"\)" = "10"/],
     ['a running agent is refused', /test "\$\{CODE\}" = "11"/],
+    ['the pinned manifest is installed', /sha256sum < "\$\{INST\}\/ludusavi-manifest\.yaml"[^\n]*manifest\.sha256/],
     ['uninstall removes the program', /gone "\$\{INST\}"/],
     ['uninstall keeps the data', /test -f "\$\{DATA\}\/settings\.json" && test -f "\$\{DATA\}\/upgrade-marker\.txt"/],
   ]) assert.ok(re.test(t), `agent.yml does not check that ${what}`);
+  // And the agent USES that copy: every end-to-end agent run is behind a dead https proxy
+  // (exported after the step's last https call, before the first scan), with the manifest
+  // next to ludusavi.exe, so Ludusavi finding the saves proves nothing was downloaded.
+  const e2e = stepRun(tested.steps[e2eAt]);
+  const deadProxy = e2e.indexOf('export HTTPS_PROXY=http://127.0.0.1:9');
+  const placed = e2e.indexOf('ludusavi-manifest.yaml"');
+  assert.ok(placed >= 0 && deadProxy > placed && deadProxy < e2e.indexOf('"${A[@]}" scan'),
+    'the end-to-end runs do not prove the agent uses the shipped manifest offline');
+  assert.ok(!/https:\/\//.test(e2e.slice(deadProxy)), 'the end-to-end step needs https after the dead proxy is set');
   const hash = build.steps.find((st) => st.id === 'hash');
   assert.ok(hash && build.outputs.sha256 === '${{ steps.hash.outputs.sha256 }}', 'build-installer does not hand over the hash it computed');
   assert.ok(build.steps.some((st) => String(st.uses || '').startsWith('actions/upload-artifact@') && st.with.name === 'gametracker-agent-installer'),

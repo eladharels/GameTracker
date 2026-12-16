@@ -144,6 +144,69 @@ public class ManifestPinTests
         Assert.Equal(LudusaviFailure.GameList, e.Reason);
     }
 
+    [Fact]
+    public async Task The_installed_copy_is_used_and_nothing_is_downloaded()
+    {
+        using var t = new TempDir();
+        const string content = "Some Game:\n  files: {}\n";
+        var bundled = t.Write("ludusavi-manifest.yaml", content);
+        var h = new FakeHandler(_ => FakeHandler.Empty(HttpStatusCode.NotFound));
+        var store = new ManifestStore(new HttpClient(h), Pin(content), t.Combine("cfg"), bundledPath: bundled);
+
+        (await store.EnsureAsync()).Dispose();
+
+        Assert.Empty(h.Requests);   // GitHub no longer serving the pinned commit changes nothing
+        Assert.Equal(content, File.ReadAllText(store.FilePath));
+        Assert.Equal(content, File.ReadAllText(bundled));   // the installed copy is read, never moved
+    }
+
+    [Fact]
+    public async Task An_installed_copy_that_is_not_the_pin_is_never_used_and_the_pin_is_downloaded()
+    {
+        using var t = new TempDir();
+        const string content = "real";
+        var bundled = t.Write("ludusavi-manifest.yaml", "an older or edited list");
+        var h = new FakeHandler(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(content) });
+        var store = new ManifestStore(new HttpClient(h), Pin(content), t.Combine("cfg"), bundledPath: bundled);
+
+        (await store.EnsureAsync()).Dispose();
+
+        Assert.Single(h.Requests);
+        Assert.Equal(content, File.ReadAllText(store.FilePath));
+        Assert.Equal("manifest.yaml", Path.GetFileName(Assert.Single(Directory.GetFiles(t.Combine("cfg")))));
+    }
+
+    [Fact]
+    public async Task A_wrong_installed_copy_and_a_failed_download_place_nothing()
+    {
+        using var t = new TempDir();
+        var bundled = t.Write("ludusavi-manifest.yaml", "not the pin");
+        var h = new FakeHandler(_ => FakeHandler.Empty(HttpStatusCode.NotFound));
+        var store = new ManifestStore(new HttpClient(h), Pin("real"), t.Combine("cfg"), bundledPath: bundled);
+
+        var e = await Assert.ThrowsAsync<LudusaviException>(() => store.EnsureAsync());
+        Assert.Equal(LudusaviFailure.GameList, e.Reason);
+        Assert.Contains("404", e.Message, StringComparison.Ordinal);
+        Assert.False(File.Exists(store.FilePath));
+    }
+
+    [Fact]
+    public async Task A_stale_placed_copy_is_replaced_from_the_installed_one_after_an_upgrade()
+    {
+        using var t = new TempDir();
+        const string content = "the new pin";
+        Directory.CreateDirectory(t.Combine("cfg"));
+        File.WriteAllText(t.Combine("cfg", "manifest.yaml"), "the previous release's pin");
+        var bundled = t.Write("ludusavi-manifest.yaml", content);
+        var h = new FakeHandler(_ => FakeHandler.Empty(HttpStatusCode.NotFound));
+        var store = new ManifestStore(new HttpClient(h), Pin(content), t.Combine("cfg"), bundledPath: bundled);
+
+        (await store.EnsureAsync()).Dispose();
+
+        Assert.Empty(h.Requests);
+        Assert.Equal(content, File.ReadAllText(store.FilePath));
+    }
+
     /// <summary>A body that never sends a byte until it is cancelled.</summary>
     private sealed class StallingStream : Stream
     {

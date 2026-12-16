@@ -34,7 +34,7 @@ public enum UninstallOutcome { Removed, AgentRunning }
 /// folder, or any program started from the install folder. The person is asked to close it.</item>
 /// <item>The payload is checked whole before it replaces anything: every entry stays inside
 /// the staging folder, the size is counted (not trusted from the zip), the three programs are
-/// there, and ludusavi.exe is the pinned build.</item>
+/// there, ludusavi.exe is the pinned build, and the bundled manifest is the pinned one.</item>
 /// <item>The swap is two renames in one parent folder; a failure puts the old install back.</item>
 /// <item>The data folder (pairing, settings, log) is never written: an upgrade keeps it, and
 /// an uninstall removes it only when asked.</item>
@@ -236,9 +236,15 @@ public static class Installer
         }
         if (!pin.HasExeHash) return "This build has no Ludusavi pin.";
         var hash = LudusaviPin.Sha256OfFile(Path.Combine(staging, InstallLayout.LudusaviExe));
-        return string.Equals(hash, pin.ExeSha256, StringComparison.OrdinalIgnoreCase)
+        if (!string.Equals(hash, pin.ExeSha256, StringComparison.OrdinalIgnoreCase))
+        {
+            return "The installer's ludusavi.exe is not the pinned build.";
+        }
+        if (pin.Manifest is not { IsPinned: true } manifest) return "This build has no pinned game list.";
+        var manifestHash = LudusaviPin.Sha256OfFile(Path.Combine(staging, InstallLayout.ManifestFile));
+        return string.Equals(manifestHash, manifest.Sha256, StringComparison.OrdinalIgnoreCase)
             ? null
-            : "The installer's ludusavi.exe is not the pinned build.";
+            : "The installer's game list is not the pinned one.";
     }
 
     // A staging or old folder an interrupted install left behind. When the install folder

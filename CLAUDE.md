@@ -51,9 +51,12 @@ GameTracker is a self-hosted, multi-user **game library management web applicati
 - Bundles **Ludusavi 0.31.0**, pinned by zip AND exe SHA-256 in `agent/ludusavi.json` (the ONE
   pin: embedded in the agent, checked by CI, held equal by runtime.test.js)
 - Ludusavi's **manifest** is pinned in the same file (one commit of
-  `mtkennerly/ludusavi-manifest`'s `data` branch + SHA-256). The agent downloads it itself from
-  **raw.githubusercontent.com** (its one outbound host besides the GameTracker server) and
-  never lets Ludusavi fetch one. A SECONDARY manifest (`.ludusavi.yaml` in a game folder) is
+  `mtkennerly/ludusavi-manifest`'s `data` branch + SHA-256). The INSTALLER ships it
+  (`ludusavi-manifest.yaml` next to ludusavi.exe, hash-checked by `build-installer` and by the
+  setup), because upstream squashes that branch and the pinned commit is soon on no branch.
+  The agent copies that file into place and downloads from **raw.githubusercontent.com** (its
+  one outbound host besides the GameTracker server) only when it is missing or not the pin.
+  After the pin lands only its SHA-256 protects the content. It never lets Ludusavi fetch one. A SECONDARY manifest (`.ludusavi.yaml` in a game folder) is
   refused: the agent will not run Ludusavi next to one (AG-5's restore allow-list depends on it)
 - NuGet: `nuget.org` only, lock files, locked-mode restore in CI
 
@@ -690,8 +693,8 @@ GameTracker/
 │   │                               #   --uninstall [--quiet] [--remove-data]: Windows' uninstaller
 │   ├── src/GameTracker.Agent.Setup # AG-6 part 2: GameTrackerAgentSetup.exe, the installer (a
 │   │                               #   thin host over Core/Install). Per user, no admin, payload
-│   │                               #   embedded (self-contained window + CLI + pinned Ludusavi,
-│   │                               #   re-checked against the pin). Never a downgrade, never under
+│   │                               #   embedded (self-contained window + CLI + pinned Ludusavi
+│   │                               #   and its pinned manifest, re-checked against the pins). Never a downgrade, never under
 │   │                               #   a running agent, never writes the data folder. Core/Updates
 │   │                               #   reads /download/gametracker-agent.json and only SAYS a newer
 │   │                               #   version exists (window banner, gt-agent status); the button

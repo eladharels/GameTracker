@@ -522,6 +522,10 @@ SmartScreen "More info, Run anyway" for each new download is accepted.
     running, and a compromised backend dependency there could otherwise rewrite the payload
     before it is hashed. **The installer's trust base is the .NET SDK, the locked NuGet
     packages and the Ludusavi pin, nothing else.** Ludusavi is hash-checked there, never run.
+    The pinned manifest goes into the payload the same way (hash-checked, then copied in), so
+    an installed agent never depends on GitHub serving a commit upstream has squashed away.
+    After a pin lands only its SHA-256 protects the content: the commit's provenance is
+    checked once, in the pull request that changes it.
   - `windows-agent` downloads that file, checks it against `build-installer`'s hash, and tests
     it (below) before it starts its own backend.
   - `publish-agent`, the one self-hosted job, `needs:` both, downloads the file, RECOMPUTES the
