@@ -103,10 +103,14 @@ gt-agent forget                                      # delete the token here
   - It runs only after its SHA-256 matches the pin in `ludusavi.json`.
   - It always runs with the agent's own `--config` and with stdin closed.
   - Its arguments are passed as a list, and game titles come after `--`.
-  - It never downloads its manifest (`--no-manifest-update` on every call). The agent
-    downloads the PINNED manifest itself, checks its SHA-256 before Ludusavi may read it, and
-    puts it where Ludusavi looks (`<config>/manifest.yaml`). A copy that no longer matches is
-    replaced. Until `ludusavi.json` holds a real pin, the agent refuses to use any manifest:
+  - It never downloads its manifest (`--no-manifest-update` on every call). The agent puts
+    the PINNED manifest where Ludusavi looks (`<config>/manifest.yaml`), checking its SHA-256
+    before Ludusavi may read it. It copies it from the one the installer shipped
+    (`ludusavi-manifest.yaml` next to `ludusavi.exe`), and downloads it from the pin's URL
+    only when that copy is missing or does not match (a development build, a damaged
+    install). A copy that no longer matches is replaced, and a fallback from the installed
+    copy to the download is written to the agent's log. The installed copy is looked for next
+    to the `ludusavi.exe` in use, so `--ludusavi <elsewhere>` (development) downloads instead. Until `ludusavi.json` holds a real pin, the agent refuses to use any manifest:
     scans report the games without saves and say why, and backups fail.
   - The pin covers the PRIMARY manifest only. Ludusavi also merges a SECONDARY manifest, a
     `.ludusavi.yaml` in a game's own folder (`<steam>/steamapps/common/*/` and `<root>/*/`),
@@ -313,7 +317,10 @@ outputs its hash. Then `windows-agent`:
    line between the markers into `base64 -d > screen.png`.
 3. Downloads the Ludusavi release zip and checks its SHA-256 BEFORE extracting, then checks the
    exe's SHA-256.
-4. Downloads the pinned manifest and checks its SHA-256 (see "The manifest pin").
+4. Downloads the pinned manifest and checks its SHA-256 (see "The manifest pin"). The
+   end-to-end runs put it next to `ludusavi.exe`, as the installer does, and run every
+   `gt-agent` behind a dead https proxy: Ludusavi finding the saves proves the agent used that
+   copy and downloaded nothing.
 5. Starts the backend and a throwaway Postgres on the runner.
 6. Drives the real `gt-agent` through pairing, a scan, a backup, an unchanged re-backup, a
    changed backup, the folder lock (a `scan` beside a running `run` is refused), a queued
@@ -384,3 +391,16 @@ as `C:/...` and `<winDir>/...`, and the agent's drop is the enforcement.
 The manifest changes daily; a pin is a snapshot. Move it when a game's saves are missing,
 and at least before each agent release. The pin is embedded in the agent, so a new manifest
 ships with a new agent build.
+
+**The installer carries the manifest.** `build-installer` downloads the pinned file, checks
+its SHA-256 and puts it in the payload as `ludusavi-manifest.yaml`; the setup refuses a payload
+whose copy is not the pin, and installs it next to `ludusavi.exe`. An installed agent copies
+it into place and never needs GitHub for it. That matters because the pinned commit is on no
+branch upstream a day after it is taken: GitHub still serves it today, and nothing promises it
+will. The download is kept only as a fallback (a development build run from its output
+folder, or an install whose copy was damaged or deleted).
+
+**After the pin lands, only the SHA-256 protects the content.** The commit's provenance (on
+the official `data` branch) is checked once, in the pull request that changes the pin; from
+then on the commit is unreferenced upstream, and every later check, in CI, in the installer
+and in the agent, is the hash alone. Never loosen it.

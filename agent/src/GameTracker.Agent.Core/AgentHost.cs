@@ -33,10 +33,12 @@ public static class AgentHost
     public static string DefaultLudusaviPath() =>
         Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "ludusavi.exe" : "ludusavi");
 
-    /// <summary>The pinned Ludusavi, with the pinned manifest fetched over
-    /// <paramref name="http"/>. <paramref name="unpinned"/> (development only) skips the
-    /// EXE's hash; the manifest is pinned regardless.</summary>
-    public static LudusaviRunner Ludusavi(AgentFiles files, HttpClient http, string? exe = null, bool unpinned = false)
+    /// <summary>The pinned Ludusavi, with the pinned manifest taken from the installer's copy
+    /// next to ludusavi.exe, or fetched over <paramref name="http"/> when that copy is missing
+    /// or not the pin. <paramref name="unpinned"/> (development only) skips the EXE's hash;
+    /// the manifest is pinned regardless. <paramref name="log"/> hears when the installed
+    /// manifest was not used.</summary>
+    public static LudusaviRunner Ludusavi(AgentFiles files, HttpClient http, string? exe = null, bool unpinned = false, Action<string>? log = null)
     {
         ArgumentNullException.ThrowIfNull(files);
         ArgumentNullException.ThrowIfNull(http);
@@ -48,8 +50,10 @@ public static class AgentHost
                 ? embedded.ExeSha256
                 : throw new LudusaviException("This build has no pinned Ludusavi hash; use --ludusavi-unpinned for development.");
         }
-        return new LudusaviRunner(exe ?? DefaultLudusaviPath(), files.LudusaviConfigDir, pin,
-            new ManifestStore(http, LudusaviPin.Embedded.Manifest, files.LudusaviConfigDir));
+        var exePath = Path.GetFullPath(exe ?? DefaultLudusaviPath());
+        var bundled = Path.GetDirectoryName(exePath) is { } dir ? Path.Combine(dir, Install.InstallLayout.ManifestFile) : null;
+        return new LudusaviRunner(exePath, files.LudusaviConfigDir, pin,
+            new ManifestStore(http, LudusaviPin.Embedded.Manifest, files.LudusaviConfigDir, bundledPath: bundled, log: log));
     }
 
     /// <summary>The server client, or null when this computer is not paired.</summary>

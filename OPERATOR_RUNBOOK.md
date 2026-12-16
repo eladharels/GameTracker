@@ -320,6 +320,27 @@ than the one published. Two ways it stalls, neither of which breaks anything alr
 
 Check what is published with `cat /home/docker/gametracker/agent-download/gametracker-agent.json`.
 
+### When the pinned Ludusavi manifest stops downloading
+
+An INSTALLED agent does not need the download: the installer ships the pinned manifest next to
+`ludusavi.exe`. What breaks when GitHub stops serving the pinned commit (upstream squashes the
+manifest's history, so that commit is on no branch) is CI: `agent.yml`'s `build-installer`
+and `windows-agent` fail on the manifest download with a 404, and no new installer is built.
+A development build run from its output folder fails its scans with "The game list could not
+be downloaded (the server answered 404)".
+
+A second symptom, on a push to `main` that CHANGES the pin: `windows-agent` fails with "the
+manifest pin's commit ... is not on mtkennerly/ludusavi-manifest's data branch", and
+`publish-agent` does not run. Upstream squashed the branch between the pull request's run and
+the merge, so the commit was no longer the branch's head. That is the check working as
+intended (it fails closed); never skip it.
+
+Recovery for both is a re-pin, in one pull request, the same day (`agent/README.md`, "The manifest
+pin"): zero the pin, push, copy the three values the job prints, push again, merge promptly
+(before the next upstream update moves the head again). The merge
+builds and publishes an installer carrying the new manifest. Never loosen the hash check to
+get past the 404.
+
 ---
 
 ## MOB-40: the Android release signing key

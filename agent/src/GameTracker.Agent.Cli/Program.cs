@@ -149,7 +149,7 @@ internal static class Cli
             Console.WriteLine(line);
             toFile?.Invoke(line);
         }
-        using var agent = AgentHost.Service(files, AgentHost.Ludusavi(files, http, o.Get("ludusavi"), o.Flag("ludusavi-unpinned")), Log);
+        using var agent = AgentHost.Service(files, AgentHost.Ludusavi(files, http, o.Get("ludusavi"), o.Flag("ludusavi-unpinned"), Log), Log);
         var api = AgentHost.Api(http, settings, tokens);
         switch (command)
         {

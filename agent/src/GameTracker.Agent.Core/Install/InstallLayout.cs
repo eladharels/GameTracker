@@ -14,13 +14,19 @@ public sealed record InstallLayout(string ProgramDir, string ShortcutPath)
     public const string CliExe = "gt-agent.exe";
     public const string LudusaviExe = "ludusavi.exe";
 
+    /// <summary>The pinned Ludusavi manifest, shipped with the agent so an installed agent never
+    /// depends on GitHub still serving the pinned commit (upstream squashes that history on
+    /// every update). Next to ludusavi.exe; <see cref="Ludusavi.ManifestStore"/> uses it only
+    /// when its hash is the pin's.</summary>
+    public const string ManifestFile = "ludusavi-manifest.yaml";
+
     /// <summary>The payload's own version, written by the build (agent.yml) from the SAME
     /// build number as the setup. The installer refuses a payload whose version is not its
     /// own, so a setup can never register one version while installing another.</summary>
     public const string VersionFile = "version.txt";
 
     /// <summary>The files a payload must hold, or it is not this agent and nothing is installed.</summary>
-    public static IReadOnlyList<string> RequiredFiles { get; } = [WindowExe, CliExe, LudusaviExe, VersionFile];
+    public static IReadOnlyList<string> RequiredFiles { get; } = [WindowExe, CliExe, LudusaviExe, ManifestFile, VersionFile];
 
     public const string DisplayName = "GameTracker Agent";
     public const string Publisher = "GameTracker";

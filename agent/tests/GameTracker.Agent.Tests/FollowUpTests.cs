@@ -144,6 +144,92 @@ public class ManifestPinTests
         Assert.Equal(LudusaviFailure.GameList, e.Reason);
     }
 
+    [Fact]
+    public async Task The_installed_copy_is_used_and_nothing_is_downloaded()
+    {
+        using var t = new TempDir();
+        const string content = "Some Game:\n  files: {}\n";
+        var bundled = t.Write("ludusavi-manifest.yaml", content);
+        var h = new FakeHandler(_ => FakeHandler.Empty(HttpStatusCode.NotFound));
+        var store = new ManifestStore(new HttpClient(h), Pin(content), t.Combine("cfg"), bundledPath: bundled);
+
+        (await store.EnsureAsync()).Dispose();
+
+        Assert.Empty(h.Requests);   // GitHub no longer serving the pinned commit changes nothing
+        Assert.Equal(content, File.ReadAllText(store.FilePath));
+        Assert.Equal(content, File.ReadAllText(bundled));   // the installed copy is read, never moved
+    }
+
+    [Fact]
+    public async Task An_installed_copy_that_is_not_the_pin_is_never_used_and_the_pin_is_downloaded()
+    {
+        using var t = new TempDir();
+        const string content = "real";
+        var bundled = t.Write("ludusavi-manifest.yaml", "an older or edited list");
+        var h = new FakeHandler(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(content) });
+        var log = new List<string>();
+        var store = new ManifestStore(new HttpClient(h), Pin(content), t.Combine("cfg"), bundledPath: bundled, log: log.Add);
+
+        (await store.EnsureAsync()).Dispose();
+
+        Assert.Single(h.Requests);
+        // Said in the log: a damaged or edited install is visible before the download stops working.
+        Assert.Contains(log, l => l.Contains("was not used", StringComparison.Ordinal) && l.Contains(bundled, StringComparison.Ordinal));
+        Assert.Equal(content, File.ReadAllText(store.FilePath));
+        Assert.Equal("manifest.yaml", Path.GetFileName(Assert.Single(Directory.GetFiles(t.Combine("cfg")))));
+    }
+
+    [Fact]
+    public async Task A_wrong_installed_copy_and_a_failed_download_place_nothing()
+    {
+        using var t = new TempDir();
+        var bundled = t.Write("ludusavi-manifest.yaml", "not the pin");
+        var h = new FakeHandler(_ => FakeHandler.Empty(HttpStatusCode.NotFound));
+        var store = new ManifestStore(new HttpClient(h), Pin("real"), t.Combine("cfg"), bundledPath: bundled);
+
+        var e = await Assert.ThrowsAsync<LudusaviException>(() => store.EnsureAsync());
+        Assert.Equal(LudusaviFailure.GameList, e.Reason);
+        Assert.Contains("404", e.Message, StringComparison.Ordinal);
+        Assert.False(File.Exists(store.FilePath));
+    }
+
+    [Fact]
+    public async Task A_missing_installed_copy_is_said_in_the_log_and_an_unreadable_one_falls_back()
+    {
+        using var t = new TempDir();
+        const string content = "real";
+        var h = new FakeHandler(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(content) });
+        var log = new List<string>();
+        var missing = new ManifestStore(new HttpClient(h), Pin(content), t.Combine("cfg"), bundledPath: t.Combine("nope.yaml"), log: log.Add);
+        (await missing.EnsureAsync()).Dispose();
+        Assert.Contains(log, l => l.Contains("is missing", StringComparison.Ordinal));
+
+        // A folder where the file should be: not a file Ludusavi could use, so the download.
+        Directory.CreateDirectory(t.Combine("odd.yaml"));
+        File.Delete(missing.FilePath);
+        var odd = new ManifestStore(new HttpClient(h), Pin(content), t.Combine("cfg"), bundledPath: t.Combine("odd.yaml"), log: log.Add);
+        (await odd.EnsureAsync()).Dispose();
+        Assert.Equal(content, File.ReadAllText(odd.FilePath));
+        Assert.Equal(2, h.Requests.Count);
+    }
+
+    [Fact]
+    public async Task A_stale_placed_copy_is_replaced_from_the_installed_one_after_an_upgrade()
+    {
+        using var t = new TempDir();
+        const string content = "the new pin";
+        Directory.CreateDirectory(t.Combine("cfg"));
+        File.WriteAllText(t.Combine("cfg", "manifest.yaml"), "the previous release's pin");
+        var bundled = t.Write("ludusavi-manifest.yaml", content);
+        var h = new FakeHandler(_ => FakeHandler.Empty(HttpStatusCode.NotFound));
+        var store = new ManifestStore(new HttpClient(h), Pin(content), t.Combine("cfg"), bundledPath: bundled);
+
+        (await store.EnsureAsync()).Dispose();
+
+        Assert.Empty(h.Requests);
+        Assert.Equal(content, File.ReadAllText(store.FilePath));
+    }
+
     /// <summary>A body that never sends a byte until it is cancelled.</summary>
     private sealed class StallingStream : Stream
     {
@@ -437,6 +523,31 @@ public class FollowUpServiceTests
         var (h, posts) = Server(completeFails: false, listed: false);
         await svc.BackupAsync(Api(h), "custom:G", SaveTriggers.Manual);
         Assert.DoesNotContain(posts, p => p.Contains("/agent/backups", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_game_list_failure_on_a_first_scan_reports_no_saves()
+    {
+        // The agent fails CLOSED on the game list: agent.yml's end-to-end "no download" proof
+        // (a dead https proxy, then has_saves = t) is only sound while this holds (CISO).
+        using var t = new TempDir();
+        var files = new AgentFiles(t.Combine("data"));
+        t.Write(System.IO.Path.Combine("saves", "slot1", "save.dat"), "level 3");
+        AgentSetup.AddCustomGame(files, "My Game", t.Combine("saves"));
+        var ludusavi = new StubLudusavi { Failure = new LudusaviException("The game list could not be downloaded: refused.", LudusaviFailure.GameList) };
+        ludusavi.Preview = StubLudusavi.Result(new LudusaviGame("My Game", "Processed", "New", 7, 1, false));
+        using var svc = new AgentService(files, ludusavi, null, null);
+        string? reported = null;
+        var h = new FakeHandler(r =>
+        {
+            if (r.Path == "/api/v2/agent/games") reported = r.Body;
+            return FakeHandler.Json(HttpStatusCode.OK, "{}");
+        });
+
+        var game = Assert.Single(await svc.ScanAsync(Api(h)));
+
+        Assert.False(game.HasSaves);
+        Assert.False(JsonDocument.Parse(reported!).RootElement.GetProperty("games")[0].GetProperty("hasSaves").GetBoolean());
     }
 
     [Fact]
