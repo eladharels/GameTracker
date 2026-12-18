@@ -74,7 +74,6 @@ internal interface IViewServices
 {
     string? PickFolder(string title);
     bool Confirm(string title, string message);
-    /// <summary>One of <paramref name="choices"/> (its index), or null when cancelled.</summary>
     /// <summary>One of <paramref name="choices"/>, or null. With <paramref name="preselectFirst"/>
     /// false nothing is chosen until the person picks, so Enter alone cannot pick for them.</summary>
     int? PickOne(string title, string prompt, IReadOnlyList<string> choices, string okLabel, bool preselectFirst = true, string? listName = null);
