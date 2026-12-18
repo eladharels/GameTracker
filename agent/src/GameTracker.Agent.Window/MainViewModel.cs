@@ -48,6 +48,18 @@ internal sealed record CustomGameRow(string Name, string Folder)
     public override string ToString() => $"{Name}, saves in {Folder}";
 }
 
+/// <summary>Saves the last scan found that no game took (AG-7).</summary>
+internal sealed record UnmatchedRow(string Title, string Text)
+{
+    public override string ToString() => Text;
+}
+
+/// <summary>A game linked by hand to saves found under another title (AG-7).</summary>
+internal sealed record LinkRow(string GameKey, string Text)
+{
+    public override string ToString() => Text;
+}
+
 /// <summary>One scheduled-backup choice in Settings (null hours: off).</summary>
 internal sealed record ScheduleChoice(int? Hours, string Label);
 
@@ -121,6 +133,8 @@ internal sealed class MainViewModel : ObservableObject
         RemoveFolderCommand = new AsyncCommand(_ => RemoveFolder(), _ => SelectedFolder is not null);
         AddCustomCommand = new AsyncCommand(_ => AddCustom(), _ => !string.IsNullOrWhiteSpace(NewCustomName));
         RemoveCustomCommand = new AsyncCommand(_ => RemoveCustom(), _ => SelectedCustom is not null);
+        LinkCommand = new AsyncCommand(_ => Link(), _ => SelectedUnmatched is not null);
+        UnlinkCommand = new AsyncCommand(_ => Unlink(), _ => SelectedLink is not null);
         DownloadUpdateCommand = new AsyncCommand(_ => OpenInstaller(), _ => HasUpdate);
 
         _startWithWindows = SafeAutostart();
@@ -629,6 +643,79 @@ internal sealed class MainViewModel : ObservableObject
     public AsyncCommand AddCustomCommand { get; }
     public AsyncCommand RemoveCustomCommand { get; }
 
+    // ------------------------------------------------------------------ linking by hand (AG-7)
+
+    private UnmatchedRow? _selectedUnmatched;
+    private LinkRow? _selectedLink;
+
+    public ObservableCollection<UnmatchedRow> UnmatchedSaves { get; } = [];
+    public ObservableCollection<LinkRow> GameLinks { get; } = [];
+
+    public UnmatchedRow? SelectedUnmatched
+    {
+        get => _selectedUnmatched;
+        set { if (Set(ref _selectedUnmatched, value)) LinkCommand.Refresh(); }
+    }
+
+    public LinkRow? SelectedLink
+    {
+        get => _selectedLink;
+        set { if (Set(ref _selectedLink, value)) UnlinkCommand.Refresh(); }
+    }
+
+    public AsyncCommand LinkCommand { get; }
+    public AsyncCommand UnlinkCommand { get; }
+
+    /// <summary>Asks which installed game the selected saves belong to, links them, and
+    /// scans so the Games tab shows the result. Games without saves come first: they are
+    /// what a link is for.</summary>
+    private async Task Link()
+    {
+        if (SelectedUnmatched is not { } saves) return;
+        var games = _snapshot.Games
+            .Where(g => global::GameTracker.Agent.Games.GameLinks.Linkable(g.Source))
+            .OrderBy(g => g.HasSaves)
+            .ThenBy(g => g.Name, StringComparer.CurrentCultureIgnoreCase)
+            .ToList();
+        if (games.Count == 0)
+        {
+            SettingsError = "No games were found to link these saves to. Add a game folder, then scan.";
+            return;
+        }
+        var pick = _view.PickOne($"Link the saves of {saves.Title}",
+            $"Which game on this computer are the saves of \"{saves.Title}\" from? They are backed up as that game's from now on.",
+            games.Select(g => StatusText.LinkGameChoice(g.Name, g.Source, g.HasSaves)).ToList(), "Link");
+        if (pick is not { } i || i < 0 || i >= games.Count) return;
+        if (Try(() => AgentSetup.LinkGame(_files, games[i].Key, saves.Title))) await RescanAfterSettingsChange().ConfigureAwait(true);
+    }
+
+    private async Task Unlink()
+    {
+        if (SelectedLink is not { } link) return;
+        if (Try(() => AgentSetup.UnlinkGame(_files, link.GameKey))) await RescanAfterSettingsChange().ConfigureAwait(true);
+    }
+
+    /// <summary>The two AG-7 lists: the saves the last scan left unmatched (state.json), and
+    /// the links (settings.json), named by the games the last scan found.</summary>
+    private void LoadLinkLists()
+    {
+        try
+        {
+            var state = _files.LoadState();
+            var settings = _files.LoadSettings();
+            Replace(UnmatchedSaves, (state.UnmatchedSaves ?? [])
+                .Where(u => u is not null)
+                .Select(u => new UnmatchedRow(u.Title, StatusText.UnmatchedSave(u.Title, u.Bytes))));
+            Replace(GameLinks, (settings.GameLinks ?? [])
+                .Where(l => l is not null && l.GameKey is not null && l.Title is not null)
+                .Select(l => new LinkRow(l.GameKey, StatusText.GameLink(state.Games.GetValueOrDefault(l.GameKey)?.Name, l.Title))));
+        }
+        catch (Exception e) when (e is System.IO.IOException or UnauthorizedAccessException or System.IO.InvalidDataException)
+        {
+            SettingsError = $"The saves found could not be read: {e.Message}";
+        }
+    }
+
     public bool StartWithWindows
     {
         get => _startWithWindows;
@@ -761,6 +848,7 @@ internal sealed class MainViewModel : ObservableObject
 
     private void LoadSettingsLists()
     {
+        LoadLinkLists();
         try
         {
             var settings = _files.LoadSettings();
@@ -852,6 +940,8 @@ internal sealed class MainViewModel : ObservableObject
             SelectedGame = Games.FirstOrDefault(g => g.Key == selected);
             _selectedGames = Games.Where(g => many.Contains(g.Key)).ToList();
             GamesRebuilt?.Invoke(_selectedGames);
+            // A scan changes which saves are unmatched and which games the links name.
+            LoadLinkLists();
         }
         else
         {

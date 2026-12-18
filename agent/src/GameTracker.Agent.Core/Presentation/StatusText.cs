@@ -130,6 +130,19 @@ public static class StatusText
 
     /// <summary>One backup in the window's restore list: when, how big, from which
     /// computer, and why it was made.</summary>
+    /// <summary>One game in the "which game are these saves from?" list (AG-7). Games without
+    /// saves say so, because they are the ones a link is for; one that has saves says it
+    /// would give them up.</summary>
+    public static string LinkGameChoice(string name, string source, bool hasSaves) =>
+        $"{name} · {Source(source)}" + (hasSaves ? " · has saves now (they would be replaced)" : " · no saves found");
+
+    /// <summary>One entry in Settings' "Saves found but not matched" list (AG-7).</summary>
+    public static string UnmatchedSave(string title, long bytes) => $"{title} · {AgentService.FormatBytes(bytes)}";
+
+    /// <summary>One entry in Settings' "Linked by you" list (AG-7); the game may be gone.</summary>
+    public static string GameLink(string? gameName, string title) =>
+        gameName is null ? $"{title} → a game that is not installed now" : $"{gameName} ← saves of {title}";
+
     public static string BackupChoice(Api.SaveBackup b, DateTimeOffset now)
     {
         ArgumentNullException.ThrowIfNull(b);

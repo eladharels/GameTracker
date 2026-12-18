@@ -22,6 +22,12 @@ internal static class Cli
           add-folder <path>       Treat each sub-folder of <path> as a game.
           add-custom <name> <save-folder>
                                   Back up <save-folder> as the game <name>.
+          links                   List the saves the last scan found but could not match
+                                  to a game, and the games you linked by hand.
+          link <game-key> <title> Back up the saves found as <title> for that game (for a
+                                  game folder named differently from the game). Applies
+                                  at the next scan.
+          unlink <game-key>       Remove a game's link.
           backup <game-key>       Back up one game now (keys are listed by `status`).
           restore <backup-id> [--yes]
                                   Restore a stored backup on this computer. Its game's
@@ -87,7 +93,7 @@ internal static class Cli
         // Everything but `status` (a read) changes the shared files, so it runs only while no
         // other agent (the window, another gt-agent) holds them.
         // `config` with no option only reads.
-        var reads = command == "status" || (command == "config" && o.Get("schedule") is null && o.Get("after-exit") is null);
+        var reads = command is "status" or "links" || (command == "config" && o.Get("schedule") is null && o.Get("after-exit") is null);
         using var held = reads ? null : AgentLock.TryAcquire(files);
         if (!reads && held is null) throw new IOException(AgentLock.InUse);
         var tokens = AgentHost.TokenStore(files);
@@ -134,6 +140,42 @@ internal static class Cli
                 var now = files.LoadSettings();
                 Console.WriteLine($"Scheduled backups: {StatusText.Schedule(now.ScheduleHours)}");
                 Console.WriteLine($"Back up after a game is closed: {(now.AfterExitEnabled ? "On" : "Off")}");
+                return 0;
+            }
+            case "links":
+            {
+                var state = files.LoadState();
+                var unmatched = state.UnmatchedSaves ?? [];
+                Console.WriteLine(unmatched.Count == 0
+                    ? "The last scan found no saves that are not matched to a game."
+                    : "Saves found but not matched to a game (link one with `link <game-key> \"<title>\"`):");
+                foreach (var u in unmatched.Where(u => u is not null))
+                {
+                    Console.WriteLine($"  {u.Title,-50} {AgentService.FormatBytes(u.Bytes)}");
+                }
+                var links = (settings.GameLinks ?? []).Where(l => l is not null).ToList();
+                if (links.Count > 0) Console.WriteLine("Linked by you:");
+                foreach (var l in links)
+                {
+                    var name = state.Games.GetValueOrDefault(l.GameKey ?? "")?.Name ?? "(not installed now)";
+                    Console.WriteLine($"  {l.GameKey,-40} {name,-40} -> {l.Title}");
+                }
+                return 0;
+            }
+            case "link":
+            {
+                var link = AgentSetup.LinkGame(files,
+                    o.Positional(0) ?? throw new ArgumentException("Name the game's key (`status` lists them)."),
+                    o.Positional(1) ?? throw new ArgumentException("Name the saves' title (`links` lists them)."));
+                Console.WriteLine($"Linked {link.GameKey} to \"{link.Title}\". Run `scan` to apply it.");
+                return 0;
+            }
+            case "unlink":
+            {
+                var key = o.Positional(0) ?? throw new ArgumentException("Name the game's key.");
+                Console.WriteLine(AgentSetup.UnlinkGame(files, key)
+                    ? $"Unlinked {key}. Run `scan` to apply it."
+                    : $"{key} has no link.");
                 return 0;
             }
             case "forget":
