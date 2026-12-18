@@ -281,18 +281,24 @@ public sealed class AgentService : IDisposable, IAutomationHost
     /// both Black Ops games on F:\SteamLibrary). The same libraries as <see cref="RestoreRoots"/>.</summary>
     internal List<LudusaviRoot> Roots(AgentSettings settings)
     {
-        var roots = new List<LudusaviRoot>();
-        var steam = _registry is null ? null : Launchers.SteamRoot(_registry);
-        if (steam is not null)
-        {
-            roots.AddRange(Launchers.SteamLibraries(steam).Where(Directory.Exists).Select(l => new LudusaviRoot(l, "steam")));
-        }
+        var roots = SteamLibraryPaths().Where(Directory.Exists).Select(l => new LudusaviRoot(l, "steam")).ToList();
         roots.AddRange(settings.GameFolders.Where(Directory.Exists).Select(f => new LudusaviRoot(f, "other")));
         return roots;
     }
 
-    public void WriteLudusaviConfig(AgentSettings settings) =>
-        LudusaviConfig.Write(_files.LudusaviConfigDir, _files.BackupWorkDir, Roots(settings),
+    /// <summary>Every Steam library: the ONE list both <see cref="Roots"/> (what a scan and a
+    /// backup read) and <see cref="RestoreRoots"/> (where a restore may write) come from, so
+    /// the two cannot drift.</summary>
+    private IReadOnlyList<string> SteamLibraryPaths()
+    {
+        var steam = _registry is null ? null : Launchers.SteamRoot(_registry);
+        return steam is null ? Array.Empty<string>() : Launchers.SteamLibraries(steam);
+    }
+
+    public void WriteLudusaviConfig(AgentSettings settings) => WriteLudusaviConfig(settings, Roots(settings));
+
+    private void WriteLudusaviConfig(AgentSettings settings, IReadOnlyList<LudusaviRoot> roots) =>
+        LudusaviConfig.Write(_files.LudusaviConfigDir, _files.BackupWorkDir, roots,
             settings.CustomGames.Select(c => new LudusaviCustomGame(c.Name, c.SaveFolder)));
 
     /// <summary>EVERY Ludusavi run starts here: no secondary manifest under the roots it will
@@ -300,8 +306,11 @@ public sealed class AgentService : IDisposable, IAutomationHost
     /// returned lease is disposed (CISO N1). Throws <see cref="LudusaviException"/>.</summary>
     private async Task<IDisposable> PrepareLudusaviAsync(AgentSettings settings, CancellationToken ct)
     {
-        SecondaryManifests.Refuse(Roots(settings));
-        WriteLudusaviConfig(settings);
+        // One list for the check and the config: computed twice, a library added to
+        // libraryfolders.vdf between the two would reach Ludusavi unchecked (CISO, AG-7).
+        var roots = Roots(settings);
+        SecondaryManifests.Refuse(roots);
+        WriteLudusaviConfig(settings, roots);
         return await _ludusavi.PrepareAsync(ct).ConfigureAwait(false);
     }
 
@@ -870,8 +879,7 @@ public sealed class AgentService : IDisposable, IAutomationHost
     private List<RestoreRoot> RestoreRoots(AgentSettings settings)
     {
         var roots = new List<RestoreRoot>();
-        var steam = _registry is null ? null : Launchers.SteamRoot(_registry);
-        if (steam is not null) roots.AddRange(Launchers.SteamLibraries(steam).Select(l => new RestoreRoot(l, true)));
+        roots.AddRange(SteamLibraryPaths().Select(l => new RestoreRoot(l, true)));
         roots.AddRange(settings.GameFolders.Select(f => new RestoreRoot(f, false)));
         return roots;
     }
