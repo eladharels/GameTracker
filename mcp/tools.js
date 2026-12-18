@@ -95,7 +95,7 @@ const TOOLS = [
     config: {
       title: 'Read the GameTracker guide',
       description:
-        'The full explanation of how GameTracker works: the five game statuses and the lifecycle '
+        'The full explanation of how GameTracker works: the six game statuses and the lifecycle '
         + 'between them, why the backlog is ordered and what that order means, how games are '
         + 'identified, what every library field holds and which are stale, how sharing works, and '
         + 'which failures are worth retrying.\n\n'

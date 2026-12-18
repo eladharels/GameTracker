@@ -28,8 +28,9 @@ Four things an agent gets wrong without being told:
 2. The backlog is ORDERED, and the order is the user's stated intent about what to
    play next. "What should I play?" is answered by the first entry of get_backlog.
    reorder_backlog replaces the whole ordering, so read it before you write it.
-3. A game has exactly ONE status, out of five: wishlist (wants it), playing (in
-   progress), done (finished), backlog (queued, and ordered), unreleased (release date
+3. A game has exactly ONE status, out of six: wishlist (wants it), playing (in
+   progress), paused (started, then put on hold; its play time stops counting),
+   done (finished), backlog (queued, and ordered), unreleased (release date
    is in the future — the server assigns this, it is not a choice, and moves the game
    to wishlist on release). A game the user "has" might be under any of them, so check
    before saying a game is or is not in their library. get_game answers that for one
@@ -55,7 +56,7 @@ they are playing, what they have finished, and what they intend to play next.
 Every account has its own separate library. Nothing is shared unless a user explicitly
 shares it, and a share is read-only.
 
-## The five statuses
+## The six statuses
 
 A game in a library has exactly ONE status. This is the core model — most questions
 about a library are really questions about status.
@@ -64,6 +65,7 @@ about a library are really questions about status.
 |---|---|
 | \`wishlist\` | Wants it. Has not committed to playing it. The neutral landing place. |
 | \`playing\` | Currently in progress. |
+| \`paused\` | Started, then put on hold to play something else. Its play time stops counting until it is \`playing\` again. |
 | \`done\` | Finished. |
 | \`backlog\` | Queued to play, AND positioned in an ordered list. See below. |
 | \`unreleased\` | Release date is in the future. **Assigned by the server, not chosen.** |
@@ -77,7 +79,7 @@ set \`unreleased\` by hand and do not treat it as a user's choice — it is a fa
 the calendar, not an intention.
 
 **"Is this game in my library?" is not the same as "am I playing it?"** A game can be
-present under any of the five. When a user asks whether they have something, check the
+present under any of the six. When a user asks whether they have something, check the
 library rather than a single status filter.
 
 ## The backlog is ordered
@@ -131,7 +133,7 @@ guessing. Adding the wrong game is silent: it succeeds, and the user finds out l
 |---|---|
 | \`gameId\` | The source-prefixed id. Stable, and what every other call takes. |
 | \`name\`, \`coverUrl\`, \`releaseDate\` | Resolved from the provider when added. |
-| \`status\` | One of the five above. |
+| \`status\` | One of the six above. |
 | \`steamAppId\` | Steam's id, when known. May be absent. |
 | \`lastPrice\` | **A weekly snapshot, not a live price.** See below. |
 | \`lastPriceUpdatedAt\` | When that snapshot was taken. This is how to answer "how stale?". |
@@ -285,7 +287,7 @@ const RESOURCES = [
     config: {
       title: 'GameTracker application guide',
       description:
-        'What GameTracker is and how its model works: the five statuses and their lifecycle, '
+        'What GameTracker is and how its model works: the six statuses and their lifecycle, '
         + 'why the backlog is ordered, how games are identified, what each library field means, '
         + 'how sharing works, and which failures are worth retrying. Read this before doing '
         + 'anything consequential with a library.',

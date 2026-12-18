@@ -139,7 +139,10 @@ async function completions(userId) {
 // walking back across `playing`/`paused` events only, so any other status still ends a
 // run. Without a pause the chain is that one `playing` (two `playing` events in a row are
 // dropped as no-ops by recordStatusEvent), so every history recorded before 014 pairs
-// exactly as it did. paused_seconds is the time the run spent paused; `days` excludes it.
+// exactly as it did -- with one rare exception: a game removed and re-added as `playing`
+// leaves two `playing` events with nothing between, and the run now starts at the first.
+// The same rule in inProgress means a `playing` row whose LAST user event is something
+// else (written outside setStatus) reports startedAt null rather than an older start. paused_seconds is the time the run spent paused; `days` excludes it.
 //
 // completionRuns is the pairing rule itself: every user `done`, each carrying the latest
 // user `playing` that preceded IT, or NULL when there was none. durations() drops the
@@ -427,7 +430,7 @@ async function gameHistory(userId, gameId) {
 // It DOES return statusCounts, which summary() deliberately omits. The reasoning that
 // excluded it there — the page already has the library, so a second source would
 // disagree — inverts here: an agent's only alternative is downloading the entire
-// library to count five numbers. Different consumer, different cost, same data.
+// library to count six numbers. Different consumer, different cost, same data.
 
 const PERIODS = Object.freeze(['week', 'month', 'year']);
 
@@ -496,7 +499,7 @@ async function agentSummary(userId, { period = 'month', timeZone = 'UTC' } = {})
       shortestDays: days.length ? days[0] : null,
       longestDays: days.length ? days[days.length - 1] : null,
     },
-    // ALL five, zero-filled. An absent key would make a caller decide whether it means
+    // ALL six, zero-filled. An absent key would make a caller decide whether it means
     // "none" or "unknown", which is the same ambiguity this whole feature refuses.
     statusCounts: STATUSES.reduce((acc, st) => {
       acc[st] = statusRows.find((r) => r.status === st)?.count ?? 0;

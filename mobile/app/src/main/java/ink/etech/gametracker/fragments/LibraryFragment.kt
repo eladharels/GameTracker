@@ -389,6 +389,14 @@ class LibraryFragment : Fragment() {
                     updateGameStatus(game, GameStatus.DONE, celebrate = true)
                 }
             }
+            "paused" -> {
+                // MOB-54: the one move a paused game usually waits for. Its clock restarts.
+                sheetView.findViewById<View>(R.id.ctaResume)?.visibility = View.VISIBLE
+                sheetView.findViewById<View>(R.id.btnCtaResume)?.setOnClickListener {
+                    dialog.dismiss()
+                    updateGameStatus(game, GameStatus.PLAYING)
+                }
+            }
             "unreleased" -> {
                 sheetView.findViewById<View>(R.id.ctaReleaseReminder)?.visibility = View.VISIBLE
                 sheetView.findViewById<View>(R.id.btnCtaReleaseReminder)?.setOnClickListener {

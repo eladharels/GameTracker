@@ -1800,7 +1800,7 @@ check('a future date locks unreleased; a past date promotes it', () => {
 });
 check('a status the user chose is left alone once released', () => {
   const past = '1998-11-19';
-  for (const s of ['playing', 'done', 'backlog', 'wishlist']) {
+  for (const s of ['playing', 'paused', 'done', 'backlog', 'wishlist']) {
     assert.strictEqual(libraryService.statusForDate(past, s), s, `${s} was reassigned`);
   }
 });
@@ -1814,7 +1814,7 @@ check('a future date does NOT demote a status the user chose', () => {
   // 'wishlist'. The `done` was unrecoverable and the user's finished count dropped.
   const iso = (d) => new Date(Date.now() + d * 86400000).toISOString().slice(0, 10);
   const future = iso(30);
-  for (const s of ['done', 'playing', 'backlog']) {
+  for (const s of ['done', 'playing', 'paused', 'backlog']) {
     assert.strictEqual(libraryService.statusAfterDateChange(future, s), s,
       `a refresh reassigned '${s}' — a provider's date must never overwrite a user's statement`);
     // And the old rule must still be the one setStatus uses, where coercion is correct

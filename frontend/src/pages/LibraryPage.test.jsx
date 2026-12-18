@@ -108,11 +108,11 @@ describe('a failed status change rolls back only itself (FE-5)', () => {
 })
 
 describe('library cards and chips are reachable and named (FE-6)', () => {
-  it('the six status chips are toggle buttons, and pressing one filters the list', async () => {
+  it('the seven status chips are toggle buttons, and pressing one filters the list', async () => {
     library = [row('igdb_1', 'Alpha', 'wishlist'), row('igdb_2', 'Bravo', 'done')]
     await renderLibrary()
     const chips = screen.getAllByRole('button', { name: /show only these|show all games/ })
-    expect(chips).toHaveLength(6)
+    expect(chips).toHaveLength(7)
     for (const c of chips) expect(c.getAttribute('aria-pressed')).toMatch(/^(true|false)$/)
     const done = screen.getByRole('button', { name: 'Done: 1 — show only these' })
     await act(async () => { fireEvent.click(done) })
