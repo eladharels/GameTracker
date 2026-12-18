@@ -168,6 +168,12 @@ internal static class Cli
                     o.Positional(0) ?? throw new ArgumentException("Name the game's key (`status` lists them)."),
                     o.Positional(1) ?? throw new ArgumentException("Name the saves' title (`links` lists them)."));
                 Console.WriteLine($"Linked {link.GameKey} to \"{link.Title}\". Run `scan` to apply it.");
+                // A title another game took by its name moves to this one: say so, never silently.
+                var from = files.LoadState().Games
+                    .Where(g => g.Key != link.GameKey && g.Value.LudusaviTitle == link.Title)
+                    .Select(g => g.Value.Name ?? g.Key)
+                    .FirstOrDefault();
+                if (from is not null) Console.WriteLine($"{from} matched these saves by its name; after the scan it has none.");
                 return 0;
             }
             case "unlink":

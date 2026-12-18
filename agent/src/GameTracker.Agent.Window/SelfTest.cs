@@ -124,7 +124,7 @@ internal static class SelfTest
             // AG-7: the saves left unmatched and the owner's links, from the seeded files.
             Check(vm.UnmatchedSaves.Count == 2 && vm.UnmatchedSaves[0].Text.StartsWith("Grand Theft Auto V · ", StringComparison.Ordinal),
                 "the saves the last scan left unmatched are listed");
-            Check(vm.GameLinks.Count == 1 && vm.GameLinks[0].Text == "CTRL Remastered ← saves of Control Ultimate Edition",
+            Check(vm.GameLinks.Count == 1 && vm.GameLinks[0].Text == "CTRL Remastered uses the saves of Control Ultimate Edition",
                 "a link names its game and the saves it took");
             Check(!vm.LinkCommand.CanExecute(null) && !vm.UnlinkCommand.CanExecute(null), "Link and Unlink wait for a selection");
             vm.SelectedUnmatched = vm.UnmatchedSaves[0];
@@ -311,7 +311,8 @@ internal static class SelfTest
         public string? Applied { get; private set; }
         public string? PickFolder(string title) => null;
         public bool Confirm(string title, string message) => false;
-        public int? PickOne(string title, string prompt, System.Collections.Generic.IReadOnlyList<string> choices, string okLabel) => null;
+        public int? PickOne(string title, string prompt, System.Collections.Generic.IReadOnlyList<string> choices, string okLabel,
+            bool preselectFirst = true, string? listName = null) => null;
         public void ApplyAccent(string accent)
         {
             Applied = accent;

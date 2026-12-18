@@ -124,6 +124,10 @@ ones are real (§3).
      window's Settings card *Saves found but not matched* and `gt-agent links`/`link`/`unlink`;
      the rules are `Games/GameLinks.cs` (one game to one title, a link beats a name match,
      never a custom game), and the scan keeps the unmatched list in `state.json`.
+     Relinking a game changes the title its NEXT backups are made under. Its older backups
+     stay on the server (retention counts them with the new ones, the 7-day floor still
+     applies), but a restore checks the archive against the game's CURRENT title, so a
+     backup made under the old title is refused (`unknown_game`), never restored elsewhere.
 
   Whatever links them must be **unambiguous or refuse**: two installed games claiming one
   title, or one game matching two titles, links nothing. That is the same principle as

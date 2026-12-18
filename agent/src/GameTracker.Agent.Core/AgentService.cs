@@ -394,8 +394,10 @@ public sealed class AgentService : IDisposable, IAutomationHost
 
         // Games the owner linked by hand (AG-7), and the titles those links hold: a linked
         // title belongs to its game alone, so no automatic match below may give it to another.
+        // A custom game IS its Ludusavi title, so no link may take that title too.
         var links = GameLinks.Active(settings.GameLinks,
-            installed.Where(g => GameLinks.Linkable(g.Source)).Select(g => g.Key).ToHashSet(StringComparer.Ordinal));
+            installed.Where(g => GameLinks.Linkable(g.Source)).Select(g => g.Key).ToHashSet(StringComparer.Ordinal),
+            installed.Where(g => g.Source == GameSources.Custom).Select(g => g.Name).ToHashSet(StringComparer.Ordinal));
         var linkedTitles = links.Values.ToHashSet(StringComparer.Ordinal);
 
         var discovered = new List<DiscoveredGame>();

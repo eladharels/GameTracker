@@ -23,14 +23,17 @@ public static class GameLinks
     public static bool Linkable(string? source) => source is not null && source != GameSources.Custom;
 
     /// <summary>The links in force: game key to title, for the linkable games installed now.
-    /// A link is ignored when it is malformed, names a game that is not installed, or shares
-    /// its game or its title with another link (only a hand-edited settings.json holds that:
-    /// <see cref="AgentSetup.LinkGame"/> refuses it).</summary>
-    public static Dictionary<string, string> Active(IEnumerable<GameLink?>? links, IReadOnlySet<string> linkableKeys)
+    /// A link is ignored when it is malformed, names a game that is not installed, takes a
+    /// title in <paramref name="reservedTitles"/> (a custom game's own), or shares its game or
+    /// its title with another link (only a hand-edited settings.json holds those:
+    /// <see cref="AgentSetup.LinkGame"/> refuses them).</summary>
+    public static Dictionary<string, string> Active(IEnumerable<GameLink?>? links, IReadOnlySet<string> linkableKeys,
+        IReadOnlySet<string>? reservedTitles = null)
     {
         ArgumentNullException.ThrowIfNull(linkableKeys);
         var valid = (links ?? [])
-            .Where(l => l is not null && l.GameKey is not null && linkableKeys.Contains(l.GameKey) && IsTitle(l.Title))
+            .Where(l => l is not null && l.GameKey is not null && linkableKeys.Contains(l.GameKey) && IsTitle(l.Title)
+                        && reservedTitles?.Contains(l.Title) != true)
             .Select(l => l!)
             .ToList();
         var result = new Dictionary<string, string>(StringComparer.Ordinal);

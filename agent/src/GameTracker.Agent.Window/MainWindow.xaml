@@ -538,7 +538,7 @@
                              Text="The last scan found these saves, but no game here has the same name, for example a game folder named differently from the game. Some may belong to games that are no longer installed. Link one to a game and it is backed up as that game's."/>
                   <ListBox ItemsSource="{Binding UnmatchedSaves}" SelectedItem="{Binding SelectedUnmatched}" MaxHeight="150"
                            DisplayMemberPath="Text" AutomationProperties.Name="Saves found but not matched"/>
-                  <TextBlock Text="None: every save the last scan found belongs to a game here." Style="{StaticResource Muted}" Margin="10,0,0,0"
+                  <TextBlock Text="{Binding UnmatchedEmptyText}" Style="{StaticResource Muted}" Margin="10,0,0,0" TextWrapping="Wrap"
                              Visibility="{Binding UnmatchedSaves.Count, Converter={x:Static local:ZeroIsVisible.Instance}}"/>
                   <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
                     <Button Content="_Link to a game…" Command="{Binding LinkCommand}"

@@ -127,6 +127,10 @@ public class GameLinkTests
         var only = Assert.Single(active);
         Assert.Equal("folder:D", only.Key);
         Assert.Equal("Fine", only.Value);
+
+        // A custom game's own title is never taken by a link, even one a hand edit put there.
+        var reserved = new HashSet<string>(StringComparer.Ordinal) { "Fine" };
+        Assert.Empty(GameLinks.Active(links, installed, reserved));
     }
 
     [Fact]
@@ -134,11 +138,11 @@ public class GameLinkTests
     {
         Assert.Equal("GTAVEnhanced · Folder · no saves found",
             GameTracker.Agent.Presentation.StatusText.LinkGameChoice("GTAVEnhanced", "folder", false));
-        Assert.Equal("Control · Steam · has saves now (they would be replaced)",
+        Assert.Equal("Control · Steam · already has its own saves; linking backs up these instead",
             GameTracker.Agent.Presentation.StatusText.LinkGameChoice("Control", "steam", true));
-        Assert.Equal("GTAVEnhanced ← saves of Grand Theft Auto V",
+        Assert.Equal("GTAVEnhanced uses the saves of Grand Theft Auto V",
             GameTracker.Agent.Presentation.StatusText.GameLink("GTAVEnhanced", "Grand Theft Auto V"));
-        Assert.Equal("Grand Theft Auto V → a game that is not installed now",
+        Assert.Equal("Saves of Grand Theft Auto V, linked to a game that is not installed now",
             GameTracker.Agent.Presentation.StatusText.GameLink(null, "Grand Theft Auto V"));
     }
 

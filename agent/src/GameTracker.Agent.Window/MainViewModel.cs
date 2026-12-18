@@ -75,7 +75,9 @@ internal interface IViewServices
     string? PickFolder(string title);
     bool Confirm(string title, string message);
     /// <summary>One of <paramref name="choices"/> (its index), or null when cancelled.</summary>
-    int? PickOne(string title, string prompt, IReadOnlyList<string> choices, string okLabel);
+    /// <summary>One of <paramref name="choices"/>, or null. With <paramref name="preselectFirst"/>
+    /// false nothing is chosen until the person picks, so Enter alone cannot pick for them.</summary>
+    int? PickOne(string title, string prompt, IReadOnlyList<string> choices, string okLabel, bool preselectFirst = true, string? listName = null);
     /// <summary>Re-colours the open window with the chosen accent.</summary>
     void ApplyAccent(string accent);
     /// <summary>Shows a folder in Explorer (already checked by AgentSetup.SaveFolderToOpen).</summary>
@@ -684,7 +686,8 @@ internal sealed class MainViewModel : ObservableObject
         }
         var pick = _view.PickOne($"Link the saves of {saves.Title}",
             $"Which game on this computer are the saves of \"{saves.Title}\" from? They are backed up as that game's from now on.",
-            games.Select(g => StatusText.LinkGameChoice(g.Name, g.Source, g.HasSaves)).ToList(), "Link");
+            games.Select(g => StatusText.LinkGameChoice(g.Name, g.Source, g.HasSaves)).ToList(), "Link",
+            preselectFirst: false, listName: "Games on this computer");
         if (pick is not { } i || i < 0 || i >= games.Count) return;
         if (Try(() => AgentSetup.LinkGame(_files, games[i].Key, saves.Title))) await RescanAfterSettingsChange().ConfigureAwait(true);
     }
@@ -692,7 +695,17 @@ internal sealed class MainViewModel : ObservableObject
     private async Task Unlink()
     {
         if (SelectedLink is not { } link) return;
-        if (Try(() => AgentSetup.UnlinkGame(_files, link.GameKey))) await RescanAfterSettingsChange().ConfigureAwait(true);
+        var removed = false;
+        if (Try(() => removed = AgentSetup.UnlinkGame(_files, link.GameKey)) && removed) await RescanAfterSettingsChange().ConfigureAwait(true);
+    }
+
+    private string _unmatchedEmptyText = "";
+
+    /// <summary>Under an empty unmatched list: before any scan there is nothing to say yet.</summary>
+    public string UnmatchedEmptyText
+    {
+        get => _unmatchedEmptyText;
+        private set => Set(ref _unmatchedEmptyText, value);
     }
 
     /// <summary>The two AG-7 lists: the saves the last scan left unmatched (state.json), and
@@ -703,6 +716,7 @@ internal sealed class MainViewModel : ObservableObject
         {
             var state = _files.LoadState();
             var settings = _files.LoadSettings();
+            UnmatchedEmptyText = StatusText.UnmatchedEmpty(state.LastScanAt is not null);
             Replace(UnmatchedSaves, (state.UnmatchedSaves ?? [])
                 .Where(u => u is not null)
                 .Select(u => new UnmatchedRow(u.Title, StatusText.UnmatchedSave(u.Title, u.Bytes))));
