@@ -128,6 +128,25 @@ public static class StatusText
         };
     }
 
+    /// <summary>One game in the "which game are these saves from?" list (AG-7). Games without
+    /// saves say so, because they are the ones a link is for; one that has saves says what
+    /// linking does to it.</summary>
+    public static string LinkGameChoice(string name, string source, bool hasSaves) =>
+        $"{name} · {Source(source)}" + (hasSaves ? " · already has its own saves; linking backs up these instead" : " · no saves found");
+
+    /// <summary>One entry in Settings' "Saves found but not matched" list (AG-7).</summary>
+    public static string UnmatchedSave(string title, long bytes) => $"{title} · {AgentService.FormatBytes(bytes)}";
+
+    /// <summary>Under an empty "Saves found but not matched" list (AG-7).</summary>
+    public static string UnmatchedEmpty(bool scanned) => scanned
+        ? "None: every save the last scan found belongs to a game here."
+        : "Scan first to see saves that no game matched.";
+
+    /// <summary>One entry in Settings' "Linked by you" list (AG-7); the game may be gone.
+    /// Words, not arrows: a screen reader says "left arrow".</summary>
+    public static string GameLink(string? gameName, string title) =>
+        gameName is null ? $"Saves of {title}, linked to a game that is not installed now" : $"{gameName} uses the saves of {title}";
+
     /// <summary>One backup in the window's restore list: when, how big, from which
     /// computer, and why it was made.</summary>
     public static string BackupChoice(Api.SaveBackup b, DateTimeOffset now)

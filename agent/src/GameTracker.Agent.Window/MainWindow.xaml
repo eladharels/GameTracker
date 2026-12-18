@@ -529,6 +529,34 @@
                 </StackPanel>
               </Border>
 
+              <!-- AG-7: saves Ludusavi found under a title no game here matched, and the links
+                   the owner made. The rules are Core's GameLinks; this only lists and asks. -->
+              <Border x:Name="LinkCard" Style="{StaticResource Card}" Margin="0,0,0,16">
+                <StackPanel>
+                  <TextBlock Text="Saves found but not matched" Style="{StaticResource Heading}"/>
+                  <TextBlock Style="{StaticResource Muted}" Margin="0,0,0,10" TextWrapping="Wrap"
+                             Text="The last scan found these saves, but no game here has the same name, for example a game folder named differently from the game. Some may belong to games that are no longer installed. Link one to a game and it is backed up as that game's."/>
+                  <ListBox ItemsSource="{Binding UnmatchedSaves}" SelectedItem="{Binding SelectedUnmatched}" MaxHeight="150"
+                           DisplayMemberPath="Text" AutomationProperties.Name="Saves found but not matched"/>
+                  <TextBlock Text="{Binding UnmatchedEmptyText}" Style="{StaticResource Muted}" Margin="10,0,0,0" TextWrapping="Wrap"
+                             Visibility="{Binding UnmatchedSaves.Count, Converter={x:Static local:ZeroIsVisible.Instance}}"/>
+                  <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+                    <Button Content="_Link to a game…" Command="{Binding LinkCommand}"
+                            AutomationProperties.Name="Link the selected saves to a game"/>
+                  </StackPanel>
+
+                  <TextBlock Text="Linked by you" FontWeight="SemiBold" Margin="0,16,0,6"/>
+                  <ListBox ItemsSource="{Binding GameLinks}" SelectedItem="{Binding SelectedLink}" MaxHeight="120"
+                           DisplayMemberPath="Text" AutomationProperties.Name="Games linked by you"/>
+                  <TextBlock Text="No links yet." Style="{StaticResource Muted}" Margin="10,0,0,0"
+                             Visibility="{Binding GameLinks.Count, Converter={x:Static local:ZeroIsVisible.Instance}}"/>
+                  <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+                    <Button Content="U_nlink" Command="{Binding UnlinkCommand}"
+                            AutomationProperties.Name="Unlink the selected game"/>
+                  </StackPanel>
+                </StackPanel>
+              </Border>
+
               <Border x:Name="AutomaticCard" Style="{StaticResource Card}" Margin="0,0,0,16">
                 <StackPanel>
                   <TextBlock Text="{x:Static p:StatusText.AutomaticHeading}" Style="{StaticResource Heading}"/>

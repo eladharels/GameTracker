@@ -10,6 +10,14 @@ namespace GameTracker.Agent.Storage;
 /// <summary>A custom game: one the user pointed at a save folder for.</summary>
 public sealed record CustomGame(string Name, string SaveFolder);
 
+/// <summary>An installed game the owner linked by hand to saves Ludusavi found under another
+/// title (AG-7), e.g. a game folder named differently from the game. The rules are in
+/// <see cref="Games.GameLinks"/>.</summary>
+public sealed record GameLink(string GameKey, string Title);
+
+/// <summary>Saves Ludusavi found at the last scan that no game here is linked to (AG-7).</summary>
+public sealed record UnmatchedSave(string Title, long Bytes, string? SaveFolder);
+
 /// <summary>What the owner set. Kept in settings.json, and never holds the token.</summary>
 public sealed class AgentSettings
 {
@@ -19,6 +27,10 @@ public sealed class AgentSettings
     public string? Username { get; set; }
     public List<string> GameFolders { get; set; } = [];
     public List<CustomGame> CustomGames { get; set; } = [];
+    /// <summary>Games linked by hand to the saves of a Ludusavi title (AG-7). An older agent
+    /// reads the file without it and would drop it on its next save of the settings; the
+    /// installer refuses a downgrade, so that only happens to a copied-back old build.</summary>
+    public List<GameLink> GameLinks { get; set; } = [];
     /// <summary>The window's accent, one of <see cref="Presentation.Accents.All"/> by name
     /// (null = the default, Violet).</summary>
     public string? Accent { get; set; }
@@ -133,6 +145,9 @@ public sealed class AgentState
     /// <summary>Steam app id to Ludusavi title (null = none), valid for one manifest.</summary>
     public Dictionary<string, string?> SteamTitles { get; set; } = new(StringComparer.Ordinal);
     public string? SteamTitlesManifest { get; set; }
+    /// <summary>Saves the last scan found that no game here is linked to (AG-7): what the
+    /// owner may link a game to by hand. Kept as it was when a scan could not check saves.</summary>
+    public List<UnmatchedSave> UnmatchedSaves { get; set; } = [];
     /// <summary>When the last scheduled backup pass finished (AG-6), so a restart does not
     /// run one again at once.</summary>
     public DateTimeOffset? LastScheduledBackupAt { get; set; }

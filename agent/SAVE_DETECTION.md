@@ -120,8 +120,14 @@ ones are real (§3).
   3. **Link by save location:** an unlinked preview title whose files lie under a game's
      `InstallDir` belongs to that game. This is deterministic and needs no name at all.
   4. **Let the user link it in the window:** "these saves were found but not matched", and
-     a pick-a-game action, stored in settings (like custom games). This is the last resort
-     and needs a UI/UX review.
+     a pick-a-game action, stored in settings (like custom games). **BUILT (AG-7):** the
+     window's Settings card *Saves found but not matched* and `gt-agent links`/`link`/`unlink`;
+     the rules are `Games/GameLinks.cs` (one game to one title, a link beats a name match,
+     never a custom game), and the scan keeps the unmatched list in `state.json`.
+     Relinking a game changes the title its NEXT backups are made under. Its older backups
+     stay on the server (retention counts them with the new ones, the 7-day floor still
+     applies), but a restore checks the archive against the game's CURRENT title, so a
+     backup made under the old title is refused (`unknown_game`), never restored elsewhere.
 
   Whatever links them must be **unambiguous or refuse**: two installed games claiming one
   title, or one game matching two titles, links nothing. That is the same principle as
@@ -287,8 +293,8 @@ not installed. `Roots()` now passes every library (test:
 manifest's titles: a folder named `<Title> (<year>)` and one named with the title squashed
 into one word plus an edition. Ludusavi found files for both titles. The first title's only
 file is a renderer settings file, so even linked, there would be no real save to back up.
-Neither a normalised nor a prefix match is safe for the second one. This needs option 4
-(the user links it in the window), or the user renames the folders. Not fixed.
+Neither a normalised nor a prefix match is safe for the second one. Option 4 (the owner
+links it by hand) is now built (AG-7); renaming the folders also works.
 
 **C (nothing local to back up): Steam 4 and most folders.**
 - Steam: an online-only shooter, an online co-op game, a non-game tool, and the

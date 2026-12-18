@@ -643,8 +643,8 @@ GameTracker/
 ├── agent/                          # The Windows game-save agent (ROADMAP AG-*): PLAN.md is the
 │                                   #   design and the owner's decisions, SPIKE.md what Ludusavi
 │                                   #   0.31 really does. SAVE_DETECTION.md: how a scan links
-│                                   #   Ludusavi's titles to installed games, and the OPEN
-│                                   #   "many games show no saves" problem. Key rule from the spike: Ludusavi does
+│                                   #   Ludusavi's titles to installed games, and the partly open
+│                                   #   "many games show no saves" problem (AG-7 links by hand). Key rule from the spike: Ludusavi does
 │                                   #   NOT confine a restore (a tampered backup writes anywhere),
 │                                   #   so the agent checks `restore --preview` before restoring.
 │                                   #   Excluded from the backend image by .dockerignore.
@@ -664,6 +664,9 @@ GameTracker/
 │   │                               #   after-exit passes, backoff, resume of a cut-short pass,
 │   │                               #   over IAutomationHost; it calls the ONE backup loop),
 │   │                               #   AgentSetup (pairing and folder rules, shared by hosts).
+│   │                               #   Games/GameLinks (AG-7): the ONE rule for a game linked
+│   │                               #   by hand to saves found under another title (one game to
+│   │                               #   one title, a link beats a name match, never a custom game).
 │   │                               #   Ludusavi/ILudusavi (the seam the tests stub),
 │   │                               #   ManifestStore (the pinned manifest: hash-checked, HELD
 │   │                               #   open for the run), SecondaryManifests (finds a planted

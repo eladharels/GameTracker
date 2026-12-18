@@ -392,6 +392,14 @@ public sealed class AgentService : IDisposable, IAutomationHost
         var byNormalised = new Dictionary<string, LudusaviGame>(StringComparer.Ordinal);
         foreach (var g in preview.Games.Values) byNormalised.TryAdd(Normalise(g.Title), g);
 
+        // Games the owner linked by hand (AG-7), and the titles those links hold: a linked
+        // title belongs to its game alone, so no automatic match below may give it to another.
+        // A custom game IS its Ludusavi title, so no link may take that title too.
+        var links = GameLinks.Active(settings.GameLinks,
+            installed.Where(g => GameLinks.Linkable(g.Source)).Select(g => g.Key).ToHashSet(StringComparer.Ordinal),
+            installed.Where(g => g.Source == GameSources.Custom).Select(g => g.Name).ToHashSet(StringComparer.Ordinal));
+        var linkedTitles = links.Values.ToHashSet(StringComparer.Ordinal);
+
         var discovered = new List<DiscoveredGame>();
         foreach (var game in installed)
         {
@@ -404,6 +412,11 @@ public sealed class AgentService : IDisposable, IAutomationHost
             if (game.Source == GameSources.Custom)
             {
                 preview.Games.TryGetValue(game.Name, out match);
+            }
+            else if (links.TryGetValue(game.Key, out var linked))
+            {
+                // Exactly the title the owner chose; a title with no saves this time links nothing.
+                preview.Games.TryGetValue(linked, out match);
             }
             else
             {
@@ -428,6 +441,7 @@ public sealed class AgentService : IDisposable, IAutomationHost
                     }
                     if (title is not null) preview.Games.TryGetValue(title, out match);
                 }
+                if (match is not null && linkedTitles.Contains(match.Title)) match = null;
             }
             var folder = game.Source == GameSources.Custom
                 ? settings.CustomGames.FirstOrDefault(c => c.Name == game.Name)?.SaveFolder ?? match?.SaveFolder
@@ -450,6 +464,7 @@ public sealed class AgentService : IDisposable, IAutomationHost
             keep[d.Game.Key] = s;
         }
         state.Games = keep;
+        if (scanError is null) state.UnmatchedSaves = Unmatched(preview, discovered);
         state.LastScanAt = DateTimeOffset.UtcNow;
         state.LastScanProblems = problems.Take(50).ToList();
         state.LastScanError = scanError;
@@ -465,6 +480,21 @@ public sealed class AgentService : IDisposable, IAutomationHost
                 d.HasSaves ? d.SaveBytes : null)).ToList(), ct).ConfigureAwait(false);
         }
         return discovered;
+    }
+
+    /// <summary>The saves Ludusavi found that no game here took (AG-7): what the owner may
+    /// link a game to. Bounded, so a huge leftover-saves list cannot bloat state.json.</summary>
+    internal const int MaxUnmatched = 500;
+
+    private static List<UnmatchedSave> Unmatched(LudusaviResult preview, List<DiscoveredGame> discovered)
+    {
+        var taken = discovered.Where(d => d.LudusaviTitle is not null).Select(d => d.LudusaviTitle!).ToHashSet(StringComparer.Ordinal);
+        return preview.Games.Values
+            .Where(g => g.Files > 0 && !taken.Contains(g.Title) && GameLinks.IsTitle(g.Title))
+            .OrderBy(g => g.Title, StringComparer.OrdinalIgnoreCase)
+            .Take(MaxUnmatched)
+            .Select(g => new UnmatchedSave(g.Title, g.Bytes, g.SaveFolder))
+            .ToList();
     }
 
     /// <summary>Lowercase letters and digits only: "DOOM Eternal™" and "Doom Eternal" match.</summary>

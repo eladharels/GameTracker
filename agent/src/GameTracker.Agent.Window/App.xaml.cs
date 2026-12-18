@@ -306,13 +306,17 @@ internal sealed partial class App : Application, IDisposable
 
         /// <summary>A small modal list: the prompt, the choices, OK and Cancel. Built in code
         /// (no bindings) and styled by the application's implicit styles.</summary>
-        public int? PickOne(string title, string prompt, System.Collections.Generic.IReadOnlyList<string> choices, string okLabel)
+        public int? PickOne(string title, string prompt, System.Collections.Generic.IReadOnlyList<string> choices, string okLabel,
+            bool preselectFirst = true, string? listName = null)
         {
             var list = new System.Windows.Controls.ListBox { MinHeight = 160, MaxHeight = 320, Margin = new Thickness(0, 8, 0, 12) };
-            System.Windows.Automation.AutomationProperties.SetName(list, prompt);
+            System.Windows.Automation.AutomationProperties.SetName(list, listName ?? prompt);
             foreach (var c in choices) list.Items.Add(c);
-            list.SelectedIndex = 0;
+            list.SelectedIndex = preselectFirst ? 0 : -1;
             var ok = new System.Windows.Controls.Button { Content = okLabel, IsDefault = true, Margin = new Thickness(0, 0, 10, 0), MinWidth = 96 };
+            // Nothing chosen: OK waits for a pick, so Enter on opening cannot choose for the person.
+            ok.IsEnabled = list.SelectedIndex >= 0;
+            list.SelectionChanged += (_, _) => ok.IsEnabled = list.SelectedIndex >= 0;
             if (TryFindResource("PrimaryButton") is Style primary) ok.Style = primary;
             var cancel = new System.Windows.Controls.Button { Content = "Cancel", IsCancel = true, MinWidth = 96 };
             var buttons = new System.Windows.Controls.StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };

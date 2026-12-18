@@ -121,6 +121,16 @@ internal static class SelfTest
             Check(vm.IsBusy && vm.ActivityText == "Backing up Hollow Knight… 62%", "the Games tab shows the running backup");
             Shot("3-activity", connected with { Activity = AgentActivity.Idle }, paired, MainViewModel.ActivityTab);
             Shot("4-settings-paired", connected with { Activity = AgentActivity.Idle }, paired, MainViewModel.SettingsTab);
+            // AG-7: the saves left unmatched and the owner's links, from the seeded files.
+            Check(vm.UnmatchedSaves.Count == 2 && vm.UnmatchedSaves[0].Text.StartsWith("Grand Theft Auto V · ", StringComparison.Ordinal),
+                "the saves the last scan left unmatched are listed");
+            Check(vm.GameLinks.Count == 1 && vm.GameLinks[0].Text == "CTRL Remastered uses the saves of Control Ultimate Edition",
+                "a link names its game and the saves it took");
+            Check(!vm.LinkCommand.CanExecute(null) && !vm.UnlinkCommand.CanExecute(null), "Link and Unlink wait for a selection");
+            vm.SelectedUnmatched = vm.UnmatchedSaves[0];
+            Check(vm.LinkCommand.CanExecute(null), "a selected save can be linked");
+            Shot("4d-settings-link", connected with { Activity = AgentActivity.Idle }, paired, MainViewModel.SettingsTab,
+                () => { Flush(window); window.LinkCard.BringIntoView(); });
             // Every accent re-colours the window without a binding error; Emerald is kept.
             foreach (var accent in vm.AccentChoices.ToList()) vm.SelectedAccent = accent;
             vm.SelectedAccent = vm.AccentChoices.First(a => a.Name == "Emerald");
@@ -245,8 +255,20 @@ internal static class SelfTest
             CustomGames = [new CustomGame("Old School RPG", @"C:\Users\ann\Documents\OldSchoolRPG\Saves")],
             BackupSchedule = "6",
             AfterExitBackups = false,
+            // AG-7: one link, so the Settings card renders a "Linked by you" row.
+            GameLinks = [new GameLink("folder:CTRL Remastered", "Control Ultimate Edition")],
         };
         files.SaveSettings(settings);
+        var state = new AgentState
+        {
+            UnmatchedSaves =
+            [
+                new UnmatchedSave("Grand Theft Auto V", 7_400_000, null),
+                new UnmatchedSave("Red Dead Redemption 2", 18_200_000, null),
+            ],
+        };
+        state.Games["folder:CTRL Remastered"] = new GameState { Name = "CTRL Remastered", Source = "folder" };
+        files.SaveState(state);
         Directory.CreateDirectory(Path.Combine(temp, "none"));
     }
 
@@ -289,7 +311,8 @@ internal static class SelfTest
         public string? Applied { get; private set; }
         public string? PickFolder(string title) => null;
         public bool Confirm(string title, string message) => false;
-        public int? PickOne(string title, string prompt, System.Collections.Generic.IReadOnlyList<string> choices, string okLabel) => null;
+        public int? PickOne(string title, string prompt, System.Collections.Generic.IReadOnlyList<string> choices, string okLabel,
+            bool preselectFirst = true, string? listName = null) => null;
         public void ApplyAccent(string accent)
         {
             Applied = accent;

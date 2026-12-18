@@ -3099,8 +3099,10 @@ See agent/PLAN.md "As built: AG-6 part 2".
   `libraryfolders.vdf` from the main Steam folder, so the `<base>` saves of games in a
   second library were never found (both Black Ops games on the owner's PC).
   `RestoreRoots()` already held the same libraries.
-- [ ] **Folder games whose folder name is not the manifest title** (cause A): let the user
-  link a game by hand in the window, refusing ambiguity. Needs a UI/UX review.
+- [x] **Folder games whose folder name is not the manifest title** (cause A): the owner links
+  a game by hand to saves the last scan found (window: Settings, *Saves found but not
+  matched*; CLI: `links`, `link`, `unlink`). `Games/GameLinks.cs` is the one rule: one game to
+  one title, a link beats a name match, never a custom game; ambiguous links link nothing.
 - [ ] **Non-game folders under a game root** show as games with no saves: let the user hide
   an entry. Needs a UI/UX review.
 - Most other "no saves" on that PC are correct: nothing local to back up (cause C), or the

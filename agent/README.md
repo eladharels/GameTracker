@@ -37,6 +37,9 @@ gt-agent pair --server https://games.example.com --user alice [--name "Gaming PC
 gt-agent add-folder "D:\Games"                       # each sub-folder is a game
 gt-agent add-custom "My Game" "C:\Users\me\Saved Games\My Game"
 gt-agent scan                                        # find games and saves; report them
+gt-agent links                                       # saves found but not matched, and your links
+gt-agent link "folder:GTAVEnhanced" "Grand Theft Auto V"   # those saves are this game's (next scan)
+gt-agent unlink "folder:GTAVEnhanced"
 gt-agent status                                      # pairing, version (and a newer one), last scan, each game
 gt-agent backup "steam:570"                          # one game, by the key `status` shows
 gt-agent restore 42 [--yes]                          # restore backup 42 (asks first unless --yes)
@@ -49,6 +52,14 @@ gt-agent forget                                      # delete the token here
   stored. `GT_AGENT_PASSWORD` is for CI and automation only: the agent clears it from its own
   environment as soon as it is read, so Ludusavi never inherits it.
 - **Exit codes.** 0 means OK, 1 failed, 2 a usage error, 3 not paired or the token was revoked.
+- **Linking saves by hand (AG-7).** A game is matched to Ludusavi's saves by name, so a game
+  folder named differently from the game (`GTAVEnhanced`, `CONTROL Resonant (2006)`) gets
+  none. `links` lists the saves the last scan found that no game took; `link <game-key>
+  <title>` says they are that game's, and the next scan uses exactly that title. The rules
+  (`Games/GameLinks.cs`): a title must be one the last scan found saves for, it may be linked
+  to ONE game, a custom game is never linked, and a link beats a name match, so linked saves
+  are never also another game's. Links are kept in `settings.json`; unlinking keeps the
+  game's backups on the server.
 - **Data folder.** Default `%LOCALAPPDATA%\GameTracker Agent`; override with `--data-dir`. It is
   never the roaming profile: with roaming profiles the DPAPI token would decrypt on every PC
   the user signs in to, and the backup copies would sync to the profile server. It holds:
@@ -73,7 +84,8 @@ gt-agent forget                                      # delete the token here
   Shift to select several), or every game that is not up to date, one after another, and opens
   a game's save folder in Explorer (local folders only, never a network path). Settings pairs
   and forgets (the button reads *Pairing…* meanwhile), picks the accent colour (the web app's
-  six presets, saved in `settings.json`), edits the game folders and custom games, and sets
+  six presets, saved in `settings.json`), edits the game folders and custom games, links saves
+  found but not matched to a game (*Saves found but not matched*, AG-7), and sets
   *Start with Windows* (the current user's `Run` key, no administrator rights).
 - **Tray:** green dot (connected), amber triangle (connecting, the server unreachable, or a
   backup failed last time) or red cross (not paired, or unpaired on the web): a shape as well

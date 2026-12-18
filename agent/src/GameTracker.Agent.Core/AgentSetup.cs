@@ -81,6 +81,58 @@ public static partial class AgentSetup
         return removed;
     }
 
+    /// <summary>Links an installed game to saves Ludusavi found under another title (AG-7),
+    /// replacing the game's earlier link. The title must be one the last scan found saves for,
+    /// and may be linked to one game only: a wrong link would back up, and restore, another
+    /// game's saves. Takes effect at the next scan.</summary>
+    public static GameLink LinkGame(AgentFiles files, string gameKey, string title)
+    {
+        ArgumentNullException.ThrowIfNull(files);
+        var state = files.LoadState();
+        if (gameKey is null || !state.Games.TryGetValue(gameKey, out var game) || game.Name is null)
+        {
+            throw new ArgumentException("No game on this computer has that key. Run a scan, then choose one of the games it found.");
+        }
+        if (!GameLinks.Linkable(game.Source))
+        {
+            throw new ArgumentException($"{game.Name} is a custom game: its saves are the folder you chose for it, so it cannot be linked.");
+        }
+        if (!GameLinks.IsTitle(title)) throw new ArgumentException("Choose saves from the list the last scan found.");
+        var found = (state.UnmatchedSaves ?? []).Any(u => u is not null && string.Equals(u.Title, title, StringComparison.Ordinal))
+            || state.Games.Values.Any(g => g.HasSaves && GameLinks.Linkable(g.Source) && string.Equals(g.LudusaviTitle, title, StringComparison.Ordinal));
+        if (!found)
+        {
+            throw new ArgumentException($"The last scan found no saves called \"{title}\". Run a scan, then choose from the saves it found.");
+        }
+        var settings = files.LoadSettings();
+        settings.GameLinks ??= [];
+        var other = settings.GameLinks.FirstOrDefault(l => l is not null
+            && string.Equals(l.Title, title, StringComparison.Ordinal)
+            && !string.Equals(l.GameKey, gameKey, StringComparison.Ordinal));
+        if (other is not null)
+        {
+            var otherName = state.Games.GetValueOrDefault(other.GameKey ?? "")?.Name ?? other.GameKey;
+            throw new ArgumentException($"\"{title}\" is already linked to {otherName}. Unlink that game first.");
+        }
+        settings.GameLinks.RemoveAll(l => l is null || string.Equals(l.GameKey, gameKey, StringComparison.Ordinal));
+        var link = new GameLink(gameKey, title);
+        settings.GameLinks.Add(link);
+        files.SaveSettings(settings);
+        return link;
+    }
+
+    /// <summary>Removes a game's link (AG-7). True when it had one. Its backups on the server
+    /// are kept; the next scan matches the game by name again.</summary>
+    public static bool UnlinkGame(AgentFiles files, string gameKey)
+    {
+        ArgumentNullException.ThrowIfNull(files);
+        var settings = files.LoadSettings();
+        settings.GameLinks ??= [];
+        var removed = settings.GameLinks.RemoveAll(l => l is not null && string.Equals(l.GameKey, gameKey, StringComparison.Ordinal)) > 0;
+        if (removed) files.SaveSettings(settings);
+        return removed;
+    }
+
     /// <summary>Keeps the window's accent. Only a preset's name is stored.</summary>
     public static Presentation.AccentPreset SetAccent(AgentFiles files, string? name)
     {
