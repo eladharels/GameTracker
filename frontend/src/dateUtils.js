@@ -175,13 +175,14 @@ export function formatDateTimeReadable(iso) {
   return d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 }
 
-// The five statuses as PROSE. The stored values are lowercase database tokens, and the
+// The six statuses as PROSE. The stored values are lowercase database tokens, and the
 // modal's timeline was rendering them raw ("wishlist → playing") beside its own KICKER
 // map and the statistics page's STATUS_LABEL, which both capitalise. Three spellings of
 // five words.
 export const STATUS_PROSE = Object.freeze({
   wishlist: 'Wishlist',
   playing: 'Playing',
+  paused: 'Paused',
   done: 'Done',
   backlog: 'Backlog',
   unreleased: 'Unreleased',

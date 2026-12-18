@@ -51,6 +51,7 @@ const SOURCE_LABEL = {
 // Maps a normalized status to the kicker line shown above the title.
 const KICKER = {
   playing: 'Currently playing',
+  paused: 'Paused',
   done: 'Completed',
   wishlist: 'On your wishlist',
   backlog: 'In your backlog',
@@ -345,6 +346,8 @@ export default function GameDetailModal({ game, onClose, onSetStatus, onRemove, 
               <div className="action-buttons">
                 <button className="action-btn wishlist-btn" onClick={() => onSetStatus(game, 'wishlist')}>Wishlist</button>
                 <button className="action-btn playing-btn"  onClick={() => onSetStatus(game, 'playing')}>Playing</button>
+                <button className="action-btn paused-btn"   onClick={() => onSetStatus(game, 'paused')}
+                  title="On hold: its play time stops counting until you set it to Playing again">Paused</button>
                 <button className="action-btn done-btn"     onClick={() => onSetStatus(game, 'done')}>Done</button>
                 <button className="action-btn remove-btn"   onClick={() => { onRemove(game); onClose() }}>Remove</button>
               </div>

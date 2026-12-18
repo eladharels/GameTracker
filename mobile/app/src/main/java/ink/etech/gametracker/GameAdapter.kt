@@ -157,6 +157,7 @@ class GameAdapter(
             val status = game.status ?: ownedStatus ?: ""
             val statusColor = when (status.lowercase()) {
                 "playing" -> ContextCompat.getColor(itemView.context, R.color.gt_status_playing)
+                "paused" -> ContextCompat.getColor(itemView.context, R.color.gt_status_paused)
                 "done" -> ContextCompat.getColor(itemView.context, R.color.gt_status_done)
                 "backlog" -> ContextCompat.getColor(itemView.context, R.color.gt_status_backlog)
                 "unreleased" -> ContextCompat.getColor(itemView.context, R.color.gt_status_unreleased)

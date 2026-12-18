@@ -27,6 +27,7 @@ const STATUS_OPTIONS = [
   { label: 'All', value: 'all' },
   { label: 'Wishlist', value: 'wishlist' },
   { label: 'Playing', value: 'playing' },
+  { label: 'Paused', value: 'paused' },
   { label: 'Done', value: 'done' },
   { label: 'Backlog', value: 'backlog' },
   { label: 'Unreleased', value: 'unreleased' },
