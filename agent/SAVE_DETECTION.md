@@ -1,9 +1,12 @@
 # Save detection: how a game gets "saves found", and why many do not
 
-**Status (2026-12-18):** OPEN. The owner installed agent 0.2.61 on their own PC. Pairing,
-the window and the launcher scan all work, but **many installed games show no saves**.
-Nobody has looked at that PC's data yet. This file is the handoff for a session running on
-that Windows PC with the repository cloned. It explains how detection works and why it can
+**Status (2026-12-18):** OPEN, with the PC's facts collected (§5). The owner installed
+agent 0.2.61 on their own PC. Pairing, the window and the launcher scan all work, but
+**many installed games show no saves**. Most turn out to have nothing local to back up
+(cause C). One real bug was found and fixed: secondary Steam libraries were not Ludusavi
+roots (cause F). What remains is folder-name linking (A) and hiding non-game folders.
+
+This file is the handoff for a session running on that Windows PC with the repository cloned. It explains how detection works and why it can
 miss, lists the facts to collect first, and sets out the fix options and the rules a fix
 must keep.
 
@@ -41,9 +44,15 @@ A scan is `AgentService.ScanAsync` → `ScanLockedAsync` → `ScanWithPreviewAsy
    - `ManifestStore` places the pinned manifest there as `manifest.yaml`.
 
    **The roots given to Ludusavi (`Roots()`) are ONLY:**
-   - the Steam root, store `steam` (Ludusavi reads `libraryfolders.vdf` itself, so the other
-     Steam libraries are covered);
+   - **every** Steam library (`Launchers.SteamLibraries`: the Steam root plus
+     `libraryfolders.vdf`'s, network paths skipped), each its own store `steam` root.
+     This file used to say Ludusavi reads `libraryfolders.vdf` itself. **It does not (0.31,
+     verified on the owner's PC, §5):** with only the main Steam folder as a root, the
+     `<base>` saves of every game in a second library were missed;
    - each user-added game folder, store `other`.
+
+   `RestoreRoots()` holds the same Steam libraries, so restores of those saves were already
+   allowed.
 
    **Epic, GOG and Ubisoft install locations are NOT roots.**
 
@@ -255,5 +264,52 @@ Do not commit them. Commit only the anonymised examples.
 
 ## 5. Findings on the owner's PC
 
-_To be filled in by the session on the PC: counts per source (with saves / without), a
-handful of examples for each cause A-E, and what `find --help` in 0.31 actually offers._
+Collected 2026-12-18 on agent 0.2.61, read-only, with the commands in §3. Three Steam
+libraries (the main one, plus one each on two other drives); two user game folders; no
+Epic, GOG or Ubisoft games.
+
+| Source | Games | With saves | Without |
+|---|---|---|---|
+| Steam | 14 | 8 | 6 |
+| Folder | 42 | 6 | 36 |
+
+Ludusavi's preview listed 30 titles; 14 were linked to installed games.
+
+**F (new cause, FIXED in this change): secondary Steam libraries were not roots.** Both
+Black Ops games keep their saves in `<base>/players` in a second library. The folders exist
+and hold exactly the files the manifest names, but Ludusavi listed neither game. With each
+library added as a `steam` root in a scratch copy of the config, the preview found both. It
+also found extra `<base>` files for two games that were already linked, and one game that is
+not installed. `Roots()` now passes every library (test:
+`AgentServiceTests.Every_steam_library_is_a_ludusavi_root`).
+
+**A (name mismatch): 2 folder games.** These are user folder names that are not the
+manifest's titles: a folder named `<Title> (<year>)` and one named with the title squashed
+into one word plus an edition. Ludusavi found files for both titles. The first title's only
+file is a renderer settings file, so even linked, there would be no real save to back up.
+Neither a normalised nor a prefix match is safe for the second one. This needs option 4
+(the user links it in the window), or the user renames the folders. Not fixed.
+
+**C (nothing local to back up): Steam 4 and most folders.**
+- Steam: an online-only shooter, an online co-op game, a non-game tool, and the
+  Black Ops II Zombies app. The Zombies app shares Black Ops II's folder and manifest
+  title, so Black Ops II's link covers its files.
+- Folder games: for six of them the manifest has an entry, but the folder it names does not
+  exist on disk: the game was never played here, or this copy writes its saves elsewhere.
+- About a dozen folders under the game roots are not Windows PC games: download and
+  software folders, a save folder, Android and VR headset builds, and console titles. Each
+  one shows as a "game" with no saves. The window could let the user hide a folder entry.
+  That needs a UI/UX review and is not built.
+
+**D (not in the pinned manifest): at least 3** (two folder games, one Steam game).
+`add-custom` is the workaround.
+
+**E: none.** `lastScanError` and `lastScanProblems` were empty.
+
+**Saves found for games that are not installed: 13 titles.** Ludusavi finds leftover saves
+in Documents and AppData for uninstalled games. Leaving them unlinked is correct: no
+installed game owns them. A "saves found for games you no longer have" list is a possible
+feature, not a fix.
+
+Not yet checked on this PC: `find --help` (the `--gog-id` and `--normalized` options). No
+Epic or GOG games are installed here, so causes A and B for those launchers are untested.

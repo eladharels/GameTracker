@@ -123,4 +123,36 @@ public class AgentFilesTests
         store.Delete();
         Assert.Null(store.Load());
     }
+
+    [Fact]
+    public void Every_steam_library_is_a_ludusavi_root()
+    {
+        // Ludusavi 0.31 does not follow libraryfolders.vdf from the main Steam folder, so a
+        // game in a second library had its <base> saves missed until each library was a root.
+        using var t = new TempDir();
+        var steam = t.Combine("Steam");
+        var second = t.Combine("Lib2");
+        Directory.CreateDirectory(second);
+        t.Write("Steam/steamapps/libraryfolders.vdf", $$"""
+            "libraryfolders"
+            {
+                "0" { "path" "{{steam.Replace("\\", "\\\\")}}" }
+                "1" { "path" "{{second.Replace("\\", "\\\\")}}" }
+                "2" { "path" "{{t.Combine("Gone").Replace("\\", "\\\\")}}" }
+                "3" { "path" "\\\\server\\share" }
+            }
+            """);
+        var registry = new FakeRegistry();
+        registry.Values[(false, @"Software\Valve\Steam", "SteamPath")] = steam;
+        var folder = t.Combine("Games");
+        Directory.CreateDirectory(folder);
+        using var svc = new AgentService(new AgentFiles(t.Combine("data")), new StubLudusavi(), registry, null);
+
+        var roots = svc.Roots(new AgentSettings { GameFolders = [folder] });
+
+        // A missing library and a network path are not roots; the user's folder stays `other`.
+        Assert.Equal(
+            [new LudusaviRoot(steam, "steam"), new LudusaviRoot(second, "steam"), new LudusaviRoot(folder, "other")],
+            roots);
+    }
 }

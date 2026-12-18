@@ -275,12 +275,18 @@ public sealed class AgentService : IDisposable, IAutomationHost
         return found.GroupBy(g => g.Key, StringComparer.Ordinal).Select(g => g.First()).ToList();
     }
 
-    /// <summary>The roots Ludusavi looks for installed games under.</summary>
-    private List<LudusaviRoot> Roots(AgentSettings settings)
+    /// <summary>The roots Ludusavi looks for installed games under. EVERY Steam library is its
+    /// own `steam` root: Ludusavi 0.31 does not follow libraryfolders.vdf from the main one, so
+    /// a game in a second library had its `&lt;base&gt;` saves missed (found on the owner's PC:
+    /// both Black Ops games on F:\SteamLibrary). The same libraries as <see cref="RestoreRoots"/>.</summary>
+    internal List<LudusaviRoot> Roots(AgentSettings settings)
     {
         var roots = new List<LudusaviRoot>();
         var steam = _registry is null ? null : Launchers.SteamRoot(_registry);
-        if (steam is not null && Directory.Exists(steam)) roots.Add(new LudusaviRoot(steam, "steam"));
+        if (steam is not null)
+        {
+            roots.AddRange(Launchers.SteamLibraries(steam).Where(Directory.Exists).Select(l => new LudusaviRoot(l, "steam")));
+        }
         roots.AddRange(settings.GameFolders.Where(Directory.Exists).Select(f => new LudusaviRoot(f, "other")));
         return roots;
     }
