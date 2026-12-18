@@ -216,8 +216,8 @@ check('gameId is a STRING with the source prefix, nowhere an integer', () => {
   }
 });
 
-check('the status enum matches the five the database allows', () => {
-  // migrations/002 CHECK-constrains this column. A spec offering a sixth value would
+check('the status enum matches the six the database allows', () => {
+  // migrations/002 (widened by 014) CHECK-constrains this column. A spec offering another value would
   // publish a request that is guaranteed to fail at the database.
   const { STATUSES } = require('../services/library');
   assert.deepStrictEqual(

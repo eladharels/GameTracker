@@ -27,7 +27,7 @@ const { z } = require('zod');
 const api = require('./api');
 const { GUIDE, CONVENTIONS } = require('./guide');
 
-const STATUSES = ['wishlist', 'playing', 'done', 'backlog', 'unreleased'];
+const STATUSES = ['wishlist', 'playing', 'paused', 'done', 'backlog', 'unreleased'];
 
 // The SAME shapes openapi/gametracker-v2.yaml constrains (GameRef, Username). Validated
 // here rather than trusted, for two reasons. It stops a malformed value becoming a URL
@@ -161,7 +161,8 @@ const TOOLS = [
         + 'For "what did I add recently" pass sort="addedAt", order="desc". For "what is coming out" '
         + 'pass sort="releaseDate". Read `meta.total` for the real size of the library — do not count '
         + 'the rows you received, which are one page.\n\n'
-        + 'Statuses: wishlist (want it), playing (in progress), done (finished), backlog (queued to '
+        + 'Statuses: wishlist (want it), playing (in progress), paused (started, on hold: its play '
+        + 'time stops counting until it is playing again), done (finished), backlog (queued to '
         + 'play, and ordered — see get_backlog), unreleased (release date is in the future; the '
         + 'server assigns this automatically and moves the game to wishlist on release).',
       inputSchema: {
@@ -235,8 +236,8 @@ const TOOLS = [
     config: {
       title: 'Change a game\'s status',
       description:
-        'Move a game between wishlist, playing, done and backlog. Use this when the user says they '
-        + 'started, finished, or queued something.\n\n'
+        'Move a game between wishlist, playing, paused, done and backlog. Use this when the user says '
+        + 'they started, paused (put on hold), finished, or queued something.\n\n'
         + 'Moving a game INTO backlog places it at the end of the backlog queue; moving it out '
         + 'removes its position. `unreleased` is assigned by the server from the release date and '
         + 'should not normally be set by hand.',

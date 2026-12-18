@@ -437,7 +437,8 @@ GameTracker/
 │   └── v1-shapes.js                # The published v1 key sets, ONE copy shared by the pins,
 │                                   #   the Android gate and library-shape.test.js
 ├── schema-migrate.js               # Ordered transactional migration runner (fatal on error)
-├── migrations/                     # Numbered .sql schema migrations. 013 adds
+├── migrations/                     # Numbered .sql schema migrations. 014 widens the
+│                                   #   three status CHECKs by `paused`. 013 adds
 │                                   #   save_quotas (AG-6). 012 adds
 │                                   #   agent_commands.started_at (AG-5). 011 makes a
 │                                   #   finished restore outlive its backup (SET NULL +
@@ -939,7 +940,7 @@ GameTracker/
 | game_name | TEXT | |
 | cover_url | TEXT | Image URL |
 | release_date | TEXT | YYYY-MM-DD. **The row's own date decides its status, never the request's — and `unreleased` is a conclusion that date licenses, never a status a caller may pick** (the decision runs through `statusForDate`; both halves were D7, v1's worst trap). `upsertGame` reads it and derives the status through `effectiveReleaseDate`; the column is in the upsert's `DO UPDATE` list but cannot be overwritten, because the value bound IS the stored date whenever there is one. It only ever FILLS a row that had none -- or replaces a value that is not a readable date at all, which is the single exception and exists because such a row was otherwise pinned to `unreleased` forever. Changing a READABLE stored date is the metadata refresh's job, never a re-add's |
-| status | TEXT | `wishlist`, `playing`, `done`, `backlog`, `unreleased`. CHECK-constrained since migration 002; the API also allowlists it. Was unvalidated, which is how a `Done` row reached production |
+| status | TEXT | `wishlist`, `playing`, `paused`, `done`, `backlog`, `unreleased`. CHECK-constrained since migration 002 (014 added `paused`: a game started and put on hold, whose play time `services/stats.js` stops counting); the API also allowlists it. Was unvalidated, which is how a `Done` row reached production |
 | steam_app_id | TEXT | For Steam price lookups |
 | last_price | TEXT | Formatted price string (e.g., "₪59.99") |
 | last_price_updated | TEXT | ISO timestamp |
@@ -961,7 +962,7 @@ GameTracker/
 | user_id | FK → users.id | `ON DELETE CASCADE` — deleting an account takes its history |
 | game_id | **TEXT** | Same rule as `user_games.game_id`. **Deliberately NO foreign key to `user_games`**: a composite FK would cascade history away when a game is removed, and "I finished 12 games this year" must not become 11 because one was tidied up |
 | from_status | TEXT | NULL = the game was added. The CHECK's `IS NULL` disjunct is **mandatory** — see migration 002 |
-| to_status | TEXT | CHECK-constrained to the same five values |
+| to_status | TEXT | CHECK-constrained to the same six values (014 added `paused`) |
 | changed_at | TIMESTAMPTZ | Not TEXT, unlike every date on `user_games`: no existing client consumes it, and `date_trunc`/range predicates need a real type |
 | source | TEXT | `user` / `release_sweep` / `metadata_refresh` / `backfill` |
 

@@ -95,6 +95,7 @@ class InsightsFragment : Fragment() {
         val total = games.size
         fun count(s: String) = games.count { it.status?.lowercase() == s }
         val playing = count("playing")
+        val paused = count("paused")
         val backlog = count("backlog")
         val done = count("done")
         val wishlist = count("wishlist")
@@ -120,6 +121,7 @@ class InsightsFragment : Fragment() {
         val statusContainer = v.findViewById<LinearLayout>(R.id.statusBars)
         statusContainer.removeAllViews()
         addBar(statusContainer, "Playing", playing, total, ContextCompat.getColor(requireContext(), R.color.gt_status_playing))
+        addBar(statusContainer, "Paused", paused, total, ContextCompat.getColor(requireContext(), R.color.gt_status_paused))
         addBar(statusContainer, "Backlog", backlog, total, ContextCompat.getColor(requireContext(), R.color.gt_status_backlog))
         addBar(statusContainer, "Completed", done, total, ContextCompat.getColor(requireContext(), R.color.gt_status_done))
         addBar(statusContainer, "Wishlist", wishlist, total, ContextCompat.getColor(requireContext(), R.color.gt_status_wishlist))

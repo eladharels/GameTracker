@@ -174,12 +174,15 @@ async function reorderBacklog(userId, order) {
 }
 
 
-// The five statuses a game may hold. Nothing validated this before, so `status` was
+// The six statuses a game may hold. Nothing validated this before, so `status` was
 // stored verbatim: production carries a row with 'Done' where every read and every
 // filter expects 'done', which is invisible to the SPA's own controls and can only
 // be fixed by hand in SQL. The frontend has always sent exactly these (STATUSES in
-// App.jsx, plus 'unreleased' which the server assigns).
-const STATUSES = Object.freeze(['wishlist', 'playing', 'done', 'backlog', 'unreleased']);
+// App.jsx, plus 'unreleased' which the server assigns). `paused` (migration 014) is a
+// game started and put on hold: services/stats.js stops its clock until it is `playing`
+// again. Like `playing`, it is a statement a person made, so no date or metadata change
+// rewrites it (statusAfterDateChange).
+const STATUSES = Object.freeze(['wishlist', 'playing', 'paused', 'done', 'backlog', 'unreleased']);
 
 // The facts an upsert can produce. The notification layer MAPS these to text; it does
 // not define them. Before this they were bare string literals here that happened to
@@ -574,7 +577,7 @@ function statusForDate(releaseDate, requestedStatus) {
 //
 // Only the two DATE-DERIVED statuses may be rewritten here. `unreleased` and `wishlist`
 // are the pre-order pair the calendar moves between, and swapping them loses nothing —
-// the sweep restores it. `done`, `playing` and `backlog` are statements a person made,
+// the sweep restores it. `done`, `playing`, `paused` and `backlog` are statements a person made,
 // and no provider's metadata may overwrite one.
 function statusAfterDateChange(nextDate, currentStatus) {
   if (currentStatus !== 'unreleased' && currentStatus !== 'wishlist') return currentStatus;

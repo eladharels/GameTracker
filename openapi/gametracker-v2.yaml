@@ -2044,8 +2044,10 @@ components:
       type: string
       description: |
         `unreleased` is assigned by the server from the release date and moves to
-        `wishlist` automatically once the game is out; the other four are the user's.
-      enum: [wishlist, playing, done, backlog, unreleased]
+        `wishlist` automatically once the game is out; the other five are the user's.
+        `paused` is a game started and put on hold: time spent paused is not counted
+        as play time in the statistics.
+      enum: [wishlist, playing, paused, done, backlog, unreleased]
 
     LibraryGame:
       type: object
@@ -2198,10 +2200,11 @@ components:
       description: |
         Current library counts per status. Every status is present, so a caller never
         has to decide whether an absent key means zero or means unknown.
-      required: [wishlist, playing, done, backlog, unreleased]
+      required: [wishlist, playing, paused, done, backlog, unreleased]
       properties:
         wishlist: { type: integer }
         playing: { type: integer }
+        paused: { type: integer }
         done: { type: integer }
         backlog: { type: integer }
         unreleased: { type: integer }
@@ -2219,9 +2222,10 @@ components:
       type: object
       required: [measured, medianDays, shortestDays, longestDays]
       description: |
-        Days from a game entering `playing` to reaching `done`. A completion that never
-        passed through `playing` has no start to measure from and is excluded — hence
-        `measured`, which is usually lower than the number of completions.
+        Days from a game entering `playing` to reaching `done`, not counting the time it
+        spent `paused` on the way. A completion that never passed through `playing` has
+        no start to measure from and is excluded — hence `measured`, which is usually
+        lower than the number of completions.
       properties:
         measured: { type: integer }
         medianDays: { type: [number, 'null'] }

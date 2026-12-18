@@ -25,7 +25,7 @@ class GameStatusTest {
         // MOB-42: the server keeps it Unreleased until the date passes; offering choices misled.
         assertFalse(GameStatus.canChange("unreleased"))
         assertFalse(GameStatus.canChange(" Unreleased "))
-        for (s in listOf("wishlist", "backlog", "playing", "done", null)) {
+        for (s in listOf("wishlist", "backlog", "playing", "paused", "done", null)) {
             org.junit.Assert.assertTrue("$s should be changeable", GameStatus.canChange(s))
         }
     }
@@ -70,7 +70,17 @@ class GameStatusTest {
 
     @Test fun unreleasedIsNeverOffered() {
         assertFalse(GameStatus.UNRELEASED in GameStatus.PICKABLE)
-        assertEquals(listOf("wishlist", "backlog", "playing", "done"), GameStatus.PICKABLE)
+        assertEquals(listOf("wishlist", "backlog", "playing", "paused", "done"), GameStatus.PICKABLE)
+    }
+
+    @Test fun pausedIsAStatusAUserMayPick() {
+        // MOB-54: a started game put on hold; the server freezes its play-time statistics.
+        assertEquals("paused", GameStatus.canonical("Paused"))
+        assertEquals("paused", GameStatus.canonical(" PAUSED "))
+        assertEquals("Paused", GameStatus.label("paused"))
+        org.junit.Assert.assertTrue(GameStatus.PAUSED in GameStatus.PICKABLE)
+        org.junit.Assert.assertTrue(GameStatus.PAUSED in GameStatus.ALL)
+        assertEquals("paused", GameStatus.request(undated, "Paused").status)
     }
 
     @Test fun theStoredStatusIsTheServersAnswer() {

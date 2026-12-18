@@ -30,6 +30,7 @@
          distinct shade from the accent presets, and every badge also carries its label. -->
     <color name="gt_status_wishlist">#38BDF8</color>
     <color name="gt_status_playing">#34D399</color>
+    <color name="gt_status_paused">#F472B6</color>
     <color name="gt_status_done">#C084FC</color>
     <color name="gt_status_backlog">#FBBF24</color>
     <color name="gt_status_unreleased">#94A3B8</color>

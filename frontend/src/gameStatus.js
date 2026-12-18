@@ -1,7 +1,8 @@
 // Game-status helpers shared by the library and search pages (moved out of App.jsx for
 // FE-10, unchanged). Pure and DOM-free.
 
-export const STATUSES = ['wishlist', 'playing', 'done', 'backlog']
+// `paused` (migration 014): started and put on hold; its play time stops counting.
+export const STATUSES = ['wishlist', 'playing', 'paused', 'done', 'backlog']
 
 // Date-only future check (YYYY-MM-DD parses as UTC midnight; compare date-only,
 // matching the backend cron so "releases today" counts as released everywhere).

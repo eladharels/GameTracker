@@ -1185,7 +1185,9 @@ checkAsync('the statistics summary keeps the shape the page and the card read', 
   const started = new Date('2026-03-01T00:00:00Z').toISOString();
   dbMod.promises.all = async (q) => {
     if (/FROM user_games ug/.test(q)) {
-      return [{ game_id: 'igdb_1', game_name: 'A', started_at: started }];
+      // One query answers both: playing games and paused ones (migration 014).
+      return [{ game_id: 'igdb_1', game_name: 'A', status: 'playing', started_at: started, paused_seconds: 0 },
+        { game_id: 'igdb_2', game_name: 'B', status: 'paused', started_at: started, paused_seconds: 3600, paused_at: iso }];
     }
     if (/d\.changed_at AS finished_at/.test(q)) {
       return [{ game_id: 'igdb_1', game_name: 'A', started_at: started, finished_at: iso }];
@@ -1201,7 +1203,7 @@ checkAsync('the statistics summary keeps the shape the page and the card read', 
   }
 
   assert.deepStrictEqual(keysOf(out),
-    ['completions', 'coverage', 'durations', 'inProgress', 'trackingSince'],
+    ['completions', 'coverage', 'durations', 'inProgress', 'paused', 'trackingSince'],
     'the statistics summary gained or lost a top-level field');
   assert.deepStrictEqual(keysOf(out.coverage),
     ['libraryDone', 'recordedCompletions', 'totalEvents', 'truncated', 'userEvents']);
@@ -1212,6 +1214,11 @@ checkAsync('the statistics summary keeps the shape the page and the card read', 
     'the card badge and the finished list both read durations[].days');
   assert.deepStrictEqual(keysOf(out.inProgress[0]), ['days', 'gameId', 'name', 'startedAt'],
     'inProgress must not regrow coverUrl — nothing reads it');
+  // `paused` joined this browser-only route with migration 014 (the SPA is its only
+  // client; the Android app never calls it). A paused game is NOT in progress.
+  assert.deepStrictEqual(out.inProgress.map((g) => g.gameId), ['igdb_1'], 'a paused game is listed as playing');
+  assert.deepStrictEqual(keysOf(out.paused[0]), ['days', 'gameId', 'name', 'pausedAt', 'startedAt'],
+    'the paused list is what the statistics page and the card read');
 });
 
 checkAsync('a game history keeps the shape the modal reads', async () => {

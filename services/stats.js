@@ -40,8 +40,32 @@ const MAX_ROWS = 2000;
 // days to one place: an integer would report every same-day finish as 0, which reads as
 // "finished the moment it started" rather than "took under a day".
 const MS_PER_DAY = 86400000;
-const daysBetween = (from, to) =>
-  Math.round(((new Date(to) - new Date(from)) / MS_PER_DAY) * 10) / 10;
+// Play time: the span minus the seconds the game spent `paused` inside it (migration 014),
+// rounded to a tenth of a day, and never below zero. With nothing paused it is the plain
+// span, as every duration was before 014.
+const activeDays = (from, to, pausedSeconds) =>
+  Math.max(0, Math.round(((new Date(to) - new Date(from) - Number(pausedSeconds || 0) * 1000) / MS_PER_DAY) * 10) / 10);
+
+// The seconds a game spent `paused` after `startExpr` and before `endExpr`, as one SQL
+// expression over the row aliased `alias` (it needs that row's user_id and game_id). A pause lasts until the game's next
+// user event, or until `endExpr` when nothing has followed it yet -- which is what makes
+// a paused game's clock stand still: its open pause grows with now() exactly as fast as
+// the span does. ::float8 because EXTRACT returns numeric, which pg hands back as a string.
+const pausedSecondsSql = (alias, startExpr, endExpr) => `
+            (SELECT COALESCE(SUM(EXTRACT(EPOCH FROM (
+                      LEAST(COALESCE((SELECT MIN(n.changed_at)
+                                        FROM user_game_status_events n
+                                       WHERE n.user_id = x.user_id AND n.game_id = x.game_id
+                                         AND n.source = 'user' AND n.changed_at > x.changed_at),
+                                     ${endExpr}), ${endExpr})
+                      - x.changed_at))), 0)::float8
+               FROM user_game_status_events x
+              WHERE x.user_id   = ${alias}.user_id
+                AND x.game_id   = ${alias}.game_id
+                AND x.source    = 'user'
+                AND x.to_status = 'paused'
+                AND x.changed_at > ${startExpr}
+                AND x.changed_at < ${endExpr})`;
 
 // `::int` on every count. db.js divergence #8: Postgres returns bigint as a STRING, so
 // COUNT(*) yields '12' rather than 12 — and `'3' + '4'` is '34'. The cast is the
@@ -109,6 +133,14 @@ async function completions(userId) {
 // ever starting) yields NULL and is dropped by the caller rather than falling back to
 // `added_at`. Reporting "you took 400 days" because that is when the row appeared would
 // be a fabricated number, which is the thing this whole feature refuses to do.
+//
+// PAUSED (migration 014): playing -> paused -> playing -> done is ONE run. Its start is the
+// FIRST `playing` of the chain that ends at the latest `playing` before the `done` --
+// walking back across `playing`/`paused` events only, so any other status still ends a
+// run. Without a pause the chain is that one `playing` (two `playing` events in a row are
+// dropped as no-ops by recordStatusEvent), so every history recorded before 014 pairs
+// exactly as it did. paused_seconds is the time the run spent paused; `days` excludes it.
+//
 // completionRuns is the pairing rule itself: every user `done`, each carrying the latest
 // user `playing` that preceded IT, or NULL when there was none. durations() drops the
 // unpaired ones because a duration it cannot measure is not a duration; gameHistory KEEPS
@@ -124,16 +156,33 @@ async function completionRuns(userId, gameId = null) {
     `SELECT d.game_id,
             ug.game_name,
             d.changed_at AS finished_at,
-            (SELECT MAX(p.changed_at)
-               FROM user_game_status_events p
-              WHERE p.user_id   = d.user_id
-                AND p.game_id   = d.game_id
-                AND p.to_status = 'playing'
-                AND p.source    = 'user'
-                AND p.changed_at < d.changed_at) AS started_at
+            st.started_at,
+            ${pausedSecondsSql('d', 'st.started_at', 'd.changed_at')} AS paused_seconds
        FROM user_game_status_events d
        LEFT JOIN user_games ug
               ON ug.user_id = d.user_id AND ug.game_id = d.game_id
+       LEFT JOIN LATERAL (
+            SELECT MAX(p.changed_at) AS last_playing
+              FROM user_game_status_events p
+             WHERE p.user_id   = d.user_id
+               AND p.game_id   = d.game_id
+               AND p.to_status = 'playing'
+               AND p.source    = 'user'
+               AND p.changed_at < d.changed_at) lp ON true
+       LEFT JOIN LATERAL (
+            SELECT MIN(p.changed_at) AS started_at
+              FROM user_game_status_events p
+             WHERE p.user_id   = d.user_id
+               AND p.game_id   = d.game_id
+               AND p.to_status = 'playing'
+               AND p.source    = 'user'
+               AND p.changed_at <= lp.last_playing
+               AND NOT EXISTS (SELECT 1 FROM user_game_status_events b
+                                WHERE b.user_id = d.user_id AND b.game_id = d.game_id
+                                  AND b.source = 'user'
+                                  AND b.to_status NOT IN ('playing', 'paused')
+                                  AND b.changed_at > p.changed_at
+                                  AND b.changed_at < lp.last_playing)) st ON true
       WHERE d.user_id = ?
         AND d.to_status = 'done'
         AND d.source = 'user'${gameFilter}
@@ -169,17 +218,33 @@ async function durations(userId) {
 // Ordered NULLS LAST so the games with a real start sort first; the unknowns collect at
 // the bottom where they read as a footnote rather than as the headline.
 async function inProgress(userId) {
+  // PAUSED games come back too (migration 014), each with paused_at, and summary() splits
+  // them out. A run starts at the first `playing` after the last event that was neither
+  // `playing` nor `paused`; without a pause that is the one `playing`, as before 014.
   return db.promises.all(
-    `SELECT ug.game_id, ug.game_name,
+    `SELECT ug.game_id, ug.game_name, ug.status,
+            st.started_at,
+            ${pausedSecondsSql('ug', 'st.started_at', 'now()')} AS paused_seconds,
             (SELECT MAX(e.changed_at)
                FROM user_game_status_events e
-              WHERE e.user_id   = ug.user_id
-                AND e.game_id   = ug.game_id
-                AND e.to_status = 'playing'
-                AND e.source    = 'user') AS started_at
+              WHERE e.user_id = ug.user_id AND e.game_id = ug.game_id
+                AND e.to_status = 'paused' AND e.source = 'user') AS paused_at
        FROM user_games ug
-      WHERE ug.user_id = ? AND ug.status = 'playing'
-      ORDER BY started_at DESC NULLS LAST, ug.game_name ASC
+       LEFT JOIN LATERAL (
+            SELECT MIN(p.changed_at) AS started_at
+              FROM user_game_status_events p
+             WHERE p.user_id   = ug.user_id
+               AND p.game_id   = ug.game_id
+               AND p.to_status = 'playing'
+               AND p.source    = 'user'
+               AND p.changed_at > COALESCE(
+                     (SELECT MAX(b.changed_at) FROM user_game_status_events b
+                       WHERE b.user_id = ug.user_id AND b.game_id = ug.game_id
+                         AND b.source = 'user'
+                         AND b.to_status NOT IN ('playing', 'paused')),
+                     '-infinity'::timestamptz)) st ON true
+      WHERE ug.user_id = ? AND ug.status IN ('playing', 'paused')
+      ORDER BY st.started_at DESC NULLS LAST, ug.game_name ASC
       LIMIT ?`,
     [userId, MAX_ROWS]
   );
@@ -196,7 +261,7 @@ async function summary(userId) {
     throw serviceError(CODES.VALIDATION, 'a valid user id is required', { field: 'userId' });
   }
 
-  const [countsRaw, doneRaw, pairedRaw, playingRaw, libraryDone, recordedDone] = await Promise.all([
+  const [countsRaw, doneRaw, pairedRaw, runningRaw, libraryDone, recordedDone] = await Promise.all([
     eventCounts(userId),
     completions(userId),
     durations(userId),
@@ -226,6 +291,8 @@ async function summary(userId) {
   const counts = countsRaw;
   const done = doneRaw.slice(0, MAX_ROWS).reverse();
   const paired = pairedRaw.slice(0, MAX_ROWS).reverse();
+  const playingRaw = runningRaw.filter((r) => r.status === 'playing');
+  const pausedRaw = runningRaw.filter((r) => r.status === 'paused');
 
   return {
     trackingSince: counts.firstAt ? new Date(counts.firstAt).toISOString() : null,
@@ -247,7 +314,7 @@ async function summary(userId) {
       name: r.game_name || null,
       startedAt: new Date(r.started_at).toISOString(),
       finishedAt: new Date(r.finished_at).toISOString(),
-      days: daysBetween(r.started_at, r.finished_at),
+      days: activeDays(r.started_at, r.finished_at, r.paused_seconds),
     })),
     // `days` is computed at READ time against now(), so it is elapsed-so-far rather than
     // a stored value that would go stale in the client's cache. null when the start is
@@ -256,7 +323,18 @@ async function summary(userId) {
       gameId: r.game_id,
       name: r.game_name || null,
       startedAt: r.started_at ? new Date(r.started_at).toISOString() : null,
-      days: r.started_at ? daysBetween(r.started_at, Date.now()) : null,
+      days: r.started_at ? activeDays(r.started_at, Date.now(), r.paused_seconds) : null,
+    })),
+    // Paused games (migration 014): `days` is the play time so far, which stands still
+    // while the game is paused. `pausedAt` is when it was last paused, null when the log
+    // never saw it (a row set paused by an older path). A new key on a browser-only v1
+    // route (narrow door: the SPA is its only client, the Android app never calls it).
+    paused: pausedRaw.map((r) => ({
+      gameId: r.game_id,
+      name: r.game_name || null,
+      startedAt: r.started_at ? new Date(r.started_at).toISOString() : null,
+      pausedAt: r.paused_at ? new Date(r.paused_at).toISOString() : null,
+      days: r.started_at ? activeDays(r.started_at, Date.now(), r.paused_seconds) : null,
     })),
   };
 }
@@ -325,7 +403,7 @@ async function gameHistory(userId, gameId) {
     truncated,
     // null, not 0, for every unknown: no history at all, never played, never finished.
     daysToFinish: lastRun && lastRun.started_at
-      ? daysBetween(lastRun.started_at, lastRun.finished_at)
+      ? activeDays(lastRun.started_at, lastRun.finished_at, lastRun.paused_seconds)
       : null,
     startedAt: lastRun && lastRun.started_at
       ? new Date(lastRun.started_at).toISOString()

@@ -1197,7 +1197,7 @@ jobs:
           }
           # Shape, not just a 200 — an empty body or an HTML error page is also a 200
           # from some proxies, and the page renders a missing field as a confident zero.
-          for key in coverage completions durations trackingSince inProgress; do
+          for key in coverage completions durations trackingSince inProgress paused; do
             grep -q "\"$key\"" ${SMOKE_TMP}/smoke-stats.json || {
               echo "[smoke] ERROR: stats response is missing \"$key\""
               exit 1

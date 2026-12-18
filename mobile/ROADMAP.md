@@ -1380,3 +1380,4 @@ Severity is stated in each item's heading.
 | MOB-50 | — | 2026-12-13 | A Profile recreated mid "Turn on" cancels the orphaned prompt and says so (`CryptoPrompt.cancel`) |
 | MOB-51 | — | 2026-12-13 | Details writes its game and library state back into `arguments` (`rememberState`), so rotation keeps on-screen changes |
 | MOB-52 | — | 2026-12-13 | The sign-out's self-revoke 401 is not an expiry (`SessionStore.whileSigningOut`, JVM-tested) |
+| MOB-54 | — | 2026-12-18 | Sixth status, `paused` (started, put on hold; the server freezes its play-time statistics): `GameStatus.PAUSED`, pickable after Playing in Details and the sheet, a Library filter chip, sort order, Insights bar, `gt_status_paused` = the web's `--color-status-paused` (`GameStatusTest`) |

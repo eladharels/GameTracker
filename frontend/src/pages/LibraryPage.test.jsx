@@ -381,3 +381,26 @@ describe('installed badges (AG-4)', () => {
     expect(within(screen.getByRole('group', { name: 'Charlie' })).queryByText(/Installed on/)).toBeNull()
   })
 })
+
+describe('paused (migration 014)', () => {
+  it('a paused game has its own chip and filter, and its card shows the frozen play time', async () => {
+    library = [row('igdb_1', 'Alpha', 'paused'), row('igdb_2', 'Bravo', 'playing')]
+    api.get.mockImplementation((url) => {
+      if (/\/user\/alice\/games\?t=/.test(url)) return Promise.resolve({ data: library })
+      if (/\/user\/alice\/stats$/.test(url)) {
+        return Promise.resolve({ data: {
+          durations: [], inProgress: [],
+          paused: [{ gameId: 'igdb_1', name: 'Alpha', startedAt: '2026-01-01T00:00:00Z', pausedAt: '2026-01-09T00:00:00Z', days: 8 }],
+        } })
+      }
+      return Promise.resolve({ data: [] })
+    })
+    await renderLibrary()
+    expect(within(screen.getByRole('group', { name: 'Alpha' })).getByText('Paused · played 8d')).toBeTruthy()
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Paused: 1/ })) })
+    expect(screen.queryByRole('group', { name: 'Bravo' })).toBeNull()
+    expect(screen.getByRole('group', { name: 'Alpha' })).toBeTruthy()
+    // It can be chosen from the card's status picker like any other status.
+    expect(within(statusOf('Alpha')).getByRole('option', { name: 'paused' })).toBeTruthy()
+  })
+})

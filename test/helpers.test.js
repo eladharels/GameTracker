@@ -1623,8 +1623,8 @@ check('every event value is one notifyEvent understands', () => {
 });
 
 console.log('game field bounds:');
-check('STATUSES is the documented five, frozen', () => {
-  assert.deepStrictEqual([...libraryService.STATUSES], ['wishlist', 'playing', 'done', 'backlog', 'unreleased']);
+check('STATUSES is the documented six, frozen', () => {
+  assert.deepStrictEqual([...libraryService.STATUSES], ['wishlist', 'playing', 'paused', 'done', 'backlog', 'unreleased']);
   assert.ok(Object.isFrozen(libraryService.STATUSES));
 });
 
