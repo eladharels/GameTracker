@@ -49,8 +49,8 @@ Severity: **P0** means fix first. After that, sections are ordered by impact.
 | FE — Frontend | 24 | 24 |
 | UP — Tidying & upkeep | 26 | 25 |
 | REV — Review, 2026-12 | 14 | 14 |
-| AG — Game-save agent | 7 | 6 |
-| **Total** | **110** | **107** |
+| AG — Game-save agent | 8 | 6 |
+| **Total** | **111** | **107** |
 
 AG-2b and AG-3 are built, shipped and deployed (PRs #36 to #40). AG-2b is closed; AG-3 stays
 open only for its one follow-up, pinning the .NET SDK CI builds with. AG-5 (restore) is built and deployed; AG-6 part 1 (retention,
@@ -3090,6 +3090,21 @@ See agent/PLAN.md "As built: AG-6 part 2".
   opens the browser; the Computers page has the download and a per-computer "Update available".
 - Residual (owner-accepted): the server is the root of trust; a compromised server could serve
   a malicious installer that nothing would detect.
+
+### [ ] AG-7 Save detection: many installed games show "no saves"
+
+- **Where:** `agent/src/GameTracker.Agent.Core/AgentService.cs` (`Roots()`, the title linking
+  in the scan). Full analysis and the owner's PC findings: `agent/SAVE_DETECTION.md` §5.
+- [x] **Every Steam library is a Ludusavi root.** Ludusavi 0.31 does not follow
+  `libraryfolders.vdf` from the main Steam folder, so the `<base>` saves of games in a
+  second library were never found (both Black Ops games on the owner's PC).
+  `RestoreRoots()` already held the same libraries.
+- [ ] **Folder games whose folder name is not the manifest title** (cause A): let the user
+  link a game by hand in the window, refusing ambiguity. Needs a UI/UX review.
+- [ ] **Non-game folders under a game root** show as games with no saves: let the user hide
+  an entry. Needs a UI/UX review.
+- Most other "no saves" on that PC are correct: nothing local to back up (cause C), or the
+  game is not in the pinned manifest (D, `add-custom` is the workaround).
 
 ## Suggested order of work
 
