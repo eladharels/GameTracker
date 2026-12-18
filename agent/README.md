@@ -3,7 +3,8 @@
 The program that runs on your gaming PC. It finds your installed games, backs up their save
 files to your GameTracker server, and answers the web app's requests while it is online.
 `PLAN.md` holds the design and the owner's decisions. `SPIKE.md` records what Ludusavi 0.31
-really does.
+really does. `SAVE_DETECTION.md` explains how a scan decides a game has saves, and
+tracks the OPEN problem of many installed games showing none (start there for that work).
 
 This is **AG-3**: the core library, a command-line host (`gt-agent`), and the window with its
 tray icon (`GameTrackerAgent.exe`). Both hosts run the same core; neither has rules of its own.

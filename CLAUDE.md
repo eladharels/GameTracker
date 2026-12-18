@@ -642,7 +642,9 @@ GameTracker/
 │                                   #   backend image by .dockerignore (the smoke stage proves it)
 ├── agent/                          # The Windows game-save agent (ROADMAP AG-*): PLAN.md is the
 │                                   #   design and the owner's decisions, SPIKE.md what Ludusavi
-│                                   #   0.31 really does. Key rule from the spike: Ludusavi does
+│                                   #   0.31 really does. SAVE_DETECTION.md: how a scan links
+│                                   #   Ludusavi's titles to installed games, and the OPEN
+│                                   #   "many games show no saves" problem. Key rule from the spike: Ludusavi does
 │                                   #   NOT confine a restore (a tampered backup writes anywhere),
 │                                   #   so the agent checks `restore --preview` before restoring.
 │                                   #   Excluded from the backend image by .dockerignore.
