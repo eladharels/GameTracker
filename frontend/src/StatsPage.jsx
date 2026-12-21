@@ -23,7 +23,7 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { api, API_BASE } from './api'
 import {
-  FaChartBar, FaExclamationCircle, FaSync, FaCheckCircle, FaPlay,
+  FaChartBar, FaExclamationCircle, FaSync, FaCheckCircle, FaPlay, FaPause,
   FaList, FaRegCalendarAlt, FaHourglassHalf,
 } from 'react-icons/fa';
 import { useToast } from './contexts/ToastContext';
@@ -49,9 +49,9 @@ const CATEGORICAL = [
   'color-mix(in srgb, var(--color-accent) 25%, var(--color-fg-muted) 75%)',
 ];
 
-const STATUS_ORDER = ['playing', 'done', 'backlog', 'wishlist', 'unreleased'];
+const STATUS_ORDER = ['playing', 'paused', 'done', 'backlog', 'wishlist', 'unreleased'];
 const STATUS_LABEL = {
-  playing: 'Playing', done: 'Done', backlog: 'Backlog',
+  playing: 'Playing', paused: 'Paused', done: 'Done', backlog: 'Backlog',
   wishlist: 'Wishlist', unreleased: 'Unreleased',
 };
 
@@ -285,6 +285,9 @@ export default function StatsPage({ user }) {
       duration: durationByRun.get(runKey(c.gameId, c.at)) || null,
     }));
     const playingList = [...(stats.inProgress || [])];
+    // Paused games (migration 014): their play time stands still until they are resumed.
+    // `paused` is absent from an older server's answer, hence the fallback.
+    const pausedList = [...(stats.paused || [])];
 
     // Fastest and longest, with the GAME NAMED. "median 14d" tells you about a
     // distribution; "Hades, 3 days" tells you about your year. The tooltip carries the
@@ -356,6 +359,7 @@ export default function StatsPage({ user }) {
       addedUnknown: games.length - added.length,
       finishedList,
       playingList,
+      pausedList,
       fastest,
       longest,
       histogram,
@@ -545,7 +549,7 @@ export default function StatsPage({ user }) {
                           since {fmtDate(g.startedAt)}
                         </time>
                         <span className="stats-dur stats-dur--playing"
-                          title={`Playing for ${formatDurationLong(g.days)}`}>
+                          title={`${formatDurationLong(g.days)} of play, not counting time paused`}>
                           {formatDurationShort(g.days)}
                         </span>
                       </>
@@ -563,6 +567,40 @@ export default function StatsPage({ user }) {
             </ul>
           ) : (
             <p className="stats-note">Nothing in progress. Set a game to <em>playing</em> and it appears here.</p>
+          )}
+          {derived.pausedList.length > 0 && (
+            <>
+              <h4 className="stats-subhead"><FaPause aria-hidden="true" /> Paused</h4>
+              <ul className="stats-gamelist" role="list" aria-label="Paused games">
+                {derived.pausedList.map((g) => (
+                  <li key={g.gameId} className="stats-gamerow">
+                    <span className="stats-gamerow-name" title={g.name || g.gameId}>
+                      {g.name || g.gameId}
+                    </span>
+                    <span className="stats-gamerow-meta">
+                      {g.pausedAt && (
+                        <time className="stats-gamerow-when" dateTime={g.pausedAt}>
+                          paused {fmtDate(g.pausedAt)}
+                        </time>
+                      )}
+                      {g.days != null ? (
+                        <span className="stats-dur stats-dur--paused"
+                          title={`${formatDurationLong(g.days)} of play so far. The clock is stopped until you set it to Playing again.`}>
+                          {formatDurationShort(g.days)}
+                        </span>
+                      ) : (
+                        /* Never set to playing, or before tracking began: no play time
+                           to show. An em dash, never a 0. */
+                        <span className="stats-gamerow-when stats-gamerow-when--unknown"
+                          title="This game was never recorded as playing, so there is no play time to show.">
+                          &mdash;
+                        </span>
+                      )}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </>
           )}
         </div>
 
@@ -669,7 +707,7 @@ export default function StatsPage({ user }) {
             <ChartData caption="Time from playing to done" rows={derived.histogram} unit=" games" />
             <p className="stats-note">
               Measured from when a game was set to <em>playing</em> until it was marked{' '}
-              <em>done</em>. {stats.completions.length - stats.durations.length > 0 && (
+              <em>done</em>, not counting the time it was <em>paused</em>. {stats.completions.length - stats.durations.length > 0 && (
                 <>
                   {stats.completions.length - stats.durations.length} completion
                   {stats.completions.length - stats.durations.length === 1 ? ' is' : 's are'} not

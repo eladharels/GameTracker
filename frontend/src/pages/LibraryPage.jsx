@@ -1,7 +1,7 @@
 // Extracted from App.jsx unchanged in behaviour (ROADMAP FE-10: one page per change).
 
 import { useState, useEffect, useRef, useCallback } from 'react'
-import { FaArrowUp, FaCheck, FaDesktop, FaExclamationCircle, FaGamepad, FaGripVertical, FaHeart, FaHourglassHalf, FaList, FaLock, FaPlay, FaSearch, FaSync, FaTh, FaTrash } from 'react-icons/fa'
+import { FaArrowUp, FaCheck, FaDesktop, FaExclamationCircle, FaGamepad, FaGripVertical, FaHeart, FaHourglassHalf, FaList, FaLock, FaPause, FaPlay, FaSearch, FaSync, FaTh, FaTrash } from 'react-icons/fa'
 import { api, API_BASE } from '../api'
 import { useToast } from '../contexts/ToastContext'
 import GameDetailModal from '../GameDetailModal'
@@ -123,7 +123,7 @@ export default function LibraryPage({ user }) {
   // decoration on a card that already rendered; blocking the library on it, or showing an
   // error over a library that loaded perfectly well, would be the tail wagging the dog.
   // The map simply stays empty and no badges appear.
-  const [gameTimings, setGameTimings] = useState({ done: {}, playing: {} })
+  const [gameTimings, setGameTimings] = useState({ done: {}, playing: {}, paused: {} })
   // Keyed on a counter bumped by SERVER-CONFIRMED writes, never on the `userGames` array.
   //
   // The array identity changes on the OPTIMISTIC setState inside setGameStatus — before
@@ -142,7 +142,7 @@ export default function LibraryPage({ user }) {
   const [timingsVersion, setTimingsVersion] = useState(0)
   const refreshTimings = useCallback(() => setTimingsVersion((v) => v + 1), [])
   useEffect(() => {
-    if (!user) { setGameTimings({ done: {}, playing: {} }); return }
+    if (!user) { setGameTimings({ done: {}, playing: {}, paused: {} }); return }
     let cancelled = false
     api.get(`${API_BASE}/user/${encodeURIComponent(user.username)}/stats`)
       .then((res) => {
@@ -151,7 +151,9 @@ export default function LibraryPage({ user }) {
         for (const d of res.data.durations || []) done[d.gameId] = d
         const playing = {}
         for (const p of res.data.inProgress || []) playing[p.gameId] = p
-        setGameTimings({ done, playing })
+        const paused = {}
+        for (const p of res.data.paused || []) paused[p.gameId] = p
+        setGameTimings({ done, playing, paused })
         setTimingsLoaded(true)
       })
       // Badges are optional; the library is not. But the reserved slot must still be
@@ -205,6 +207,7 @@ export default function LibraryPage({ user }) {
     all:        userGames.length,
     wishlist:   userGames.filter(g => normalizeStatus(g.status) === 'wishlist').length,
     playing:    userGames.filter(g => normalizeStatus(g.status) === 'playing').length,
+    paused:     userGames.filter(g => normalizeStatus(g.status) === 'paused').length,
     done:       userGames.filter(g => normalizeStatus(g.status) === 'done').length,
     unreleased: userGames.filter(g => isGameUnreleased(g)).length,
     backlog:    userGames.filter(g => normalizeStatus(g.status) === 'backlog').length,
@@ -214,6 +217,7 @@ export default function LibraryPage({ user }) {
     { label: 'All', value: 'all' },
     { label: 'Wishlist', value: 'wishlist' },
     { label: 'Playing', value: 'playing' },
+    { label: 'Paused', value: 'paused' },
     { label: 'Done', value: 'done' },
     { label: 'Unreleased', value: 'unreleased' },
     { label: 'Backlog', value: 'backlog' },
@@ -598,6 +602,10 @@ export default function LibraryPage({ user }) {
             aria-pressed={filter === 'playing'} aria-label={`Playing: ${statusCounts.playing} — show only these`}>
             <FaPlay aria-hidden="true" /> <span>{statusCounts.playing}</span>
           </button>
+          <button type="button" className="stats-chip stats-chip--paused" onClick={() => { setFilter('paused'); setCurrentPage(1) }} title="Paused"
+            aria-pressed={filter === 'paused'} aria-label={`Paused: ${statusCounts.paused} — show only these`}>
+            <FaPause aria-hidden="true" /> <span>{statusCounts.paused}</span>
+          </button>
           <button type="button" className="stats-chip stats-chip--done" onClick={() => { setFilter('done'); setCurrentPage(1) }} title="Done"
             aria-pressed={filter === 'done'} aria-label={`Done: ${statusCounts.done} — show only these`}>
             <FaCheck aria-hidden="true" /> <span>{statusCounts.done}</span>
@@ -875,17 +883,26 @@ export default function LibraryPage({ user }) {
                         const st = normalizeStatus(game.status)
                         const t = st === 'done' ? gameTimings.done[game.game_id]
                           : st === 'playing' ? gameTimings.playing[game.game_id]
-                            : null
+                            : st === 'paused' ? gameTimings.paused[game.game_id]
+                              : null
                         if (!t || t.days == null) {
                           // Hold the space while the measurement is still unknown; once
                           // it is known to be absent, collapse it in the SAME commit that
                           // fills the others, so the row settles once instead of twice.
-                          return (st === 'done' || st === 'playing') && !timingsLoaded
+                          return (st === 'done' || st === 'playing' || st === 'paused') && !timingsLoaded
                             ? <div className="game-timing game-timing--pending" aria-hidden="true"><span>&nbsp;</span></div>
                             : null
                         }
                         const short = formatDurationShort(t.days)
                         const long = formatDurationLong(t.days)
+                        // Paused: the play time so far, frozen until the game is Playing again.
+                        if (st === 'paused') return (
+                          <div className="game-timing game-timing--paused"
+                            title={`Paused${t.pausedAt ? ` since ${formatDateReadable(t.pausedAt)}` : ''} after ${long} of play — started ${formatDateReadable(t.startedAt)}`}>
+                            <FaPause aria-hidden="true" />
+                            <span>Paused · played {short}</span>
+                          </div>
+                        )
                         return st === 'done' ? (
                           <div className="game-timing game-timing--done"
                             title={`Took ${long} — started ${formatDateReadable(t.startedAt)}, finished ${formatDateReadable(t.finishedAt)}`}>

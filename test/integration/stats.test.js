@@ -289,6 +289,74 @@ const shift = (userId, gameId, toStatus, daysAgo) => db.promises.run(
     await db.promises.run('DELETE FROM users WHERE id = ?', [cid]);
   });
 
+  console.log('\npaused (migration 014): time on hold is not play time:');
+
+  // Each step's event is moved into the past after it is written; `shift` moves the
+  // NEWEST event with that status, so a second `playing` is shifted after it exists.
+  await check('a paused stretch is left out of the finished duration', async () => {
+    // Added straight as playing: an `added` event left at now() would sit AFTER the
+    // shifted start and, being neither playing nor paused, end the run there.
+    await lib.upsertGame(uid, { gameId: 'igdb_pz', gameName: 'Paused One', releaseDate: past, status: 'playing' });
+    await shift(uid, 'igdb_pz', 'playing', 30);
+    await lib.setStatus(uid, 'igdb_pz', 'paused');
+    await shift(uid, 'igdb_pz', 'paused', 25);
+    await lib.setStatus(uid, 'igdb_pz', 'playing');
+    await shift(uid, 'igdb_pz', 'playing', 10);
+    await lib.setStatus(uid, 'igdb_pz', 'done');
+    await shift(uid, 'igdb_pz', 'done', 5);
+    const s = await stats.summary(uid);
+    const d = s.durations.find((r) => r.gameId === 'igdb_pz');
+    assert.ok(d, 'a paused-then-finished game has no duration');
+    // 30 -> 25 played, 25 -> 10 paused, 10 -> 5 played: 10 days of play over a 25-day span.
+    assert.strictEqual(d.days, 10, `expected 10 days of play, got ${d.days}`);
+    assert.strictEqual(new Date(d.startedAt).toISOString().slice(0, 10),
+      new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10), 'the run starts at its FIRST playing');
+    const h = await stats.gameHistory(uid, 'igdb_pz');
+    assert.strictEqual(h.daysToFinish, 10, `the modal headline says ${h.daysToFinish}`);
+  });
+
+  await check('a paused game is listed apart, its clock standing still', async () => {
+    // Added straight as playing: an `added` event left at now() would sit AFTER the
+    // shifted start and, being neither playing nor paused, end the run there.
+    await lib.upsertGame(uid, { gameId: 'igdb_hold', gameName: 'On Hold', releaseDate: past, status: 'playing' });
+    await shift(uid, 'igdb_hold', 'playing', 12);
+    await lib.setStatus(uid, 'igdb_hold', 'paused');
+    await shift(uid, 'igdb_hold', 'paused', 4);
+    const s = await stats.summary(uid);
+    assert.ok(!s.inProgress.some((g) => g.gameId === 'igdb_hold'), 'a paused game is listed as playing');
+    const row = s.paused.find((g) => g.gameId === 'igdb_hold');
+    assert.ok(row, 'a paused game is missing from the paused list');
+    assert.ok(Math.abs(row.days - 8) < 0.1, `play time was ${row.days}, expected ~8 (12 days ago to 4 days ago)`);
+    assert.ok(row.pausedAt, 'pausedAt is missing');
+  });
+
+  await check('resuming continues the same run: earlier play still counts', async () => {
+    await lib.setStatus(uid, 'igdb_hold', 'playing');
+    await shift(uid, 'igdb_hold', 'playing', 1);
+    const s = await stats.summary(uid);
+    const row = s.inProgress.find((g) => g.gameId === 'igdb_hold');
+    assert.ok(row, 'a resumed game is not in progress');
+    // 8 days before the pause, then 1 day since resuming; the 3 paused days do not count.
+    assert.ok(Math.abs(row.days - 9) < 0.1, `play time was ${row.days}, expected ~9`);
+    assert.ok(!s.paused.some((g) => g.gameId === 'igdb_hold'), 'a resumed game is still listed as paused');
+  });
+
+  await check('a game paused without ever playing has no clock, never a zero', async () => {
+    await lib.upsertGame(uid, { gameId: 'igdb_np', gameName: 'Never Played', releaseDate: past, status: 'backlog' });
+    await lib.setStatus(uid, 'igdb_np', 'paused');
+    const s = await stats.summary(uid);
+    const row = s.paused.find((g) => g.gameId === 'igdb_np');
+    assert.ok(row, 'a paused game is missing');
+    assert.strictEqual(row.startedAt, null);
+    assert.strictEqual(row.days, null, 'a game never played reports play time');
+  });
+
+  await check('paused is a status the database accepts, counted for the agent', async () => {
+    const a = await stats.agentSummary(uid, {});
+    assert.strictEqual(typeof a.statusCounts.paused, 'number', 'statusCounts has no paused');
+    assert.ok(a.statusCounts.paused >= 1);
+  });
+
   await db.promises.run('DELETE FROM users WHERE id = ?', [uid]);
 
   console.log(`\n${n - failed}/${n} passed`);

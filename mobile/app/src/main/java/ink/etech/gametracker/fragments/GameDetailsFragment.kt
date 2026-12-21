@@ -76,7 +76,7 @@ class GameDetailsFragment : Fragment() {
         // colors.xml gt_status_*, read at use: no second copy of the palette (MOB-33).
         private val STATUS_COLORS = mapOf(
             "wishlist" to R.color.gt_status_wishlist, "backlog" to R.color.gt_status_backlog,
-            "playing" to R.color.gt_status_playing, "done" to R.color.gt_status_done,
+            "playing" to R.color.gt_status_playing, "paused" to R.color.gt_status_paused, "done" to R.color.gt_status_done,
             "unreleased" to R.color.gt_status_unreleased,
         )
 

@@ -139,6 +139,8 @@ html {
   --color-status-playing:  #34d399;
   --color-status-done:     #c084fc;
   --color-status-backlog:  #fbbf24;
+  /* Paused (migration 014): started, on hold. Pink-400, unlike every accent preset. */
+  --color-status-paused:   #f472b6;
   --color-status-unreleased: #94a3b8;
   --color-danger: #f43f5e;
   --color-danger-hover: #fb7185;
@@ -785,6 +787,7 @@ body, html {
    Playing; the others were a second, hard-coded palette that matched nothing else. */
 .game-card.status-wishlist:hover,
 .game-card.status-playing:hover,
+.game-card.status-paused:hover,
 .game-card.status-done:hover,
 .game-card.status-backlog:hover,
 .game-card.status-unreleased:hover {
@@ -793,6 +796,7 @@ body, html {
 }
 .game-card.status-wishlist   { --status-c: var(--color-status-wishlist); }
 .game-card.status-playing    { --status-c: var(--color-status-playing); }
+.game-card.status-paused    { --status-c: var(--color-status-paused); }
 .game-card.status-done       { --status-c: var(--color-status-done); }
 .game-card.status-backlog    { --status-c: var(--color-status-backlog); }
 .game-card.status-unreleased { --status-c: var(--color-status-unreleased); }
@@ -1126,6 +1130,9 @@ body, html {
 .status-playing {
   background-color: var(--color-status-playing);
 }
+.status-paused {
+  background-color: var(--color-status-paused);
+}
 .status-done {
   background-color: var(--color-status-done);
 }
@@ -1444,6 +1451,9 @@ body, html {
 }
 .games-list.list-view .status-btn.status-playing:disabled {
   background-color: var(--color-status-playing);
+}
+.games-list.list-view .status-btn.status-paused:disabled {
+  background-color: var(--color-status-paused);
 }
 .games-list.list-view .status-btn.status-done:disabled {
   background-color: var(--color-status-done);
@@ -1869,13 +1879,14 @@ button.stats-chip { font-family: inherit; line-height: inherit; appearance: none
 .stats-chip[aria-pressed="true"] { box-shadow: 0 0 0 1.5px currentColor inset; }
 .stats-chip:active { transform: scale(0.96); }
 /* The status chips use the SAME tokens as everything else that means a status (FE-20). */
-.stats-chip--wishlist, .stats-chip--playing, .stats-chip--done, .stats-chip--backlog, .stats-chip--unreleased {
+.stats-chip--wishlist, .stats-chip--playing, .stats-chip--paused, .stats-chip--done, .stats-chip--backlog, .stats-chip--unreleased {
   background: color-mix(in srgb, var(--chip-c) 12%, transparent);
   color: var(--chip-c);
   border-color: color-mix(in srgb, var(--chip-c) 25%, transparent);
 }
 .stats-chip--wishlist   { --chip-c: var(--color-status-wishlist); }
 .stats-chip--playing    { --chip-c: var(--color-status-playing); }
+.stats-chip--paused    { --chip-c: var(--color-status-paused); }
 .stats-chip--done       { --chip-c: var(--color-status-done); }
 .stats-chip--backlog    { --chip-c: var(--color-status-backlog); }
 .stats-chip--unreleased { --chip-c: var(--color-status-unreleased); }
@@ -3350,11 +3361,21 @@ button.stats-chip { font-family: inherit; line-height: inherit; appearance: none
   background: linear-gradient(135deg, var(--color-accent) 0%, var(--color-accent-press) 100%);
   color: var(--color-accent-contrast);
 }
+.paused-btn {
+  /* Its own colour, not the accent: Paused is a status, like the dialog's override says. */
+  background: color-mix(in srgb, var(--color-status-paused) 16%, var(--surface-3));
+  border: 1px solid color-mix(in srgb, var(--color-status-paused) 40%, transparent);
+  color: var(--color-fg);
+}
 
 .playing-btn:hover {
   background: linear-gradient(135deg, var(--color-accent-hover) 0%, var(--color-accent-hover) 100%);
   transform: translateY(-2px);
   box-shadow: 0 8px 25px color-mix(in srgb, var(--color-accent) 40%, transparent);
+}
+.paused-btn:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 8px 25px color-mix(in srgb, var(--color-status-paused) 40%, transparent);
 }
 
 .done-btn {
@@ -3480,6 +3501,10 @@ button.stats-chip { font-family: inherit; line-height: inherit; appearance: none
 
 .status-playing {
   color: var(--color-status-playing);
+  font-weight: 700;
+}
+.status-paused {
+  color: var(--color-status-paused);
   font-weight: 700;
 }
 
@@ -3714,6 +3739,7 @@ button.stats-chip { font-family: inherit; line-height: inherit; appearance: none
   pointer-events: none;
 }
 .status-dot--playing    { background: var(--color-status-playing);  box-shadow: 0 0 6px color-mix(in srgb, var(--color-status-playing) 60%, transparent); }
+.status-dot--paused    { background: var(--color-status-paused);  box-shadow: 0 0 6px color-mix(in srgb, var(--color-status-paused) 60%, transparent); }
 .status-dot--wishlist   { background: var(--color-status-wishlist); box-shadow: 0 0 6px color-mix(in srgb, var(--color-status-wishlist) 60%, transparent); }
 .status-dot--done       { background: var(--color-status-done);     box-shadow: 0 0 6px color-mix(in srgb, var(--color-status-done) 60%, transparent); }
 .status-dot--backlog    { background: var(--color-status-backlog);  box-shadow: 0 0 6px color-mix(in srgb, var(--color-status-backlog) 60%, transparent); }
@@ -6058,7 +6084,13 @@ button.stats-chip { font-family: inherit; line-height: inherit; appearance: none
   background: color-mix(in srgb, var(--color-status-playing) 16%, var(--surface-3));
   border-color: color-mix(in srgb, var(--color-status-playing) 40%, transparent);
 }
+.game-detail-page .paused-btn,
+.game-detail-page .paused-btn:hover {
+  background: color-mix(in srgb, var(--color-status-paused) 16%, var(--surface-3));
+  border-color: color-mix(in srgb, var(--color-status-paused) 40%, transparent);
+}
 .game-detail-page .playing-btn:hover { box-shadow: 0 8px 26px -6px color-mix(in srgb, var(--color-status-playing) 40%, transparent); }
+.game-detail-page .paused-btn:hover { box-shadow: 0 8px 26px -6px color-mix(in srgb, var(--color-status-paused) 40%, transparent); }
 .game-detail-page .done-btn,
 .game-detail-page .done-btn:hover {
   background: color-mix(in srgb, var(--color-status-done) 16%, var(--surface-3));
@@ -6098,6 +6130,7 @@ button.stats-chip { font-family: inherit; line-height: inherit; appearance: none
 /* ── Game-detail status text colors → tokens (were material hexes) ── */
 .game-detail-page .status-wishlist { color: var(--color-status-wishlist); }
 .game-detail-page .status-playing  { color: var(--color-status-playing); }
+.game-detail-page .status-paused  { color: var(--color-status-paused); }
 .game-detail-page .status-done     { color: var(--color-status-done); }
 .game-detail-page .status-unreleased { color: var(--color-status-unreleased); }
 
@@ -6163,6 +6196,7 @@ button.stats-chip { font-family: inherit; line-height: inherit; appearance: none
   opacity: 0.92;
 }
 .games-list:not(.list-view) .game-card.status-playing    { --edge: var(--color-status-playing); }
+.games-list:not(.list-view) .game-card.status-paused    { --edge: var(--color-status-paused); }
 .games-list:not(.list-view) .game-card.status-wishlist   { --edge: var(--color-status-wishlist); }
 .games-list:not(.list-view) .game-card.status-done       { --edge: var(--color-status-done); }
 .games-list:not(.list-view) .game-card.status-backlog    { --edge: var(--color-status-backlog); }
@@ -6461,7 +6495,9 @@ button.stats-chip { font-family: inherit; line-height: inherit; appearance: none
 .gdm-modal .wishlist-btn, .gdm-modal .wishlist-btn:hover { background: color-mix(in srgb, var(--color-status-wishlist) 16%, var(--surface-3)); border-color: color-mix(in srgb, var(--color-status-wishlist) 40%, transparent); }
 .gdm-modal .wishlist-btn:hover { box-shadow: 0 8px 26px -6px color-mix(in srgb, var(--color-status-wishlist) 40%, transparent); }
 .gdm-modal .playing-btn, .gdm-modal .playing-btn:hover { background: color-mix(in srgb, var(--color-status-playing) 16%, var(--surface-3)); border-color: color-mix(in srgb, var(--color-status-playing) 40%, transparent); }
+.gdm-modal .paused-btn, .gdm-modal .paused-btn:hover { background: color-mix(in srgb, var(--color-status-paused) 16%, var(--surface-3)); border-color: color-mix(in srgb, var(--color-status-paused) 40%, transparent); }
 .gdm-modal .playing-btn:hover { box-shadow: 0 8px 26px -6px color-mix(in srgb, var(--color-status-playing) 40%, transparent); }
+.gdm-modal .paused-btn:hover { box-shadow: 0 8px 26px -6px color-mix(in srgb, var(--color-status-paused) 40%, transparent); }
 .gdm-modal .done-btn, .gdm-modal .done-btn:hover { background: color-mix(in srgb, var(--color-status-done) 16%, var(--surface-3)); border-color: color-mix(in srgb, var(--color-status-done) 40%, transparent); }
 .gdm-modal .done-btn:hover { box-shadow: 0 8px 26px -6px color-mix(in srgb, var(--color-status-done) 40%, transparent); }
 .gdm-modal .remove-btn, .gdm-modal .remove-btn:hover { background: color-mix(in srgb, var(--color-danger) 15%, var(--surface-3)); border-color: color-mix(in srgb, var(--color-danger) 40%, transparent); }
@@ -6841,6 +6877,11 @@ button.stats-chip { font-family: inherit; line-height: inherit; appearance: none
   background: color-mix(in srgb, var(--color-status-playing) 14%, transparent);
   border-color: color-mix(in srgb, var(--color-status-playing) 30%, transparent);
 }
+.game-timing--paused {
+  color: var(--color-status-paused);
+  background: color-mix(in srgb, var(--color-status-paused) 14%, transparent);
+  border-color: color-mix(in srgb, var(--color-status-paused) 30%, transparent);
+}
 
 /* In list mode the card is a horizontal strip and the badge must not push the title
    line out of alignment. */
@@ -6914,6 +6955,22 @@ button.stats-chip { font-family: inherit; line-height: inherit; appearance: none
   color: var(--color-status-playing);
   background: color-mix(in srgb, var(--color-status-playing) 14%, transparent);
 }
+.stats-dur--paused {
+  color: var(--color-status-paused);
+  background: color-mix(in srgb, var(--color-status-paused) 14%, transparent);
+}
+/* "Paused" under the Playing now list (migration 014): a quiet subheading, the status's
+   colour on its icon only, so it reads as part of the same panel. */
+.stats-subhead {
+  display: flex;
+  align-items: center;
+  gap: 0.4em;
+  margin: 1rem 0 0.4rem;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--color-fg-muted);
+}
+.stats-subhead svg { color: var(--color-status-paused); }
 /* The "no duration" case gets a visible slot rather than nothing, so the column stays
    aligned and the em dash reads as a deliberate "not measured". */
 /* No opacity. This em dash is meaningful content — "not measured", the distinction this

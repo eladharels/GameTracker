@@ -201,7 +201,7 @@ class LibraryFragment : Fragment() {
         "release_newest" -> list.sortedWith(compareByDescending { parseDateOrNull(it.release_date ?: it.releaseDate) ?: Long.MIN_VALUE })
         "release_oldest" -> list.sortedWith(compareBy { parseDateOrNull(it.release_date ?: it.releaseDate) ?: Long.MAX_VALUE })
         "by_status" -> {
-            val order = listOf("playing", "done", "backlog", "wishlist", "unreleased")
+            val order = listOf("playing", "paused", "done", "backlog", "wishlist", "unreleased")
             list.sortedBy { order.indexOf(it.status?.lowercase() ?: "").let { i -> if (i < 0) 99 else i } }
         }
         else -> list // "default" = API order preserved
@@ -389,6 +389,14 @@ class LibraryFragment : Fragment() {
                     updateGameStatus(game, GameStatus.DONE, celebrate = true)
                 }
             }
+            "paused" -> {
+                // MOB-54: the one move a paused game usually waits for. Its clock restarts.
+                sheetView.findViewById<View>(R.id.ctaResume)?.visibility = View.VISIBLE
+                sheetView.findViewById<View>(R.id.btnCtaResume)?.setOnClickListener {
+                    dialog.dismiss()
+                    updateGameStatus(game, GameStatus.PLAYING)
+                }
+            }
             "unreleased" -> {
                 sheetView.findViewById<View>(R.id.ctaReleaseReminder)?.visibility = View.VISIBLE
                 sheetView.findViewById<View>(R.id.btnCtaReleaseReminder)?.setOnClickListener {
@@ -399,8 +407,8 @@ class LibraryFragment : Fragment() {
         }
 
         // Unreleased is not offered: the server decides it from the release date (MOB-13).
-        val statuses = listOf(GameStatus.WISHLIST, GameStatus.PLAYING, GameStatus.DONE, GameStatus.BACKLOG)
-        val ids = listOf(R.id.itemWishlist, R.id.itemPlaying, R.id.itemDone, R.id.itemBacklog)
+        val statuses = listOf(GameStatus.WISHLIST, GameStatus.PLAYING, GameStatus.PAUSED, GameStatus.DONE, GameStatus.BACKLOG)
+        val ids = listOf(R.id.itemWishlist, R.id.itemPlaying, R.id.itemPaused, R.id.itemDone, R.id.itemBacklog)
 
         statuses.zip(ids).forEach { (status, id) ->
             sheetView.findViewById<View>(id).setOnClickListener {
@@ -497,7 +505,7 @@ class LibraryFragment : Fragment() {
 
     // ── Filter chips ──────────────────────────────────────────────────────────
 
-    private val filterLabels = listOf("All", "Wishlist", "Playing", "Done", "Backlog", "Unreleased")
+    private val filterLabels = listOf("All", "Wishlist", "Playing", "Paused", "Done", "Backlog", "Unreleased")
     private val filterChips = mutableMapOf<String, Chip>()
 
     private fun setupChipGroup() {
@@ -598,6 +606,7 @@ class LibraryFragment : Fragment() {
         val filtered = when (currentFilter) {
             "wishlist"   -> allGames.filter { it.status?.lowercase() == "wishlist" }
             "playing"    -> allGames.filter { it.status?.lowercase() == "playing" }
+            "paused"     -> allGames.filter { GameStatus.canonical(it.status) == GameStatus.PAUSED }
             "done"       -> allGames.filter { it.status?.lowercase() == "done" }
             "backlog"    -> BacklogOrder.backlog(allGames)
             "unreleased" -> allGames.filter {

@@ -1086,7 +1086,7 @@ check('agent.yml publishes exactly one tested installer, from main only, never r
     }
     const css = fs.readFileSync(path.join(ROOT, 'frontend/src/App.css'), 'utf8');
     const colors = fs.readFileSync(path.join(APP, 'res/values/colors.xml'), 'utf8');
-    for (const st of ['wishlist', 'playing', 'done', 'backlog', 'unreleased']) {
+    for (const st of ['wishlist', 'playing', 'paused', 'done', 'backlog', 'unreleased']) {
       const w = new RegExp(`--color-status-${st}:\\s*#([0-9a-f]{6})`).exec(css)[1].toUpperCase();
       const a = new RegExp(`name="gt_status_${st}">#([0-9A-F]{6})<`).exec(colors)[1];
       assert.strictEqual(a, w, `gt_status_${st} is not the web's --color-status-${st}`);
@@ -1168,7 +1168,7 @@ check('agent.yml publishes exactly one tested installer, from main only, never r
     for (const t of ['gt_text_primary', 'gt_text_secondary', 'gt_text_muted', 'gt_text_dim']) {
       for (const bg of surfaces) assert.ok(ratio(color(t), bg) >= 4.5, `${t} on #${bg} is ${ratio(color(t), bg).toFixed(2)}:1`);
     }
-    for (const st of ['wishlist', 'playing', 'done', 'backlog', 'unreleased']) {
+    for (const st of ['wishlist', 'playing', 'paused', 'done', 'backlog', 'unreleased']) {
       const r = ratio(color('gt_on_status'), color(`gt_status_${st}`));
       assert.ok(r >= 4.5, `gt_on_status on gt_status_${st} is ${r.toFixed(2)}:1`);
     }
@@ -1176,7 +1176,7 @@ check('agent.yml publishes exactly one tested installer, from main only, never r
     // The ratios above hold only if the code USES the tokens (Architect review, PR #15).
     for (const f of ['SnackbarHelper.kt', 'fragments/GameDetailsFragment.kt', 'GameAdapter.kt', 'DonutView.kt']) {
       for (const t of ['gt_error_text', 'gt_on_status', 'gt_text_muted', 'gt_text_secondary',
-        'gt_status_wishlist', 'gt_status_playing', 'gt_status_done', 'gt_status_backlog', 'gt_status_unreleased']) {
+        'gt_status_wishlist', 'gt_status_playing', 'gt_status_paused', 'gt_status_done', 'gt_status_backlog', 'gt_status_unreleased']) {
         assert.ok(!new RegExp(`parseColor\\("#${color(t)}"\\)`, 'i').test(code(f)), `${f} hard-codes ${t} instead of reading R.color.${t}`);
       }
     }
@@ -1635,7 +1635,7 @@ check('agent.yml publishes exactly one tested installer, from main only, never r
     }
     const gs = code('GameStatus.kt');
     assert.ok(/releaseDate = game\.release\.ifBlank \{ null \}/.test(gs), 'an unknown release date is no longer sent as null');
-    assert.ok(/val PICKABLE = listOf\(WISHLIST, BACKLOG, PLAYING, DONE\)/.test(gs), 'the pickable statuses changed: Unreleased is never a choice');
+    assert.ok(/val PICKABLE = listOf\(WISHLIST, BACKLOG, PLAYING, PAUSED, DONE\)/.test(gs), 'the pickable statuses changed: Unreleased is never a choice');
     assert.ok(/suspend fun addOrUpdateGame\([\s\S]*?\): Response<GameUpsertResult>/.test(code('GameTrackerApi.kt')),
       'addOrUpdateGame discards the server\'s answer again');
     const sheet = fs.readFileSync(path.join(APP, 'res/layout/bottom_sheet_status.xml'), 'utf8').replace(/<!--[\s\S]*?-->/g, '');

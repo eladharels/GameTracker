@@ -83,7 +83,7 @@ mobile/                                       # inside the GameTracker repo (was
 │   │   │   │                                 #   remove the account's calendar events
 │   │   │   ├── LoginActivity.kt              # Entry point — auth screen
 │   │   │   ├── MainActivity.kt               # Main container — hosts all fragments
-│   │   │   ├── GameStatus.kt                 # The five statuses, the four a user may PICK, and
+│   │   │   ├── GameStatus.kt                 # The six statuses, the five a user may PICK, and
 │   │   │   │                                 #   what the server says it stored (MOB-13)
 │   │   │   ├── BacklogOrder.kt               # The backlog's order, positions and the one
 │   │   │   │                                 #   whole-order request (MOB-14)
@@ -180,7 +180,7 @@ MainActivity  (single activity host)
     │   └── Tap game → GameDetailsFragment (back stack)
     │
     ├── LibraryFragment
-    │   ├── Status filter chips (All, Wishlist, Playing, Done, Backlog, Unreleased)
+    │   ├── Status filter chips (All, Wishlist, Playing, Paused, Done, Backlog, Unreleased)
     │   ├── In-library search bar
     │   ├── Statistics header (total, playing, completed, backlog counts)
     │   ├── RecyclerView (GameAdapter) with pull-to-refresh
@@ -198,7 +198,7 @@ MainActivity  (single activity host)
     └── GameDetailsFragment  (pushed onto back stack)
         ├── Cover image (Glide)
         ├── Title, release date, price
-        ├── Status chips (Wishlist, Backlog, Playing, Done). A game whose release date is absent
+        ├── Status chips (Wishlist, Backlog, Playing, Paused, Done). A game whose release date is absent
         │   or in the future, or labelled Unreleased, shows ONLY its current status, locked, and
         │   when it can change: GameStatus.canChange(game) mirrors the server's isReleased (MOB-43)
         ├── Rating and notes (this phone only), Refresh metadata

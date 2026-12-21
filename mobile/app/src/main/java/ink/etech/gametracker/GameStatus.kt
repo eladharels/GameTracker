@@ -1,7 +1,7 @@
 package ink.etech.gametracker
 
 /**
- * The five library statuses, as the server stores them (MOB-13). The ONE place the app spells
+ * The six library statuses, as the server stores them (MOB-13). The ONE place the app spells
  * them: requests carry these lowercase values, never a label ("Done" worked only because the
  * server lowercases for this app's sake).
  *
@@ -13,14 +13,16 @@ package ink.etech.gametracker
 object GameStatus {
     const val WISHLIST = "wishlist"
     const val PLAYING = "playing"
+    /** Started, then put on hold to play something else; its play-time statistics freeze. */
+    const val PAUSED = "paused"
     const val DONE = "done"
     const val BACKLOG = "backlog"
     const val UNRELEASED = "unreleased"
 
-    val ALL = listOf(WISHLIST, PLAYING, DONE, BACKLOG, UNRELEASED)
+    val ALL = listOf(WISHLIST, PLAYING, PAUSED, DONE, BACKLOG, UNRELEASED)
 
     /** What a user may pick, in picker order. */
-    val PICKABLE = listOf(WISHLIST, BACKLOG, PLAYING, DONE)
+    val PICKABLE = listOf(WISHLIST, BACKLOG, PLAYING, PAUSED, DONE)
 
     fun canonical(status: String?): String? = status?.trim()?.lowercase()?.takeIf { it in ALL }
 
@@ -37,7 +39,7 @@ object GameStatus {
      * server decides with `statusForDate`: a write for a game whose release date is absent,
      * unreadable or in the future is stored as Unreleased whatever was asked. A row can still
      * carry another status (set before its date was known, or by an old app), and offering
-     * the four choices there only produced a status the server then overrode. [today] is
+     * the choices there only produced a status the server then overrode. [today] is
      * "yyyy-MM-dd" in local time, like the server's own date-only comparison.
      */
     fun canChange(game: Game, today: String = todayIso()): Boolean =
